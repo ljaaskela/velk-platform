@@ -815,18 +815,160 @@ void velk_probes_trace(uint lane)
 #define VELK_REFLECT_CUTOFF 0.3
 #define VELK_REFLECT_SHARP 0.05
 
+// The depth pyramid's header (instance_cull_layout.h): its level count, its first level's width
+// and height, each level's first word, and how far past them the frame's nearest depth is and
+// last frame's (0xFFFFFFFF for none).
+#define VELK_PYRAMID_WIDTH 1u
+#define VELK_PYRAMID_HEIGHT 2u
+#define VELK_PYRAMID_LEVEL 3u
+#define VELK_PYRAMID_NEAREST_NOW 23u
+#define VELK_PYRAMID_NEAREST_LAST 24u
+// The most cells a reflection's walk across the screen visits before it leaves it to the BVH.
+#define VELK_SCREEN_STEPS 64u
+// The coarsest level it walks, and the one it starts at.
+#define VELK_SCREEN_TOP 6
+#define VELK_SCREEN_START 2
+
+// The nearest depth of the depth pyramid at `base` in texel `cell` of level `level`, of the chain
+// `shift` past its levels.
+float velk_screen_nearest(uint base, uint shift, int level, ivec2 cell)
+{
+    uint w = max(velk_culling.data[base + VELK_PYRAMID_WIDTH] >> uint(level), 1u);
+    uint h = max(velk_culling.data[base + VELK_PYRAMID_HEIGHT] >> uint(level), 1u);
+    cell = clamp(cell, ivec2(0), ivec2(int(w) - 1, int(h) - 1));
+    uint first = velk_culling.data[base + VELK_PYRAMID_LEVEL + uint(level)];
+    return uintBitsToFloat(velk_culling.data[first + shift + uint(cell.y) * w + uint(cell.x)]);
+}
+
+// Where a line across the screen leaves the square of `size` pixels it is in at `p`: the share
+// of its length `f` there (p0 + dp * f), past the one it is at.
+float velk_screen_leave(vec2 p0, vec2 dp, vec2 p, float size)
+{
+    vec2 edge = (floor(p / size) + step(0.0, dp)) * size;
+    float fx = dp.x != 0.0 ? (edge.x - p0.x) / dp.x : 1e30;
+    float fy = dp.y != 0.0 ? (edge.y - p0.y) / dp.y : 1e30;
+    return min(fx, fy);
+}
+
+// A reflection's ray from `o` (relative to the camera) along `dir`, followed across the screen
+// over the nearest depth of the depth pyramid at `base`: whether it finds there what it hits, and
+// last frame's lit image (`lit`) shows it there, then `light` that and `t` how far. Not where the
+// ray leaves the screen or turns towards the camera, passes behind something, walks too far,
+// hits a back face, or where last frame showed something else there, nearer or further: those
+// the BVH takes.
+bool velk_reflect_screen(uint base, uint lit, vec3 o, vec3 dir, uint width, uint height, out vec3 light, out float t)
+{
+    light = vec3(0.0);
+    t = -1.0;
+    GlobalData g = VELK_GLOBALS;
+    uint last = velk_culling.data[base + VELK_PYRAMID_NEAREST_LAST];
+    uint now = velk_culling.data[base + VELK_PYRAMID_NEAREST_NOW];
+    if (last == 0xFFFFFFFFu) return false;
+    int top = min(int(velk_culling.data[base]) - 1, VELK_SCREEN_TOP);
+    if (top < 0) return false;
+    // The ray on the screen, short of the camera's plane.
+    vec4 c0 = g.view_projection * vec4(o, 1.0);
+    vec4 cd = g.view_projection * vec4(dir, 0.0);
+    if (c0.w <= 0.0) return false;
+    float reach = max(length(o), 1.0) * 1000.0;
+    if (cd.w < 0.0) reach = min(reach, 0.95 * c0.w / -cd.w);
+    vec4 c1 = c0 + cd * reach;
+    vec2 size = vec2(float(width), float(height));
+    vec2 p0 = (c0.xy / c0.w * 0.5 + 0.5) * size;
+    vec2 p1 = (c1.xy / c1.w * 0.5 + 0.5) * size;
+    float d0 = c0.z / c0.w;
+    float d1 = c1.z / c1.w;
+    float iw0 = 1.0 / c0.w;
+    float iw1 = 1.0 / c1.w;
+    vec2 dp = p1 - p0;
+    // As far as the screen goes.
+    float f_end = 1.0;
+    for (int a = 0; a < 2; ++a) {
+        if (dp[a] > 0.0) f_end = min(f_end, (size[a] - p0[a]) / dp[a]);
+        if (dp[a] < 0.0) f_end = min(f_end, -p0[a] / dp[a]);
+    }
+    float n = max(abs(dp.x), abs(dp.y));
+    if (n * f_end < 2.0) return false;
+    float f = 1.5 / n;
+    int level = min(VELK_SCREEN_START, top);
+    ivec2 limit = ivec2(int(width) - 1, int(height) - 1);
+    for (uint it = 0u; it < VELK_SCREEN_STEPS; ++it) {
+        if (f >= f_end) return false;
+        float cell_size = float(2 << level);
+        vec2 p = p0 + dp * f;
+        float f_out = min(max(velk_screen_leave(p0, dp, p, cell_size), f + 0.25 / n), f_end);
+        // The whole of the ray in the cell before what is nearest in it: on to the next, coarser.
+        float nearest = velk_screen_nearest(base, now, level, ivec2(floor(p / cell_size)));
+        if (min(mix(d0, d1, f), mix(d0, d1, f_out)) > nearest) {
+            f = f_out + 0.01 / n;
+            level = min(level + 1, top);
+            continue;
+        }
+        if (level > 0) {
+            --level;
+            continue;
+        }
+        // At the first level, each pixel it crosses: there the ray's own length in the pixel is
+        // how thick a surface may be taken to be.
+        float g_f = f;
+        for (int k = 0; k < 4 && g_f < f_out; ++k) {
+            vec2 q = p0 + dp * g_f;
+            float g_out = min(max(velk_screen_leave(p0, dp, q, 1.0), g_f + 0.05 / n), f_out);
+            ivec2 px = clamp(ivec2(floor(q)), ivec2(0), limit);
+            vec3 s = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], px, 0).xyz;
+            vec3 sn = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], px, 0).xyz;
+            if (dot(sn, sn) >= 1e-6) {
+                float t_in = reach * g_f * iw1 / ((1.0 - g_f) * iw0 + g_f * iw1);
+                float t_out = reach * g_out * iw1 / ((1.0 - g_out) * iw0 + g_out * iw1);
+                float a = length(o + dir * t_in);
+                float b = length(o + dir * t_out);
+                float ds = length(s);
+                float lo = min(a, b);
+                float hi = max(a, b);
+                float thick = max(hi - lo, ds * 0.002);
+                if (lo > ds + thick) return false;
+                if (hi >= ds) {
+                    if (dot(sn, dir) >= 0.0) return false;
+                    // Where last frame saw it: that it showed it, neither nearer nor further.
+                    vec3 was = s + g.cam_moved;
+                    vec4 cw = g.prev_view_projection * vec4(was, 1.0);
+                    if (cw.w <= 0.0) return false;
+                    vec2 puv = cw.xy / cw.w * 0.5 + 0.5;
+                    if (any(lessThan(puv, vec2(0.0))) || any(greaterThanEqual(puv, vec2(1.0)))) return false;
+                    ivec2 pp = min(ivec2(puv * size), limit);
+                    float band = max(thick, length(was) * 0.01);
+                    vec3 toward = normalize(was) * band;
+                    vec4 cn = g.prev_view_projection * vec4(was - toward, 1.0);
+                    vec4 cf = g.prev_view_projection * vec4(was + toward, 1.0);
+                    float seen = velk_screen_nearest(base, last, 0, pp >> 1);
+                    if (cn.w <= 0.0 || seen > cn.z / cn.w || seen < cf.z / cf.w) return false;
+                    light = imageLoad(gStorageImagesF16[nonuniformEXT(lit)], pp).rgb;
+                    t = clamp(distance(o, s), 1e-4, 65000.0);
+                    return true;
+                }
+            }
+            g_f = g_out + 0.01 / n;
+        }
+        f = f_out + 0.01 / n;
+        level = min(level + 1, top);
+    }
+    return false;
+}
+
 // Reflections, as emit_reflection_pass runs this shader with VELK_REFLECT: a thread a 2 by 2
 // block of pixels, a group 8 by 4 blocks, and each frame one pixel of each block, the next of
 // the four the next frame. A lit pixel smoother than VELK_REFLECT_CUTOFF sends a ray along its
 // reflection, the mirror one below VELK_REFLECT_SHARP, else one of its GGX lobe. What the ray
 // hits is lit as a probe's ray finds it (velk_probe_surface, velk_probe_direct,
 // velk_probe_hit_indirect), and its metal reflects the environment; a miss is the environment,
-// as sharp as the reflection is. Into the samples image (pc.extras.x), a texel a block, every one
+// as sharp as the reflection is. The screen answers first where it can (velk_reflect_screen),
+// with last frame's lit image. Into the samples image (pc.extras.x), a texel a block, every one
 // written each frame: the light, and how far the ray went, -1 for a miss, 0 for no reflection.
 // pc.extras.y is the G-buffer's size (x low, y high), z its positions, w its normals, pc.more.x
-// its material parameters. Returns what it did, for the log (VELK_POOL_SUM_REFLECT): bit 0 a
-// block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05 to 0.15, 4 from a surface 5 to 20 away,
-// 5 from one further.
+// its material parameters, y the depth pyramid's word and z last frame's lit image (y
+// 0xFFFFFFFF for no screen). Returns what it did, for the log (VELK_POOL_SUM_REFLECT and
+// VELK_POOL_SUM_REFLECT_SCREEN): bit 0 a block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05
+// to 0.15, 4 from a surface 5 to 20 away, 5 from one further, 6 one the screen answered.
 uint velk_reflect_trace(uint lane)
 {
     uint width = pc.extras.y & 0xFFFFu;
@@ -865,7 +1007,10 @@ uint velk_reflect_trace(uint lane)
     RayHit hit;
     vec3 light = vec3(0.0);
     float t = -1.0;
-    if (trace_closest_hit(rr, 1e30, hit)) {
+    // The screen first, where it shows what the ray hits; else the BVH.
+    if (pc.more.y != 0xFFFFFFFFu && velk_reflect_screen(pc.more.y, pc.more.z, rr.origin, dir, width, height, light, t)) {
+        did |= 64u;
+    } else if (trace_closest_hit(rr, 1e30, hit)) {
         vec3 at = rr.origin + dir * hit.t;
         vec3 hn = normalize(hit.normal);
         if (dot(hn, dir) > 0.0) hn = -hn;
@@ -898,26 +1043,28 @@ uint velk_reflect_trace(uint lane)
 }
 
 // What the group's threads did (velk_reflect_trace), summed into the log once a group.
-shared uint s_reflect[6];
+shared uint s_reflect[7];
 #endif
 
 void main()
 {
 #ifdef VELK_REFLECT
     uint lane = gl_LocalInvocationIndex;
-    if (lane < 6u) s_reflect[lane] = 0u;
+    if (lane < 7u) s_reflect[lane] = 0u;
     velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
     uint did = velk_reflect_trace(lane);
-    velk_walk_counts_add((did & 2u) != 0u ? 1u : 0u);
-    for (uint b = 0u; b < 6u; ++b) {
+    // A ray the screen answered walked no BVH.
+    velk_walk_counts_add((did & 2u) != 0u && (did & 64u) == 0u ? 1u : 0u);
+    for (uint b = 0u; b < 7u; ++b) {
         if ((did & (1u << b)) != 0u) atomicAdd(s_reflect[b], 1u);
     }
     memoryBarrierShared();
     barrier();
-    if (lane < 6u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
-        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_REFLECT + lane], s_reflect[lane]);
+    if (lane < 7u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
+        uint word = lane < 6u ? VELK_POOL_SUM_REFLECT + lane : VELK_POOL_SUM_REFLECT_SCREEN;
+        atomicAdd(probe_words.data[pc.shapes_base + word], s_reflect[lane]);
     }
     velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_REFLECT);
 #else

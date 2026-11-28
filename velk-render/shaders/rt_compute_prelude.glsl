@@ -13,7 +13,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #endif
 
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D gStorageImages[];
-layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D gStorageImagesF16[];
+// Read too: the reflection trace reads last frame's lit image (velk_reflect_screen).
+layout(set = 0, binding = 3, rgba16f) uniform image2D gStorageImagesF16[];
 // Float storage, for targets carrying HDR rather than display values.
 layout(set = 0, binding = 2, rgba32f) uniform writeonly image2D gStorageImagesF32[];
 

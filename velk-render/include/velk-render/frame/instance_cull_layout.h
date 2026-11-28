@@ -255,14 +255,21 @@ inline uint32_t cut_large_room(uint32_t capacity)
 /// kDepthPyramidMaxLevels; then the farthest depth of a pixel that is not sky as the first
 /// level's pass finds it (kDepthPyramidFarthest) and as the second level's last kept it
 /// (kDepthPyramidFarthestKept), all ones for none; then the nearest likewise
-/// (kDepthPyramidNearest, kDepthPyramidNearestKept), 0 for none; floats as their bits. See
-/// depth_pyramid_compute_src.
+/// (kDepthPyramidNearest, kDepthPyramidNearestKept), 0 for none; floats as their bits. Then
+/// the words of a chain of its levels (kDepthPyramidChainWords): after the levels of the farthest
+/// depth come two chains of the nearest, the same levels each, one written a frame and the other
+/// last frame's; how far past a level's first word this frame's nearest is
+/// (kDepthPyramidNearestNow), and last frame's (kDepthPyramidNearestLast, kCullNoSlot for none
+/// written). See depth_pyramid_compute_src.
 inline constexpr uint32_t kDepthPyramidMaxLevels = 15;
 inline constexpr uint32_t kDepthPyramidFarthest = 3 + kDepthPyramidMaxLevels;
 inline constexpr uint32_t kDepthPyramidFarthestKept = kDepthPyramidFarthest + 1;
 inline constexpr uint32_t kDepthPyramidNearest = kDepthPyramidFarthest + 2;
 inline constexpr uint32_t kDepthPyramidNearestKept = kDepthPyramidFarthest + 3;
-inline constexpr uint32_t kDepthPyramidHeaderWords = kDepthPyramidNearestKept + 1;
+inline constexpr uint32_t kDepthPyramidChainWords = kDepthPyramidFarthest + 4;
+inline constexpr uint32_t kDepthPyramidNearestNow = kDepthPyramidFarthest + 5;
+inline constexpr uint32_t kDepthPyramidNearestLast = kDepthPyramidFarthest + 6;
+inline constexpr uint32_t kDepthPyramidHeaderWords = kDepthPyramidNearestLast + 1;
 
 /// The list of what failed the first occlusion test: VELK_RETEST_LIST, VELK_RETEST
 /// (cull_layout.h).

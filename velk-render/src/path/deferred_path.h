@@ -283,6 +283,10 @@ public:
         ArenaRegion depth_pyramid;
         uvec2 depth_pyramid_size{0, 0};
         uint32_t depth_pyramid_levels = 0;
+        /// Which of its two chains of the nearest depth the frame writes, and the frame that last
+        /// wrote one (~0 for none since it was made), so that last frame's is known to be whole.
+        uint32_t depth_nearest_parity = 0;
+        uint64_t depth_nearest_frame = ~0ull;
         IRenderPass::Ptr depth_pyramid_pass;
         IRenderPass::Ptr depth_pyramid_compute_pass;  ///< Built again with compute raster's pixels.
         InstanceCullPass instance_cull;

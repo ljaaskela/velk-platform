@@ -317,7 +317,8 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
                                                     nodes and triangles tested, nodes and triangles in sixteens: \
                                                     six words */                                                     \
     X(SumWalkReflect, SUM_WALK_REFLECT, 210)     /* likewise the reflection trace's: six words */                    \
-    X(HeaderEnd, HEADER_END, 216)
+    X(SumReflectScreen, SUM_REFLECT_SCREEN, 216) /* summed: the reflection trace's rays the screen answered */       \
+    X(HeaderEnd, HEADER_END, 217)
 
 /// The debug block, a region of its own made only while VELK_LIGHT_READ names pixels (its word in
 /// the pool's DEBUG): each word's name in C++ (kLightDebug, then the first name) and in the shaders

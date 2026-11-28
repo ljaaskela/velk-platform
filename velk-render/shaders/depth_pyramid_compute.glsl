@@ -16,7 +16,16 @@ layout(push_constant) uniform PC {
     uint compute_word;   // compute raster's depth plane, a word a pixel, or 0xFFFFFFFF for none
     uint farthest_word;  // the pyramid's kDepthPyramidFarthest
     uint farthest_step;  // 0 the first level, which finds it; 1 the second, which keeps it; 2 neither
+    uint nearest_shift;  // how far past a level's words the frame's nearest depth's are (kDepthPyramidNearestNow)
 } pc;
+
+// The nearest depth of the source texel at `at`: the depth itself at the first level, else the
+// previous level's nearest.
+float read_nearest(ivec2 at, float depth)
+{
+    if (pc.source_word == 0xFFFFFFFFu) return depth;
+    return uintBitsToFloat(pyramid_words.data[pc.source_word + pc.nearest_shift + uint(at.y) * pc.source_width + uint(at.x)]);
+}
 
 float read_source(ivec2 at)
 {
@@ -55,15 +64,19 @@ void main()
         float farthest = 1e30;
         float solid = 1e30;
         float nearest = 0.0;
+        float nearest_kept = 0.0;
         for (int y = 0; y <= last.y; ++y) {
             for (int x = 0; x <= last.x; ++x) {
-                float depth = read_source(min(ivec2(id) * 2 + ivec2(x, y), limit));
+                ivec2 at = min(ivec2(id) * 2 + ivec2(x, y), limit);
+                float depth = read_source(at);
                 farthest = min(farthest, depth);
                 if (depth > 0.0) solid = min(solid, depth);
                 nearest = max(nearest, depth);
+                nearest_kept = max(nearest_kept, read_nearest(at, depth));
             }
         }
         pyramid_words.data[pc.target_word + id.y * pc.width + id.x] = floatBitsToUint(farthest);
+        pyramid_words.data[pc.target_word + pc.nearest_shift + id.y * pc.width + id.x] = floatBitsToUint(nearest_kept);
         if (pc.farthest_step == 0u && solid < 1e30) {
             atomicMin(s_farthest, floatBitsToUint(solid));
             atomicMax(s_nearest, floatBitsToUint(nearest));

@@ -1078,17 +1078,19 @@ void DeferredPath::ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 
     if (size.x == 0 || size.y == 0 || (vs.depth_pyramid_size == size && vs.depth_pyramid.valid())) return;
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
     if (!arena) return;
-    // Starting from half the frame, down to a single texel.
-    uint32_t words = kDepthPyramidHeaderWords;
+    // Starting from half the frame, down to a single texel: the farthest depth's levels, then
+    // the nearest's twice.
+    uint32_t chain = 0;
     uint32_t width = std::max(size.x / 2u, 1u);
     uint32_t height = std::max(size.y / 2u, 1u);
     for (uint32_t level = 0; level < kDepthPyramidMaxLevels; ++level) {
-        words += std::max(width >> level, 1u) * std::max(height >> level, 1u);
+        chain += std::max(width >> level, 1u) * std::max(height >> level, 1u);
         if ((width >> level) <= 1u && (height >> level) <= 1u) break;
     }
-    vs.depth_pyramid = arena->alloc(uint64_t(words) * sizeof(uint32_t));
+    vs.depth_pyramid = arena->alloc((uint64_t(kDepthPyramidHeaderWords) + 3u * uint64_t(chain)) * sizeof(uint32_t));
     if (!vs.depth_pyramid.valid()) return;
     vs.depth_pyramid_size = size;
+    vs.depth_nearest_frame = ~0ull;
 
     uint32_t header[kDepthPyramidHeaderWords]{};
     header[1] = width;
@@ -1097,6 +1099,9 @@ void DeferredPath::ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 
     header[kDepthPyramidFarthestKept] = ~0u;
     header[kDepthPyramidNearest] = 0u;
     header[kDepthPyramidNearestKept] = 0u;
+    header[kDepthPyramidChainWords] = chain;
+    header[kDepthPyramidNearestNow] = chain;
+    header[kDepthPyramidNearestLast] = kCullNoSlot;
     uint32_t at = static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t)) + kDepthPyramidHeaderWords;
     uint32_t levels = 0;
     for (; levels < kDepthPyramidMaxLevels; ++levels) {
@@ -1129,6 +1134,21 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
     auto pipeline = found ? found : ctx.render_ctx->pipelines().compile_compute(depth_pyramid_compute_src, kKey);
     if (!pipeline) return;
 
+    // The frame's first build takes the other chain of the nearest depth, leaving last frame's to
+    // read; the second, with compute raster's, writes the same again.
+    uint32_t chain = 0;
+    arena->read_at(vs.depth_pyramid.offset() + uint64_t(kDepthPyramidChainWords) * sizeof(uint32_t), &chain, sizeof(chain));
+    if (!compute) {
+        const bool last_whole = vs.depth_nearest_frame != ~0ull && vs.depth_nearest_frame + 1u == ctx.present_counter;
+        const uint32_t last = last_whole ? chain * (1u + vs.depth_nearest_parity) : kCullNoSlot;
+        vs.depth_nearest_parity ^= 1u;
+        const uint32_t now = chain * (1u + vs.depth_nearest_parity);
+        arena->update_at(vs.depth_pyramid.offset() + uint64_t(kDepthPyramidNearestNow) * sizeof(uint32_t), &now, sizeof(now));
+        arena->update_at(vs.depth_pyramid.offset() + uint64_t(kDepthPyramidNearestLast) * sizeof(uint32_t), &last, sizeof(last));
+        vs.depth_nearest_frame = ctx.present_counter;
+    }
+    const uint32_t nearest_shift = chain * (1u + vs.depth_nearest_parity);
+
     bool dirty = true;
     auto& pass = compute ? vs.depth_pyramid_compute_pass : vs.depth_pyramid_pass;
     const bool other = vs.instance_cull.chosen_by_other;
@@ -1141,7 +1161,7 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
         struct PushC
         {
             uint32_t depth_id, source_word, source_width, source_height, target_word, width, height, compute_word;
-            uint32_t farthest_word, farthest_step;
+            uint32_t farthest_word, farthest_step, nearest_shift;
         };
         const uint32_t base = static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t));
         const uint32_t first_width = std::max(vs.visibility_size.x / 2u, 1u);
@@ -1162,7 +1182,7 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
                            level == 0 ? vs.visibility_size.x : std::max(first_width >> (level - 1), 1u),
                            level == 0 ? vs.visibility_size.y : std::max(first_height >> (level - 1), 1u),
                            words[3 + level], width, height, compute_word, base + kDepthPyramidFarthest,
-                           level < 2u ? level : 2u};
+                           level < 2u ? level : 2u, nearest_shift};
             DispatchCall dc{};
             dc.pipeline = pipeline.get();
             dc.groups_x = (width + 7u) / 8u;
@@ -1977,6 +1997,13 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
     pc.more[0] = material_id;
     // A hit's bounce light from the probes' cells first, as a probe's ray takes it.
     pc.more[3] = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
+    // The screen first, with the depth pyramid and last frame's lit image, where both are of this
+    // size and the reflections are not starting over; the global barrier before the trace orders
+    // last frame's writes to the lit image before it reads them.
+    const bool screen = !vs.reflect_fresh && vs.depth_pyramid.valid() && vs.depth_pyramid_size == vs.gbuffer_size
+                     && vs.depth_pyramid_levels != 0 && vs.deferred_output && vs.deferred_output_size == vs.gbuffer_size;
+    pc.more[1] = screen ? static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t)) : kLightNone;
+    pc.more[2] = screen ? handle(vs.deferred_output) : kLightNone;
     RtPushC resolve_pc = pc;
     resolve_pc.more[1] = handle(previous);
     resolve_pc.more[2] = handle(current);
@@ -2010,6 +2037,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
+        if (screen) rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.deferred_output));
         rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.reflect_samples));
         rec.held.push_back(pipeline);
     });
