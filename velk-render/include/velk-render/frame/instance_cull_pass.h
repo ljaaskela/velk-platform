@@ -1545,6 +1545,43 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                             "%.3f %.3f, light %.4f %.4f %.4f",
                          packed & 0xFFFFu, packed >> 16u, flags >> 8u, place[0], place[1], place[2], place[3], place[4], place[5],
                          place[6], place[7], place[8], place[9], place[10], place[11], place[12], place[13], place[14]);
+                // Its probes (VELK_PROBE_READ_WORDS): the 3 by 3 it reads, index:weight:luminance;
+                // then the one under it, as the decide and the trace left it, and its rays.
+                uint32_t p[kLightProbeReadWords] = {};
+                arena->read_at(pool.debug.offset() + (uint64_t(kLightDebugProbeReads) + uint64_t(k) * kLightProbeReadWords) * sizeof(uint32_t),
+                               p, sizeof(p));
+                const auto pf = [&](uint32_t at) {
+                    float v = 0.f;
+                    std::memcpy(&v, p + at, sizeof(v));
+                    return v;
+                };
+                char probes[640];
+                int used = 0;
+                for (uint32_t q = 0; q < 9u && used < int(sizeof(probes)); ++q) {
+                    used += std::snprintf(probes + used, sizeof(probes) - size_t(used), " %d:%.3g:%.3f",
+                                          p[1 + q] == kLightNone ? -1 : static_cast<int>(p[1 + q]), pf(10 + q), pf(19 + q));
+                }
+                VELK_LOG(I, "light read %u,%u probes frame %u:%s", packed & 0xFFFFu, packed >> 16u, p[0], probes);
+                // The same probes before the filter: luminance:how(0 rays, 1 cell read, 2 cell added,
+                // 3 no surface):samples.
+                used = 0;
+                for (uint32_t q = 0; q < 9u && used < int(sizeof(probes)); ++q) {
+                    used += std::snprintf(probes + used, sizeof(probes) - size_t(used), " %.3f:%u:%u", pf(110 + q),
+                                          p[119 + q] & 255u, p[119 + q] >> 8u);
+                }
+                VELK_LOG(I, "light read %u,%u probes raw:%s", packed & 0xFFFFu, packed >> 16u, probes);
+                VELK_LOG(I, "light read %u,%u probe decide frame %u mode %u samples %u woken %u from %u cell %u; trace frame %u "
+                            "probe %u add %u from %u cell %u, before %.3f %.3f %.3f after %.3f %.3f %.3f",
+                         packed & 0xFFFFu, packed >> 16u, p[32], p[33], p[34], p[35], p[36], p[37], p[38], p[48], p[39], p[40], p[41],
+                         pf(42), pf(43), pf(44), pf(45), pf(46), pf(47));
+                for (uint32_t ray = 0; ray < 4u; ++ray) {
+                    const uint32_t b = 50u + ray * 15u;
+                    VELK_LOG(I, "light read %u,%u probe ray %u: flags %x t %.3f emission %.3f %.3f %.3f direct %.3f %.3f %.3f "
+                                "indirect %.3f %.3f %.3f top light %d %.3f at %.3f map %u",
+                             packed & 0xFFFFu, packed >> 16u, ray, p[b], pf(b + 1), pf(b + 2), pf(b + 3), pf(b + 4), pf(b + 5),
+                             pf(b + 6), pf(b + 7), pf(b + 8), pf(b + 9), pf(b + 10),
+                             p[b + 11] == kLightNone ? -1 : static_cast<int>(p[b + 11]), pf(b + 12), pf(b + 13), p[b + 14]);
+                }
             }
         }
         // What it holds, now and then, from the last frame's complete counts.

@@ -13,6 +13,88 @@ layout(set = 1, binding = 16, std430) buffer ProbeWords { uint data[]; } probe_w
 #velk_include VELK_LIGHT_MAP_FACE_GLSL
 #velk_include VELK_LIGHT_MAP_READ_GLSL
 #endif
+
+// For VELK_LIGHT_READ's probes (VELK_PROBE_READ_RAYS): the light that gave a hit the most direct
+// light in velk_probe_direct, how much and whether its map gave it; and where the hit's indirect
+// light came from in velk_probe_hit_indirect.
+uint g_probe_top_light = 0xFFFFFFFFu;
+float g_probe_top = 0.0;
+uint g_probe_top_map = 0u;
+uint g_probe_source = 0u;
+
+void velk_probe_note(uint index, vec3 light, uint map)
+{
+#ifndef VELK_PROBE_READS
+    return;
+#endif
+    float l = dot(light, vec3(0.2126, 0.7152, 0.0722));
+    if (l <= g_probe_top) return;
+    g_probe_top = l;
+    g_probe_top_light = index;
+    g_probe_top_map = map;
+}
+
+// The words of VELK_LIGHT_READ's probe block (VELK_DEBUG_PROBE_READS) for the probe at `square`,
+// where a read pixel lies in it; VELK_LIGHT_NONE otherwise, and always without VELK_PROBE_READS.
+uint velk_probe_read_block(uvec2 square)
+{
+#ifndef VELK_PROBE_READS
+    return 0xFFFFFFFFu;
+#endif
+    if (pc.shapes_base == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    if (debug == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint pixel = probe_words.data[debug + VELK_DEBUG_READ_PIXELS + k];
+        if (pixel == 0xFFFFFFFFu) continue;
+        if ((pixel & 0xFFFFu) / VELK_PROBE_PIXELS == square.x && (pixel >> 16u) / VELK_PROBE_PIXELS == square.y) {
+            return debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS;
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
+// For each read pixel whose 3 by 3 probes (as the lighting picks them) take in the probe at
+// `square`: its light `e` before the filter and how it got it (VELK_PROBE_READ_RAW).
+void velk_probe_read_raw(uvec2 square, vec3 e, uint how, uint samples)
+{
+#ifndef VELK_PROBE_READS
+    return;
+#endif
+    if (pc.shapes_base == 0xFFFFFFFFu) return;
+    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    if (debug == 0xFFFFFFFFu) return;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint pixel = probe_words.data[debug + VELK_DEBUG_READ_PIXELS + k];
+        if (pixel == 0xFFFFFFFFu) continue;
+        vec2 place = (vec2(float(pixel & 0xFFFFu), float(pixel >> 16u)) + 0.5 - (float(VELK_PROBE_PIXELS) * 0.5 + 0.5))
+                   / float(VELK_PROBE_PIXELS);
+        ivec2 d = ivec2(square) - ivec2(floor(place + 0.5));
+        if (abs(d.x) > 1 || abs(d.y) > 1) continue;
+        uint q = uint((d.y + 1) * 3 + (d.x + 1));
+        uint block = debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS + VELK_PROBE_READ_RAW;
+        probe_words.data[block + q] = floatBitsToUint(dot(e, vec3(0.2126, 0.7152, 0.0722)));
+        probe_words.data[block + 9u + q] = how | (samples << 8u);
+    }
+}
+
+// As velk_probe_read_block, for the trace: also the block of a read pixel whose probe only reads
+// its cell this frame, for the probe that adds to that cell.
+uint velk_probe_trace_block(uvec2 square, uint cell, bool add)
+{
+    uint own = velk_probe_read_block(square);
+    if (own != 0xFFFFFFFFu || !add || cell == 0xFFFFFFFFu) return own;
+    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    for (uint k = 0u; k < 4u; ++k) {
+        uint block = debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS;
+        if (probe_words.data[block + VELK_PROBE_READ_DECIDE] == VELK_GLOBALS.present_counter
+            && probe_words.data[block + VELK_PROBE_READ_DECIDE + 5u] == cell) {
+            return block;
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
 uint velk_light_grid_hash(ivec3 cube)
 {
     uint h = (uint(cube.x) * 0x8da6b343u) ^ (uint(cube.y) * 0xd8163841u) ^ (uint(cube.z) * 0xcb1ab31fu);
@@ -240,6 +322,9 @@ void velk_probe_ask(uint word)
 vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3 to_viewer, float transmission)
 {
     uint pool = pc.shapes_base;
+    g_probe_top_light = 0xFFFFFFFFu;
+    g_probe_top = 0.0;
+    g_probe_top_map = 0u;
     if (word == VELK_LIGHT_NONE || pool == 0xFFFFFFFFu) return vec3(0.0);
     uint value = probe_words.data[word];
     if (value >= VELK_LIGHT_PENDING) return vec3(0.0);
@@ -267,6 +352,7 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
     for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
         if (lights[k] == VELK_LIGHT_NONE) continue;
         float through = sums[k].y / max(sums[k].x, 1e-6);
+        uint by_map = 0u;
 #ifdef VELK_LIGHT_MAPS
         // A moving light's shadow map in place of its points, until it gives the map back: the
         // bounce and reflections follow the light as the pixels do.
@@ -274,9 +360,12 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
         if (velk_light_map_used(map, true)) {
             uint code;
             through = velk_light_map_through(lights[k], map, at, n, code);
+            by_map = 1u;
         }
 #endif
-        total += velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * through;
+        vec3 from_light = velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * through;
+        velk_probe_note(lights[k], from_light, by_map);
+        total += from_light;
     }
 #ifdef VELK_LIGHT_MAPS
     // A moving light the hit's record does not keep: by its map alone.
@@ -288,7 +377,9 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
         uint map = velk_light_map_of(i);
         if (!velk_light_map_used(map, true)) continue;
         uint code;
-        total += velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * velk_light_map_through(i, map, at, n, code);
+        vec3 from_light = velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * velk_light_map_through(i, map, at, n, code);
+        velk_probe_note(i, from_light, 2u);
+        total += from_light;
     }
 #endif
     return total;
@@ -326,6 +417,7 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
     GlobalData g = VELK_GLOBALS;
     if (cells != 0xFFFFFFFFu) {
         uint cell = velk_cell_light_at(cells, at, n);
+        g_probe_source = 1u;
         if (cell != 0xFFFFFFFFu) return velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), n);
     }
     uint was_store = pc.env.w;
@@ -338,6 +430,7 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
                 vec3 then_pos = velk_probe_position(before) - g.cam_moved;
                 vec3 then_n = velk_probe_normal(before);
                 if (dot(then_n, n) > 0.9 && abs(dot(then_n, at - then_pos)) < 0.05 * length(at) + 1e-3) {
+                    g_probe_source = 2u;
                     return velk_probe_eval(velk_probe_read(before), then_n, n);
                 }
             }
@@ -346,8 +439,12 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
     if (radiance != VELK_LIGHT_NONE) {
         uint kept = probe_words.data[radiance];
         bool facing = radiance_dir == VELK_LIGHT_NONE || dot(n, unpackSnorm4x8(probe_words.data[radiance_dir]).xyz) > 0.5;
-        if (kept != VELK_LIGHT_NONE && facing) return velk_rgb9e5(kept);
+        if (kept != VELK_LIGHT_NONE && facing) {
+            g_probe_source = 3u;
+            return velk_rgb9e5(kept);
+        }
     }
+    g_probe_source = 4u;
     return velk_probe_sky(n);
 }
 
@@ -413,11 +510,14 @@ void velk_probes_decide(uint probe)
     vec3 n;
     if (!velk_probe_place(square, width, height, pos, n)) {
         for (uint w = 0u; w < VELK_PROBE_WORDS; ++w) probe_words.data[raw + w] = 0u;
+        velk_probe_read_raw(square, vec3(0.0), 3u, 0u);
         return;
     }
     uint mode = VELK_CELL_OWN;
     uint cell = 0xFFFFFFFFu;
     uint had = 0u;
+    uint cell_samples = 0u;
+    bool cell_woken = false;
     if (pc.more.x != 0xFFFFFFFFu) {
         uint key;
         uint check;
@@ -432,6 +532,8 @@ void velk_probes_decide(uint probe)
             uint updated = probe_words.data[cell + VELK_CELL_UPDATED];
             bool woken = updated < pc.more.y || velk_cell_changed(pc.more.z, pos, level);
             had = woken ? min(samples, VELK_CELL_WOKEN) : samples;
+            cell_samples = samples;
+            cell_woken = woken;
             if (samples >= VELK_CELL_SETTLED && !woken) {
                 mode = VELK_CELL_READ_ONLY;
             } else if (updated != now && atomicCompSwap(probe_words.data[cell + VELK_CELL_UPDATED], updated, now) == updated) {
@@ -447,9 +549,21 @@ void velk_probes_decide(uint probe)
     if (pc.shapes_base != 0xFFFFFFFFu) {
         atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
     }
+    uint read_block = velk_probe_read_block(square);
+    if (read_block != 0xFFFFFFFFu) {
+        uint d = read_block + VELK_PROBE_READ_DECIDE;
+        probe_words.data[d] = VELK_GLOBALS.present_counter;
+        probe_words.data[d + 1u] = mode;
+        probe_words.data[d + 2u] = cell_samples;
+        probe_words.data[d + 3u] = cell_woken ? 1u : 0u;
+        probe_words.data[d + 4u] = had;
+        probe_words.data[d + 5u] = cell;
+    }
     if (mode == VELK_CELL_READ_ONLY) {
-        velk_probe_write(raw, velk_probe_read(cell + VELK_CELL_LIGHT), pos, velk_cell_normal(cell),
-                         float(max(probe_words.data[cell + VELK_CELL_SAMPLES], 1u)));
+        VelkProbeLight cell_light = velk_probe_read(cell + VELK_CELL_LIGHT);
+        uint read_samples = max(probe_words.data[cell + VELK_CELL_SAMPLES], 1u);
+        velk_probe_write(raw, cell_light, pos, velk_cell_normal(cell), float(read_samples));
+        velk_probe_read_raw(square, cell_light.e, 1u, read_samples);
         return;
     }
     uint list = pc.more.w & 0x7FFFFFFFu;
@@ -490,6 +604,17 @@ void velk_probes_trace(uint lane)
 
     vec3 light = vec3(0.0);
     vec3 dir = n;
+    uint read_block = live ? velk_probe_trace_block(square, cell, add) : 0xFFFFFFFFu;
+    uint read_flags = 0u;
+    float read_t = 0.0;
+    vec3 read_emission = vec3(0.0);
+    vec3 read_direct = vec3(0.0);
+    vec3 read_indirect = vec3(0.0);
+    vec3 read_at = vec3(0.0);
+    g_probe_source = 0u;
+    g_probe_top_light = 0xFFFFFFFFu;
+    g_probe_top = 0.0;
+    g_probe_top_map = 0u;
     if (live) {
         dir = velk_probe_ray_dir(probe, square, ray, g.present_counter, n);
         Ray rr;
@@ -516,10 +641,32 @@ void velk_probes_trace(uint lane)
             // As the lighting pass lights a pixel: albedo times each light's N.L and strength, and
             // its indirect light.
             vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.x, at, hn, radiance, radiance_dir, width, height, across) : vec3(0.0);
-            light = albedo * (velk_probe_direct(hit, light_word, center, at, hn, -dir, transmission) + indirect) + emission;
+            vec3 direct = velk_probe_direct(hit, light_word, center, at, hn, -dir, transmission);
+            light = albedo * (direct + indirect) + emission;
+            read_flags = 1u | (lit ? 2u : 0u) | (ask ? 4u : 0u) | (g_probe_source << 8u);
+            read_t = hit.t;
+            read_emission = emission;
+            read_direct = albedo * direct;
+            read_indirect = albedo * indirect;
+            read_at = at;
         } else {
             light = velk_probe_sky(dir);
         }
+    }
+    if (read_block != 0xFFFFFFFFu) {
+        uint r = read_block + VELK_PROBE_READ_RAYS + ray * VELK_PROBE_READ_RAY_WORDS;
+        probe_words.data[r] = read_flags;
+        probe_words.data[r + 1u] = floatBitsToUint(read_t);
+        for (uint c = 0u; c < 3u; ++c) {
+            probe_words.data[r + 2u + c] = floatBitsToUint(read_emission[c]);
+            probe_words.data[r + 5u + c] = floatBitsToUint(read_direct[c]);
+            probe_words.data[r + 8u + c] = floatBitsToUint(read_indirect[c]);
+        }
+        probe_words.data[r + 11u] = g_probe_top_light;
+        probe_words.data[r + 12u] = floatBitsToUint(g_probe_top);
+        float far_from = g_probe_top_light != 0xFFFFFFFFu ? length(velk_light_at(pc.lights_base + g_probe_top_light).position.xyz - read_at) : 0.0;
+        probe_words.data[r + 13u] = floatBitsToUint(far_from);
+        probe_words.data[r + 14u] = g_probe_top_map;
     }
     s_light[lane] = light;
     s_dir[lane] = dir;
@@ -555,6 +702,16 @@ void velk_probes_trace(uint lane)
     p.r = 1.5 * p.e.r * n + p.r * (4.0 / float(VELK_PROBE_RAYS));
     p.g = 1.5 * p.e.g * n + p.g * (4.0 / float(VELK_PROBE_RAYS));
     p.b = 1.5 * p.e.b * n + p.b * (4.0 / float(VELK_PROBE_RAYS));
+    if (read_block != 0xFFFFFFFFu) {
+        uint t = read_block + VELK_PROBE_READ_TRACE;
+        probe_words.data[t] = g.present_counter;
+        probe_words.data[t + 1u] = add ? 1u : 0u;
+        probe_words.data[t + 2u] = had;
+        probe_words.data[t + 3u] = cell;
+        vec3 before = add && had > 0u ? velk_probe_read(cell + VELK_CELL_LIGHT).e : vec3(0.0);
+        for (uint c = 0u; c < 3u; ++c) probe_words.data[t + 4u + c] = floatBitsToUint(before[c]);
+        probe_words.data[t + 10u] = probe;
+    }
     if (add) {
         // Into its cell, at the cell's normal: the mean of all the rays it holds, up to
         // VELK_CELL_SETTLED frames of them; its count written last, so that a probe reading it
@@ -576,9 +733,17 @@ void velk_probes_trace(uint lane)
         uint samples = min(had + 1u, VELK_CELL_SETTLED);
         probe_words.data[cell + VELK_CELL_SAMPLES] = samples;
         velk_probe_write(raw, p, pos, cn, float(samples));
+        velk_probe_read_raw(square, p.e, 2u, samples);
+        if (read_block != 0xFFFFFFFFu) {
+            for (uint c = 0u; c < 3u; ++c) probe_words.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
+        }
         return;
     }
     velk_probe_write(raw, p, pos, n, 1.0);
+    velk_probe_read_raw(square, p.e, 0u, 1u);
+    if (read_block != 0xFFFFFFFFu) {
+        for (uint c = 0u; c < 3u; ++c) probe_words.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
+    }
 }
 
 

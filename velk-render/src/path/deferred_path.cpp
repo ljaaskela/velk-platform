@@ -1738,13 +1738,17 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
     // With a moving light's shadow map this frame, the hits read it too (VELK_LIGHT_MAPS).
     const bool maps = vs.light_map_count != 0;
-    uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL ^ (maps ? kLightMapsVariant : 0ull);
+    // While VELK_LIGHT_READ names pixels, the probes under them log their rays (VELK_PROBE_READS).
+    const bool reads = pool.reads;
+    uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL ^ (maps ? kLightMapsVariant : 0ull)
+                 ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!pipeline) {
         string main_src;
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
+        if (reads) main_src += "#define VELK_PROBE_READS\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads)), key);
     }

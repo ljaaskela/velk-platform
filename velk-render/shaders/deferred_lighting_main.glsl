@@ -84,6 +84,44 @@ bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 r, out vec3 light, 
     return true;
 }
 
+#ifdef VELK_LIGHT_CODES
+// For a VELK_LIGHT_READ pixel, at word `at` of its probe block (VELK_PROBE_READ_WORDS): the
+// probes velk_probe_indirect reads, each one's weight and the luminance of its light from `n`.
+// Built only while VELK_LIGHT_READ names pixels (VELK_LIGHT_CODES).
+void velk_probe_indirect_read(ivec2 coord, vec3 pos, vec3 n, uint at)
+{
+    velk_light_cell_words.data[at] = VELK_GLOBALS.present_counter;
+    const float kProbe = 16.0;
+    uint across = (pc.width + 15u) / 16u;
+    uint down = (pc.height + 15u) / 16u;
+    vec2 place = (vec2(coord) + 0.5 - (kProbe * 0.5 + 0.5)) / kProbe;
+    ivec2 centre = ivec2(floor(place + 0.5));
+    for (int k = 0; k < 9; ++k) {
+        ivec2 p = centre + ivec2(k % 3 - 1, k / 3 - 1);
+        uint index = VELK_LIGHT_NONE;
+        float weight = 0.0;
+        float lum = 0.0;
+        if (pc.spare1 != 0xFFFFFFFFu && p.x >= 0 && p.y >= 0 && p.x < int(across) && p.y < int(down)) {
+            index = uint(p.y) * across + uint(p.x);
+            uint w = pc.spare1 + index * VELK_PROBE_WORDS;
+            if (uintBitsToFloat(velk_light_cell_words.data[w + VELK_PROBE_FRAMES]) > 0.0) {
+                vec2 d = abs(place - vec2(p));
+                float tent = max(0.0, 1.0 - d.x / 1.5) * max(0.0, 1.0 - d.y / 1.5);
+                vec3 pn = velk_probe_normal(w);
+                vec3 ppos = velk_probe_position(w);
+                float facing = pow(max(dot(pn, n), 0.0), 4.0);
+                float plane = exp(-abs(dot(pn, pos - ppos)) / (0.02 * length(pos) + 1e-3));
+                weight = tent * facing * plane + 1e-6 * tent;
+                lum = dot(velk_probe_eval(velk_probe_read(w), pn, n), vec3(0.2126, 0.7152, 0.0722));
+            }
+        }
+        velk_light_cell_words.data[at + 1u + uint(k)] = index;
+        velk_light_cell_words.data[at + 10u + uint(k)] = floatBitsToUint(weight);
+        velk_light_cell_words.data[at + 19u + uint(k)] = floatBitsToUint(lum);
+    }
+}
+#endif
+
 // Lights each pixel: each light's diffuse light and highlight, shadowed by the points of light
 // on the cut (pc.spare3 the pool, pc.spare4 and pc.spare2 the pixel ids' word and width,
 // pc.spare5 kLightPixels' bits), unshadowed until they are traced; indirect light from the
@@ -328,6 +366,9 @@ void main()
                 velk_light_cell_words.data[at + VELK_LIGHT_READ_FLAGS] = (points ? 1u : 0u) | (probed ? 2u : 0u)
                     | (VELK_GLOBALS.present_counter << 8u);
                 velk_light_cell_words.data[at + VELK_LIGHT_READ_MATCH] = floatBitsToUint(match);
+#ifdef VELK_LIGHT_CODES
+                velk_probe_indirect_read(coord, world_pos, N, light_debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS);
+#endif
                 uint explain[VELK_LIGHT_EXPLAIN_WORDS];
                 velk_light_explain(pc.spare3, velk_pixel_ids(pc.spare4, pc.spare2, coord), velk_pixel_weights(pc.spare4, pc.spare2, coord),
                                    world_pos, position.w, explain);

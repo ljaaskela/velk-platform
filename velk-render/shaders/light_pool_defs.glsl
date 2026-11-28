@@ -83,6 +83,28 @@ bool velk_light_inherits(uint value)
 // of light were traced and probes covered it (bits 0 and 1) with the frame that wrote them (the
 // bits from 8 on, its present counter), and how well the probes matched.
 #define VELK_LIGHT_READ_WORDS 80u
+// A read pixel's probes (VELK_DEBUG_PROBE_READS), floats as their bits. From the lighting: the
+// frame (present counter), then for each of the 3 by 3 probes it reads, its index (VELK_LIGHT_NONE
+// for none), its weight and the luminance of its light seen from the pixel's normal, 9 words each
+// kind. From the decide, for the probe whose square holds the pixel, from VELK_PROBE_READ_DECIDE:
+// the frame, its mode, its cell's samples, whether a change woke it, the samples it went on from
+// and its cell. From the trace, from VELK_PROBE_READ_TRACE, for that probe or else the probe that
+// added to its cell this frame: the frame, whether it added to its cell, the samples it went on
+// from, the cell, the cell's light before (3) and after (3), and the probe. Then its rays,
+// VELK_PROBE_READ_RAY_WORDS each from VELK_PROBE_READ_RAYS: hit, lit, asked (bits 0 to 2) and where
+// the hit's indirect light came from (bits 8 on: 1 cell, 2 last frame's probe, 3 kept radiance,
+// 4 sky); the distance; emission (3); albedo times direct (3); albedo times indirect (3); the
+// light that gave the most direct light, how much (luminance, before albedo), how far from the hit
+// it is, and whether its map gave it (1 in place of its points, 2 by its map alone). Then, from
+// VELK_PROBE_READ_RAW, the 3 by 3 probes' own light before the filter, as the decide or the trace
+// wrote it: the luminance of each, then how it got it (0 its rays alone, 1 read from its cell,
+// 2 added to its cell) with its samples from bit 8.
+#define VELK_PROBE_READ_WORDS 128u
+#define VELK_PROBE_READ_RAW 110u
+#define VELK_PROBE_READ_DECIDE 32u
+#define VELK_PROBE_READ_TRACE 38u
+#define VELK_PROBE_READ_RAYS 50u
+#define VELK_PROBE_READ_RAY_WORDS 15u
 // Then its first light: its index (VELK_LIGHT_NONE for none), how much of it gets through and the
 // cosine of its way to the normal, floats as their bits; and the pixel's ids' first word. Then the
 // lights' highlights alone, of all its specular light, three words; then the normal it is lit

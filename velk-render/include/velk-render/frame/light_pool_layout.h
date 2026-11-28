@@ -196,6 +196,8 @@ inline constexpr uint32_t kLightMaxSegments = 64;
 /// and the words of each one's terms (VELK_LIGHT_READ_WORDS).
 inline constexpr uint32_t kLightReadPixels = 4;
 inline constexpr uint32_t kLightReadWords = 80;
+/// The words of each read pixel's probes (VELK_PROBE_READ_WORDS, VELK_DEBUG_PROBE_READS).
+inline constexpr uint32_t kLightProbeReadWords = 128;
 inline constexpr uint32_t kLightPoolAheadFrames = 40;
 inline constexpr uint32_t kLightPoolAheadEvery = 60;
 
@@ -322,7 +324,9 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
                                                     kLightReadPixels words */                                        \
     X(ReadTerms, READ_TERMS, 11)                 /* the lighting's terms at them, kLightReadWords each \
                                                     (VELK_LIGHT_READ_*) */                                           \
-    X(End, END, 331)
+    X(ProbeReads, PROBE_READS, 331)              /* the probes they read and the rays of the one under \
+                                                    them, kLightProbeReadWords each (VELK_PROBE_READ_*) */           \
+    X(End, END, 843)
 
 #define VELK_LIGHT_POOL_CPP_WORD(cpp, glsl, word) inline constexpr uint32_t kLightPool##cpp = word;
 VELK_LIGHT_POOL_HEADER(VELK_LIGHT_POOL_CPP_WORD)
@@ -338,8 +342,9 @@ VELK_LIGHT_DEBUG_BLOCK(VELK_LIGHT_DEBUG_CPP_WORD)
 inline constexpr uint32_t kLightPoolHeaderWords = kLightPoolHeaderEnd;
 static_assert(kLightPoolTraces == kLightPoolSegmentWords + kLightMaxSegments, "the segments' words end where the trace's begin");
 static_assert(kLightDebugReadTerms == kLightDebugReadPixels + kLightReadPixels
-                  && kLightDebugEnd == kLightDebugReadTerms + kLightReadPixels * kLightReadWords,
-              "the read pixels' words, then their terms, end the debug block");
+                  && kLightDebugProbeReads == kLightDebugReadTerms + kLightReadPixels * kLightReadWords
+                  && kLightDebugEnd == kLightDebugProbeReads + kLightReadPixels * kLightProbeReadWords,
+              "the read pixels' words, their terms, then their probes end the debug block");
 /// Records the search list takes a frame; more wait for the next.
 inline constexpr uint32_t kLightSearchCapacity = 1024;  ///< Mirrors VELK_LIGHT_SEARCH_CAPACITY.
 inline constexpr uint32_t kLightSearchWords = kSearchEntryWords;
