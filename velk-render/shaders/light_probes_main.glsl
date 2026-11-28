@@ -284,8 +284,9 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
         uint i = velk_light_map_light(m);
         bool kept = false;
         for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) kept = kept || lights[k] == i;
+        if (kept || velk_light_strength(velk_light_at(pc.lights_base + i), at) <= 0.0) continue;
         uint map = velk_light_map_of(i);
-        if (kept || !velk_light_map_used(map, true)) continue;
+        if (!velk_light_map_used(map, true)) continue;
         uint code;
         total += velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * velk_light_map_through(i, map, at, n, code);
     }

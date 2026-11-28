@@ -29,9 +29,15 @@ layout(push_constant) uniform PC {
 #define LIGHT_CASTERS_PATCHES 5u
 #define LIGHT_CASTERS_MESHES 6u
 #define LIGHT_CASTERS_SHAPES 7u
-#define LIGHT_CASTERS_HEADER_WORDS 8u
+#define LIGHT_CASTERS_FACE_COUNTS 8u
+#define LIGHT_CASTERS_SUBMITTED 14u
+#define LIGHT_CASTERS_HEADER_WORDS 16u
 #define LIGHT_CASTER_COMMAND_WORDS 4u
 #define LIGHT_CASTER_RECORD_WORDS 2u
+#define LIGHT_MAP_FACES 6u
+#define LIGHT_CASTER_RECORDS (LIGHT_CASTERS_HEADER_WORDS + LIGHT_MAP_FACES * LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS)
+// The cosine below which a spot light's cone is drawn as a cube (kLightMapSpotLeast).
+#define LIGHT_MAP_SPOT_LEAST 0.2
 
 vec3 velk_light_cull_vec3(uint at)
 {
@@ -59,25 +65,61 @@ bool velk_light_cull_reaches(uint light, vec3 lo, vec3 hi)
     return off_axis <= outer + asin(radius / d) + 1e-3;
 }
 
-// Lists a record that draws `triangles` triangles, `instance` and `cluster` saying what they are
-// (kLightCasterRecordWords), on the caster list at word `casters`; past its room it marks it short.
-void velk_light_cull_list(uint casters, uint triangles, uint instance, uint cluster)
+// The faces of the light of table entry `light` whose view the box from `lo` to `hi` can show up
+// in, a bit each (light_map_face.glsl's numbering): the one face of a spot drawn as one; for a
+// cube, each face whose pyramid's four side planes the box is not wholly outside, so that a box
+// across a seam is in both faces, and every face when the light is in the box.
+uint velk_light_cull_faces(uint light, vec3 lo, vec3 hi)
 {
+    if (cull_words.data[light + LIGHT_MAP_ENTRY_KIND] == 2u
+        && uintBitsToFloat(cull_words.data[light + LIGHT_MAP_ENTRY_COS_OUTER]) > LIGHT_MAP_SPOT_LEAST) {
+        return 1u;
+    }
+    vec3 c = 0.5 * (lo + hi) - velk_light_cull_vec3(light + LIGHT_MAP_ENTRY_POSITION);
+    vec3 h = 0.5 * (hi - lo);
+    if (all(lessThanEqual(abs(c), h))) return (1u << LIGHT_MAP_FACES) - 1u;
+    uint faces = 0u;
+    for (uint f = 0u; f < LIGHT_MAP_FACES; ++f) {
+        uint k = f >> 1u;
+        uint b = (k + 1u) % 3u;
+        uint d = (k + 2u) % 3u;
+        // The most of s * p[k] -+ p[b] and -+ p[d] over the box: none below 0 for the box to reach
+        // the face's pyramid.
+        float along = ((f & 1u) == 0u ? c[k] : -c[k]) + h[k];
+        if (along - c[b] + h[b] >= 0.0 && along + c[b] + h[b] >= 0.0 && along - c[d] + h[d] >= 0.0
+            && along + c[d] + h[d] >= 0.0) {
+            faces |= 1u << f;
+        }
+    }
+    return faces;
+}
+
+// Lists a record that draws `triangles` triangles, `instance` and `cluster` saying what they are
+// (kLightCasterRecordWords), on the caster list at word `casters`, and a draw command of it for
+// each face of `faces`; past its room it marks the list short.
+void velk_light_cull_list(uint casters, uint triangles, uint instance, uint cluster, uint faces)
+{
+    if (faces == 0u) return;
     uint i = atomicAdd(cull_words.data[casters + LIGHT_CASTERS_COUNT], 1u);
     if (i >= LIGHT_CASTER_CAPACITY) {
         cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
         return;
     }
     atomicAdd(cull_words.data[casters + LIGHT_CASTERS_TRIANGLES], triangles);
-    uint command = casters + LIGHT_CASTERS_HEADER_WORDS + i * LIGHT_CASTER_COMMAND_WORDS;
-    cull_words.data[command] = triangles * 3u;
-    cull_words.data[command + 1u] = 1u;
-    cull_words.data[command + 2u] = 0u;
-    cull_words.data[command + 3u] = i;
-    uint record = casters + LIGHT_CASTERS_HEADER_WORDS + LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS
-                + i * LIGHT_CASTER_RECORD_WORDS;
+    uint record = casters + LIGHT_CASTER_RECORDS + i * LIGHT_CASTER_RECORD_WORDS;
     cull_words.data[record] = instance;
     cull_words.data[record + 1u] = cluster;
+    for (uint f = 0u; f < LIGHT_MAP_FACES; ++f) {
+        if ((faces & (1u << f)) == 0u) continue;
+        // No face has more commands than there are records, so none runs out of room first.
+        uint j = atomicAdd(cull_words.data[casters + LIGHT_CASTERS_FACE_COUNTS + f], 1u);
+        uint command = casters + LIGHT_CASTERS_HEADER_WORDS + (f * LIGHT_CASTER_CAPACITY + j) * LIGHT_CASTER_COMMAND_WORDS;
+        cull_words.data[command] = triangles * 3u;
+        cull_words.data[command + 1u] = 1u;
+        cull_words.data[command + 2u] = 0u;
+        cull_words.data[command + 3u] = i;
+        atomicAdd(cull_words.data[casters + LIGHT_CASTERS_SUBMITTED], triangles);
+    }
 }
 
 // A work group a partition of the view's top tree for rays (x) and a light with a map (y), a thread
@@ -155,7 +197,7 @@ void main()
         if (velk_cut_for_rays(entry)) entry &= ~VELK_CUT_FOR_RAYS;
         if (entry == VELK_CUT_QUAD) {
             atomicAdd(cull_words.data[casters + LIGHT_CASTERS_QUADS], 1u);
-            velk_light_cull_list(casters, 2u, cluster, 0xFFFFFFFFu);
+            velk_light_cull_list(casters, 2u, cluster, 0xFFFFFFFFu, velk_light_cull_faces(light, lo, hi));
             continue;
         }
         uint instance = instances_base + named;
@@ -173,6 +215,7 @@ void main()
         }
         atomicAdd(cull_words.data[casters + LIGHT_CASTERS_CLUSTERS], 1u);
         uint cluster_word = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS;
-        velk_light_cull_list(casters, cull_words.data[cluster_word + VELK_LOD_CLUSTER_TRIANGLES], instance, cluster_word);
+        velk_light_cull_list(casters, cull_words.data[cluster_word + VELK_LOD_CLUSTER_TRIANGLES], instance, cluster_word,
+                             velk_light_cull_faces(light, lo, hi));
     }
 }

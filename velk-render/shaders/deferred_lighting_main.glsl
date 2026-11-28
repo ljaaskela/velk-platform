@@ -170,6 +170,8 @@ void main()
             if (i == VELK_LIGHT_NONE || i >= pc.light_count) continue;
             uint map = velk_light_map_of(i);
             if (map == VELK_LIGHT_NONE) continue;
+            // Out of its reach (range, cone), what gets through counts for nothing: no map read.
+            if (velk_light_strength(velk_light_at(pc.lights_base + i), world_pos) <= 0.0) continue;
             uint s = velk_light_codes_slot(i);
             bool pending = s < VELK_LIGHT_SLOTS && (g_light_pending_slots & (1u << s)) != 0u;
             if (!velk_light_map_used(map, pending)) continue;
@@ -223,6 +225,8 @@ void main()
             bool kept = false;
             for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) kept = kept || point_lights[k] == i;
             if (kept) continue;
+            // Out of its reach (range, cone), it brings nothing: no map read.
+            if (velk_light_strength(velk_light_at(pc.lights_base + i), world_pos) <= 0.0) continue;
             uint map = velk_light_map_of(i);
             if (!velk_light_map_used(map, true)) continue;
             uint code;

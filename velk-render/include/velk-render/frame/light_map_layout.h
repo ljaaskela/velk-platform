@@ -52,10 +52,11 @@ inline constexpr uint32_t kLightMapEntryCosOuter = 9;       ///< A spot's cone, 
 inline constexpr uint32_t kLightMapEntryCasters = 10;       ///< The word of its caster list.
 inline constexpr uint32_t kLightMapEntryWords = 12;
 
-/// A light's caster list (kLightCasters): a header, then a draw command a record
-/// (kLightCasterCommandWords, as VkDrawIndirectCommand), then what each draws
-/// (kLightCasterRecordWords), both kLightCasterCapacity long.
-inline constexpr uint32_t kLightCastersCount = 0;           ///< Records listed, the commands' count.
+/// A light's caster list (kLightCasters): a header, then each face's draw commands
+/// (kLightCasterCommandWords each, as VkDrawIndirectCommand, kLightCasterCapacity a face, kLightMapFaces
+/// faces), then what each listed record draws (kLightCasterRecordWords, kLightCasterCapacity of
+/// them), which a face's commands name by place.
+inline constexpr uint32_t kLightCastersCount = 0;           ///< Records listed.
 inline constexpr uint32_t kLightCastersOverflow = 1;        ///< 1 when some did not fit.
 inline constexpr uint32_t kLightCastersTriangles = 2;       ///< Triangles the listed records draw.
 inline constexpr uint32_t kLightCastersClusters = 3;        ///< Of the records rays trace in its reach: clusters,
@@ -63,8 +64,12 @@ inline constexpr uint32_t kLightCastersQuads = 4;           ///< quads,
 inline constexpr uint32_t kLightCastersPatches = 5;         ///< patches of small members, which no map draws,
 inline constexpr uint32_t kLightCastersMeshes = 6;          ///< whole meshes and
 inline constexpr uint32_t kLightCastersShapes = 7;          ///< analytic shapes, neither drawn yet.
-inline constexpr uint32_t kLightCastersHeaderWords = 8;
+inline constexpr uint32_t kLightCastersFaceCounts = 8;      ///< Each face's commands, kLightMapFaces words.
+inline constexpr uint32_t kLightCastersSubmitted = 14;      ///< Triangles the faces' commands draw, for the log.
+inline constexpr uint32_t kLightCastersHeaderWords = 16;
 inline constexpr uint32_t kLightCasterCommandWords = 4;
+/// Faces a light's map has at most: a cube's.
+inline constexpr uint32_t kLightMapFaces = 6;
 /// What a listed record draws: a cluster's triangles or a quad's two.
 inline constexpr uint32_t kLightCasterInstance = 0;         ///< Its instance; a quad's node word.
 inline constexpr uint32_t kLightCasterCluster = 1;          ///< Its cluster's word; kCullNoSlot for a quad.
@@ -75,7 +80,13 @@ inline constexpr uint32_t kLightMapTableIndex = kLightMapTableHeaderWords + kLig
 inline constexpr uint32_t kLightMapTableWords = kLightMapTableIndex + kLightMapIndexCapacity;
 /// Words of a caster list.
 inline constexpr uint32_t kLightCastersWords
-    = kLightCastersHeaderWords + kLightCasterCapacity * (kLightCasterCommandWords + kLightCasterRecordWords);
+    = kLightCastersHeaderWords + kLightCasterCapacity * (kLightMapFaces * kLightCasterCommandWords + kLightCasterRecordWords);
+/// Where face @p face's commands start in a caster list, and where its records do.
+inline constexpr uint32_t light_caster_commands(uint32_t face)
+{
+    return kLightCastersHeaderWords + face * kLightCasterCapacity * kLightCasterCommandWords;
+}
+inline constexpr uint32_t kLightCasterRecords = kLightCastersHeaderWords + kLightMapFaces * kLightCasterCapacity * kLightCasterCommandWords;
 
 } // namespace velk
 

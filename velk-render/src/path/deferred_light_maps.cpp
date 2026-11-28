@@ -204,9 +204,7 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
                 for (uint32_t k = 0; k < kLightCastersHeaderWords; ++k) sum[k] += h[k];
                 most = std::max(most, h[kLightCastersCount]);
                 short_lists += h[kLightCastersOverflow];
-                const uint32_t light = vs.light_map_lights[l];
-                const bool one_face = light < render_view.lights.size() && spot_face(render_view.lights[light]);
-                submitted += uint64_t(h[kLightCastersTriangles]) * (one_face ? 1u : 6u);
+                submitted += h[kLightCastersSubmitted];
             }
             VELK_LOG(I, "light casters: %u records listed (most %u a light, %u lists short), %u triangles, %llu drawn over the "
                         "faces; in reach %u clusters, %u quads, %u patches, %u whole meshes, %u shapes",
@@ -307,6 +305,7 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
     {
         LightMapPushC pc;
         uint32_t tile;
+        uint32_t list;  ///< Which face's commands it draws (light_caster_commands).
     };
     vector<Face> faces;
     const uint32_t casters_word = static_cast<uint32_t>(vs.light_casters.offset() / sizeof(uint32_t));
@@ -323,6 +322,7 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         for (uint32_t f = 0; f < (one ? 1u : 6u); ++f) {
             face.pc.face = one ? kLightMapSpotFace : f;
             face.tile = l * 6u + f;
+            face.list = f;
             faces.push_back(face);
         }
     }
@@ -352,10 +352,10 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
             dc.pipeline = pipeline.get();
             dc.indexed = false;
             dc.args_buffer = arena_buffer;
-            dc.args_buffer_offset = uint64_t(face.pc.casters + kLightCastersHeaderWords) * sizeof(uint32_t);
+            dc.args_buffer_offset = uint64_t(face.pc.casters + light_caster_commands(face.list)) * sizeof(uint32_t);
             dc.args_stride = kLightCasterCommandWords * sizeof(uint32_t);
             dc.count_buffer = arena_buffer;
-            dc.count_buffer_offset = uint64_t(face.pc.casters + kLightCastersCount) * sizeof(uint32_t);
+            dc.count_buffer_offset = uint64_t(face.pc.casters + kLightCastersFaceCounts + face.list) * sizeof(uint32_t);
             dc.max_draw_count = kLightCasterCapacity;
             dc.root_constants_size = sizeof(face.pc);
             std::memcpy(dc.root_constants, &face.pc, sizeof(face.pc));

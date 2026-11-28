@@ -24,10 +24,11 @@ VELK_INSTANCES(CasterInstance)
 #velk_include VELK_LIGHT_MAP_FACE_GLSL
 
 // light_map_layout.h, as the shader reads it.
-#define LIGHT_CASTERS_HEADER_WORDS 8u
+#define LIGHT_CASTERS_HEADER_WORDS 16u
 #define LIGHT_CASTER_CAPACITY 16384u
 #define LIGHT_CASTER_COMMAND_WORDS 4u
 #define LIGHT_CASTER_RECORD_WORDS 2u
+#define LIGHT_MAP_FACES 6u
 
 layout(location = 0) out float v_distance;
 
@@ -39,7 +40,8 @@ vec3 velk_light_map_vec3(uint at)
 
 void main()
 {
-    uint record = pc.casters + LIGHT_CASTERS_HEADER_WORDS + LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS
+    // The face's command names the record by its place (its first instance).
+    uint record = pc.casters + LIGHT_CASTERS_HEADER_WORDS + LIGHT_MAP_FACES * LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS
                 + uint(gl_InstanceIndex) * LIGHT_CASTER_RECORD_WORDS;
     uint what = velk_culling.data[record];
     uint cluster = velk_culling.data[record + 1u];
