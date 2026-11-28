@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <velk-render/api/material/material.h>
 #include <velk-render/api/material/standard_material.h>
+#include <velk-render/api/material/standard_material.h>
 #include <velk-render/api/shadow_technique.h>
 #include <velk-render/blas.h>
 #include <velk-render/interface/intf_surface.h>
@@ -723,6 +724,56 @@ void build_sway_dense(SceneBuilder& b)
     build_sway_lights(b, 24);
 }
 
+/// A white material that also emits white light, @p strength times as bright.
+velk::IMaterial::Ptr emissive(float strength)
+{
+    auto material = standard(0.8f, 0.8f, 0.8f);
+    velk::StandardMaterial m(interface_pointer_cast<velk::IStandardMaterial>(material));
+    m.emissive().set_factor({1.f, 1.f, 1.f, 1.f});
+    m.emissive().set_strength(strength);
+    return material;
+}
+
+velk::Light add_look_light(SceneBuilder& b, const velk::vec3& position, bool sun, float size, float day, float night);
+
+/// The sway scene's wall and ground under a dark sky, lit only by what emits: six tiny bright
+/// orbs, no light of their own, swaying until frame 160 and then still, and with @p others a
+/// large dim panel that emits too, and at frame 180 a point light switching on above them. The
+/// bounce from small, very bright surfaces that move, from a broad one, and from a light coming
+/// on; without the others, from the orbs alone.
+void build_emitters_with(SceneBuilder& b, bool others)
+{
+    set_sky(b, others ? "emitters" : "emitters_orbs", 0.01f, 0.012f, 0.015f);
+    add_mesh(b, build_ground(raw(b), 1600.f, 64, standard(0.5f, 0.48f, 0.45f)), {});
+    add_mesh(b, build_box(raw(b), {900.f, 300.f, 40.f}, 24, standard(0.7f, 0.66f, 0.6f)), {0.f, 0.f, -120.f});
+    if (others) add_mesh(b, build_box(raw(b), {120.f, 80.f, 4.f}, 4, emissive(1.f)), {-260.f, -40.f, -98.f});
+    b.out.frames = 240;
+    const velk::IMesh::Ptr orb = build_box(raw(b), {3.f, 3.f, 3.f}, 1, emissive(67.f));
+    for (int i = 0; i < 6; ++i) {
+        const velk::vec3 at{-250.f + static_cast<float>(i) * 100.f, -110.f + 10.f * jitter(i, 4.1f), 40.f + 6.f * jitter(i, 3.1f)};
+        Mover m{add_mesh(b, orb, at), at, at};
+        m.sway = {6.f + 2.f * jitter(i, 1.9f), 2.f, 4.f + 2.f * jitter(i, 5.3f)};
+        m.sway_period = 44.f + 12.f * jitter(i, 8.3f);
+        m.sway_phase = jitter(i, 2.2f) + 0.5f;
+        m.sway_spans = {0, 160};
+        b.out.movers.push_back(m);
+    }
+    if (!others) return;
+    add_look_light(b, {0.f, -180.f, 60.f}, false, 2.f, 0.f, 1.5f);
+    b.out.night_from = 180;
+    b.out.night_to = 240;
+}
+
+void build_emitters(SceneBuilder& b)
+{
+    build_emitters_with(b, true);
+}
+
+void build_emitters_orbs(SceneBuilder& b)
+{
+    build_emitters_with(b, false);
+}
+
 /// A street of posts and crates leading into a corridor of boxes under a dim night sky, and a
 /// spot light low on the street driving from behind the camera along it into the corridor
 /// throughout, as a car's headlight: shadows of a light that never stops, crossing what it has
@@ -1187,6 +1238,12 @@ const velk::vector<SceneSpec>& scenes()
         {"sway_dense", "the sway scene with twenty-four swaying lights: the cost of many overlapping moving lights",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_sway_dense, nullptr, false},
+        {"emitters", "a wall and ground lit by six tiny bright swaying orbs and a large dim panel, then a light switching on: bounce from small bright emitters",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_emitters, nullptr, false},
+        {"emitters_orbs", "the emitters scene with the orbs alone: bounce from small bright emitters that are all the light",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_emitters_orbs, nullptr, false},
         {"headlight", "a spot light driving along a street of posts into a corridor of boxes throughout: shadows of a light that never stops",
          {{"front", {{160.f, -200.f, 350.f}, 20.f, -25.f}}},
          build_headlight},
