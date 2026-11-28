@@ -33,11 +33,12 @@ bool light_moved(const GpuLight& a, const GpuLight& b)
     return a.flags[0] != b.flags[0] || std::memcmp(a.params, b.params, sizeof(a.params)) != 0;
 }
 
-/// Whether a light of @p kind can have a shadow map: directional, point and spot lights.
+/// Whether a light of @p kind can have a shadow map: all of them, an area light's a cube's from its
+/// middle, its penumbra widened from there as its points' is (shadow_soften).
 bool mapped_kind(uint32_t kind)
 {
     return kind == static_cast<uint32_t>(LightType::Directional) || kind == static_cast<uint32_t>(LightType::Point)
-        || kind == static_cast<uint32_t>(LightType::Spot);
+        || kind == static_cast<uint32_t>(LightType::Spot) || kind == static_cast<uint32_t>(LightType::Area);
 }
 
 /// The box a cascade of a directional light's map covers (light_map_face.glsl's
