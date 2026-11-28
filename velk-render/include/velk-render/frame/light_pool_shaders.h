@@ -90,6 +90,16 @@ inline constexpr string_view light_trace_points_src = "#define VELK_LIGHT_TRACE_
 #include <velk-render/glsl/light_changes_main.inc>
 inline constexpr string_view light_changes_main_src = VELK_LIGHT_CHANGES_MAIN_GLSL;
 
+/**
+ * Lists each moving light's casters for its shadow map: of the records shadow rays trace, those
+ * whose box the light reaches, each as a draw command of its triangles and what it draws
+ * (light_map_layout.h). A work group a partition of the view's top tree for rays and a light of
+ * the table of lights with a map. Counts what no map draws: patches, whole meshes and shapes.
+ */
+#include <velk-render/glsl/cut.inc>
+#include <velk-render/glsl/light_cull_main.inc>
+inline constexpr string_view light_cull_main_src = VELK_LIGHT_CULL_MAIN_GLSL;
+
 // A probe's light (VELK_PROBE_LIGHT), for a shader that defines VELK_LIGHT_WORDS as the buffer
 // the probes are in: read, written and seen from a normal.
 #include <velk-render/glsl/probe.inc>

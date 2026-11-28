@@ -908,6 +908,15 @@ int main(int argc, char* argv[])
                 moving_text(motion_ms, times.moving_median_ms, times.moving_max_ms, motion_text, sizeof(motion_text));
                 if (!motion_ms.empty()) {
                     average_passes(motion_passes, motion_ms.size());
+                    // Each pass's GPU time while the scene moves, on average, those from 0.005 ms.
+                    velk::string passes_text;
+                    for (const auto& p : motion_passes) {
+                        if (p.ms < 0.005) continue;
+                        char one[96];
+                        std::snprintf(one, sizeof(one), " %s=%.3f", p.name.c_str(), p.ms);
+                        passes_text.append(one);
+                    }
+                    VELK_LOG(I, "inspect: %s moving passes:%s", name, passes_text.c_str());
                     times.moving_passes = std::move(motion_passes);
                 }
                 // Against the view's runs on committed code.

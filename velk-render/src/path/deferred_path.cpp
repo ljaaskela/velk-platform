@@ -797,6 +797,7 @@ void DeferredPath::reserve(IViewEntry& entry, const RenderView& render_view, Fra
     // The frame's size, which the G-buffer build_passes makes has.
     const uvec2 size{static_cast<uint32_t>(render_view.width), static_cast<uint32_t>(render_view.height)};
     ensure_arena_words(vs, ctx, size);
+    update_light_motion(vs, render_view, ctx);
     build_light_grid(vs, render_view, ctx);
     ensure_depth_pyramid(vs, ctx, size);
     trace_pixel_from_env(vs.instance_cull.trace_x, vs.instance_cull.trace_y);
@@ -920,6 +921,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
                                    : camera_state ? static_cast<uint32_t>(camera_state->debug_view)
                                                   : 0u;
     emit_light_changes_pass(vs, render_view, ctx, graph);
+    emit_light_cull_pass(vs, render_view, ctx, graph);
     emit_light_claim_pass(vs, render_view, ctx, graph);
 
     if (vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;

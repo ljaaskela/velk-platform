@@ -94,6 +94,16 @@ public:
                                         IViewEntry* view) const override;
 
 public:
+    /// Whether a light moves, for its shadow map. A light that moves gets a map at once
+    /// (Moving); once it has stood still for kLightStillFrames it hands its shadows back to the
+    /// light points (HandingBack), and after kLightHandBackFrames more it is Still again.
+    struct LightMotion
+    {
+        enum class State : uint8_t { Still, Moving, HandingBack };
+        State state = State::Still;
+        uint32_t still_frames = 0;
+    };
+
     struct ViewState
     {
         IRenderTextureGroup::Ptr gbuffer;
@@ -164,6 +174,21 @@ public:
         /// The probes' cells (kProbeCellSlots of kProbeCellWords), kept in world space.
         ArenaRegion probe_cells;
         IRenderPass::Ptr light_changes_pass;
+        /// Each light as it was last frame, and whether it moves (LightMotion), for its shadow map.
+        vector<GpuLight> light_motion_lights;
+        vector<LightMotion> light_motion;
+        /// The lights with a shadow map this frame (kLightMapTable), their caster lists
+        /// (kLightCastersWords each, kLightMapLights of them), and how many it lists.
+        ArenaRegion light_map_table;
+        ArenaRegion light_casters;
+        uint32_t light_map_count = 0;
+        IRenderPass::Ptr light_cull_pass;
+        /// For the log: lights that started moving, stopped, and came back to the light points
+        /// since it last printed, and the frame it last printed.
+        uint32_t light_motion_started = 0;
+        uint32_t light_motion_stopped = 0;
+        uint32_t light_motion_static = 0;
+        uint64_t light_motion_log_frame = 0;
         /// For the log: frames with changes since it last printed, their changes, the times
         /// everything changed, and the frame it last printed.
         uint32_t light_change_frames = 0;
@@ -334,6 +359,12 @@ private:
     /// Lists what changed this frame and makes the light it could alter due again
     /// (light_changes_main_src), before the claim. Nothing when nothing changed.
     void emit_light_changes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    /// Follows which lights move (LightMotion) and lists those with a shadow map this frame
+    /// (kLightMapTable), before any pass is recorded.
+    void update_light_motion(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
+    /// Lists the casters of each light with a shadow map (light_cull_main_src), after culling
+    /// built the rays' lists; and now and then logs what they hold.
+    void emit_light_cull_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Gathers the screen probes' bounce light (light_probes_main_src), before the lighting.
     void emit_light_probes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Traces and resolves reflections of smooth surfaces (light_probes_main_src with

@@ -161,6 +161,7 @@ add_library(velk_render SHARED
     src/path/forward_path.cpp
     src/path/deferred_path.h
     src/path/deferred_path.cpp
+    src/path/deferred_light_maps.cpp
     src/path/deferred_gbuffer.h
     src/path/material_pipeline.h
     src/path/post_process.h
@@ -228,6 +229,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_claim.glsl
     shaders/light_claim_blended.glsl
     shaders/light_claim_main.glsl
+    shaders/light_cull_main.glsl
     shaders/light_eval.glsl
     shaders/light_grid.glsl
     shaders/light_grid_only.glsl
