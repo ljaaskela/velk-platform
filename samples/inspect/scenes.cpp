@@ -761,6 +761,30 @@ void build_sun_move(SceneBuilder& b)
     b.out.movers.push_back(m);
 }
 
+/// A wall behind a row of posts under a dim sky, lit from before them by a square area light that
+/// moves across over frames 0 to 120 and then stands still: soft shadows of a moving area light
+/// from its map, sweeping over the wall.
+void build_area_move(SceneBuilder& b)
+{
+    set_sky(b, "area_move", 0.03f, 0.035f, 0.045f);
+    add_mesh(b, build_ground(raw(b), 2000.f, 32, standard(0.5f, 0.5f, 0.5f)), {});
+    add_mesh(b, build_box(raw(b), {600.f, 220.f, 20.f}, 16, standard(0.7f, 0.68f, 0.64f)), {0.f, 0.f, -120.f});
+    const velk::IMesh::Ptr post = build_box(raw(b), {10.f, 160.f, 10.f}, 2, standard(0.35f, 0.35f, 0.37f));
+    for (int i = 0; i < 7; ++i) add_mesh(b, post, {-210.f + static_cast<float>(i) * 70.f, 0.f, -40.f});
+    b.out.frames = 200;
+    auto light = velk::trait::render::create_area_light(velk::color{1.f, 0.96f, 0.88f, 1.f}, 3.f, 40.f, 2000.f);
+    light.add_technique(velk::technique::create_rt_shadow());
+    auto element = velk::create_element();
+    auto trs = velk::trait::transform::create_trs();
+    const velk::vec3 from{-220.f, -120.f, 200.f};
+    const velk::vec3 to{220.f, -120.f, 200.f};
+    trs.set_translate(from);
+    element.add_trait(trs);
+    element.add_trait(light);
+    place(b, element);
+    b.out.movers.push_back({trs, from, to, 0, 120});
+}
+
 /// A grove of nature's trees some way off under a dim sky, and a point light that moves across
 /// above them over frames 0 to 120 and then stands still: shadows of foliage seen from afar,
 /// patches of small members, from a moving light's map.
@@ -1300,6 +1324,9 @@ const velk::vector<SceneSpec>& scenes()
         {"sway_dense", "the sway scene with twenty-four swaying lights: the cost of many overlapping moving lights",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_sway_dense, nullptr, false},
+        {"area_move", "a wall behind posts lit by a square area light moving across before them, then still: soft shadows of a moving area light",
+         {{"front", {{0.f, -110.f, 420.f}, 0.f, -8.f}}},
+         build_area_move, nullptr, false},
         {"grove_light", "a grove of trees and grass and a point light moving across above them, then still: foliage shadows from a moving light's map, near as clusters, far as patches",
          {{"front", {{0.f, -60.f, 120.f}, 0.f, -6.f}}, {"far", {{0.f, -500.f, 1800.f}, 0.f, -14.f}}},
          build_grove_light, nullptr, false},
