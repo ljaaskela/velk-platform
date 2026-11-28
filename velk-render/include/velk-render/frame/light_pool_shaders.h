@@ -100,6 +100,20 @@ inline constexpr string_view light_changes_main_src = VELK_LIGHT_CHANGES_MAIN_GL
 #include <velk-render/glsl/light_cull_main.inc>
 inline constexpr string_view light_cull_main_src = VELK_LIGHT_CULL_MAIN_GLSL;
 
+// Where a point falls on a moving light's shadow map faces (light_map_layout.h), for drawing them
+// and reading them alike.
+#include <velk-render/glsl/light_map_face.inc>
+
+/**
+ * Draws one face of a moving light's shadow map into its tile of the atlas: each record of its
+ * caster list an instance of an indirect draw, its triangles fetched from the mesh words, both
+ * sides, the distance from the light out (light_map_fragment_src).
+ */
+#include <velk-render/glsl/light_map_vertex.inc>
+inline constexpr string_view light_map_vertex_src = VELK_LIGHT_MAP_VERTEX_GLSL;
+#include <velk-render/glsl/light_map_fragment.inc>
+inline constexpr string_view light_map_fragment_src = VELK_LIGHT_MAP_FRAGMENT_GLSL;
+
 // A probe's light (VELK_PROBE_LIGHT), for a shader that defines VELK_LIGHT_WORDS as the buffer
 // the probes are in: read, written and seen from a normal.
 #include <velk-render/glsl/probe.inc>

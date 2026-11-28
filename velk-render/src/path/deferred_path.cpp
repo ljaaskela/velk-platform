@@ -922,6 +922,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
                                                   : 0u;
     emit_light_changes_pass(vs, render_view, ctx, graph);
     emit_light_cull_pass(vs, render_view, ctx, graph);
+    emit_light_maps_pass(vs, render_view, ctx, graph);
     emit_light_claim_pass(vs, render_view, ctx, graph);
 
     if (vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;

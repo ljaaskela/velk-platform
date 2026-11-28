@@ -14,6 +14,13 @@ inline constexpr uint32_t kLightMapLights = 32;
 /// frames it then keeps its map while they take over.
 inline constexpr uint32_t kLightStillFrames = 20;
 inline constexpr uint32_t kLightHandBackFrames = 30;
+/// The atlas of the maps: square tiles of kLightMapTilePixels, kLightMapAtlasColumns a row, six for
+/// each light with a map (a point light's cube faces; a spot light uses the first).
+inline constexpr uint32_t kLightMapTilePixels = 256;
+inline constexpr uint32_t kLightMapAtlasColumns = 16;
+inline constexpr uint32_t kLightMapAtlasRows = (kLightMapLights * 6 + kLightMapAtlasColumns - 1) / kLightMapAtlasColumns;
+/// What the atlas holds where nothing was drawn: no caster.
+inline constexpr float kLightMapNothing = 1e30f;
 /// Records a light's caster list holds. A light whose casters do not fit gets no map this frame.
 inline constexpr uint32_t kLightCasterCapacity = 16384;
 

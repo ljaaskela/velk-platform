@@ -182,7 +182,13 @@ public:
         ArenaRegion light_map_table;
         ArenaRegion light_casters;
         uint32_t light_map_count = 0;
+        /// Which light each of them is, in the frame's lights.
+        vector<uint32_t> light_map_lights;
         IRenderPass::Ptr light_cull_pass;
+        /// The maps' atlas (kLightMapTilePixels tiles, kLightMapAtlasColumns a row): the distance
+        /// from each light to its nearest caster, and the depth its faces are drawn with.
+        IRenderTextureGroup::Ptr light_atlas;
+        IRenderPass::Ptr light_maps_pass;
         /// For the log: lights that started moving, stopped, and came back to the light points
         /// since it last printed, and the frame it last printed.
         uint32_t light_motion_started = 0;
@@ -365,6 +371,9 @@ private:
     /// Lists the casters of each light with a shadow map (light_cull_main_src), after culling
     /// built the rays' lists; and now and then logs what they hold.
     void emit_light_cull_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    /// Draws each listed light's shadow map faces into its tiles of the atlas from its caster
+    /// list (light_map_vertex_src), after the light cull.
+    void emit_light_maps_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Gathers the screen probes' bounce light (light_probes_main_src), before the lighting.
     void emit_light_probes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Traces and resolves reflections of smooth surfaces (light_probes_main_src with
