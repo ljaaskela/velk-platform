@@ -666,6 +666,27 @@ bool VkBackend::create_device()
     // light they read.
     fragment_stores_supported_ = available.fragmentStoresAndAtomics == VK_TRUE;
     features2.features.fragmentStoresAndAtomics = fragment_stores_supported_ ? VK_TRUE : VK_FALSE;
+    // VELK_ROBUST_BUFFER_ACCESS=1 keeps shaders' accesses through descriptors within their
+    // buffers (robustBufferAccess), where the device has it also for descriptors updated after
+    // binding, as these are: out of range, an access cannot reach other memory. For telling an
+    // access out of range from other causes when the device is lost; off by default, since it
+    // can cost. Accesses by buffer device address are not bounded by it.
+    const char* robust = std::getenv("VELK_ROBUST_BUFFER_ACCESS");
+    bool robust_after_bind = false;
+    if (robust && robust[0] == '1') {
+        VkPhysicalDeviceVulkan12Properties props12{};
+        props12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+        VkPhysicalDeviceProperties2 props{};
+        props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props.pNext = &props12;
+        vkGetPhysicalDeviceProperties2(physical_device_, &props);
+        robust_after_bind = props12.robustBufferAccessUpdateAfterBind == VK_TRUE;
+    }
+    const bool robust_access = robust && robust[0] == '1' && available.robustBufferAccess == VK_TRUE && robust_after_bind;
+    features2.features.robustBufferAccess = robust_access ? VK_TRUE : VK_FALSE;
+    if (robust && robust[0] == '1') {
+        VELK_LOG(I, "VkBackend: robust buffer access %s", robust_access ? "on" : "asked for, not available");
+    }
     features2.pNext = &features12;
 
     if (!check_required_features(features12, dynamic_rendering)) {

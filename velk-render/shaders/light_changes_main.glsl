@@ -312,6 +312,9 @@ void main()
         }
         return;
     }
+    // A patch for rays (its slot a tree's word, not an instance's) or one whose batch words did
+    // not carry over: no instance or cluster of its own to look at.
+    if (entry == VELK_CUT_RAY_QUAD || entry == VELK_CUT_STALE) return;
 
     // Light of its own: points on pages, or a one value.
     bool own_points = false;

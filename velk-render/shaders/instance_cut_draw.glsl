@@ -109,8 +109,9 @@ void main()
     uint cluster_or_table = cull_words.data[record + VELK_RECORD_CLUSTER];
     uint slot = cull_words.data[record + VELK_RECORD_SLOT];
 
-    // For rays only, or a patch for rays: not drawn.
-    if (velk_cut_for_rays(entry) || entry == VELK_CUT_RAY_QUAD) return;
+    // For rays only, or a patch for rays: not drawn. Nor one whose batch words did not carry
+    // over (its partition chooses again before this, but it names no entry to read).
+    if (velk_cut_for_rays(entry) || entry == VELK_CUT_RAY_QUAD || entry == VELK_CUT_STALE) return;
 
     // A quad: in view, it goes to the view's quad list, never past its room, its record in the
     // column after.
