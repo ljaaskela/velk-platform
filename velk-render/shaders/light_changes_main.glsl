@@ -132,15 +132,27 @@ float velk_change_strength(Light light, vec3 center, float radius)
 }
 
 // Puts each light a change this frame names that could now reach a sphere at `center` of `radius`
-// and is not among `slots` (a record's PAGE_SLOTS, all chosen) into them: a free slot, else in
+// and is not among `slots` (a record's PAGE_SLOTS) into them: a free slot, else in
 // place of the weakest when it is stronger, all judged by velk_change_strength. One among them
 // that now brings nothing (gone dark, or out of reach) leaves its slot free, so that its points
 // cast it no more rays. True when a slot changed.
 bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slots[VELK_LIGHT_SLOTS])
 {
-    if (slots[0] == VELK_LIGHT_NONE) return false;
-    bool entered = false;
     uint count = min(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_COUNT], VELK_CHANGES_MAX);
+    // None chosen: not traced yet, or every light that could reach it was dark when its trace
+    // chose. A change that now reaches it has them chosen here, as its trace chooses them, so that
+    // a light coming on enters a record that had none.
+    if (slots[0] == VELK_LIGHT_NONE) {
+        bool reaches = false;
+        for (uint k = 0u; k < count && !reaches; ++k) {
+            uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
+            reaches = light != VELK_LIGHT_NONE && velk_change_strength(velk_light_at(pc.lights_base + light), center, radius) > 0.0;
+        }
+        if (!reaches) return false;
+        velk_light_slots_at(center, slots);
+        return slots[0] != VELK_LIGHT_NONE;
+    }
+    bool entered = false;
     for (uint k = 0u; k < count; ++k) {
         uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
         if (light == VELK_LIGHT_NONE) continue;
