@@ -5,6 +5,10 @@ layout(set = 1, binding = 16, std430) buffer ProbeWords { uint data[]; } probe_w
 #velk_include VELK_LIGHT_POOL_GLSL
 #define VELK_PROBE_PIXELS 16u
 #define VELK_PROBE_RAYS 4u
+// The most emission, in luminance, a probe ray counts from what it hits: so many times the mean
+// luminance of last frame's probes, and never less than the floor (velk_probe_emission_ceiling).
+#define VELK_PROBE_EMISSION_TIMES 64.0
+#define VELK_PROBE_EMISSION_FLOOR 0.25
 #velk_include VELK_PROBE_GLSL
 #velk_include VELK_PROBE_WRITE_GLSL
 #velk_include VELK_PROBE_CELL_GLSL
@@ -196,6 +200,8 @@ void velk_probe_surface(RayHit hit, out vec3 albedo, out vec3 metal, out vec3 em
 // What each ray found and which way it went, for its probe's first thread.
 shared vec3 s_light[VELK_RT_GROUP_THREADS];
 shared vec3 s_dir[VELK_RT_GROUP_THREADS];
+// The luminance each ray found before the emission ceiling, for the next frame's ceiling.
+shared float s_uncapped[VELK_RT_GROUP_THREADS];
 // The deepest any thread's walk stack got, for one write to the log's word a group.
 shared uint s_deepest;
 // A probe's rays alone, its cell read without rays, or its rays added to its cell.
@@ -471,13 +477,6 @@ vec3 velk_probe_ray_dir(uint probe, uvec2 square, uint ray, uint frame, vec3 n)
 }
 
 
-// The probe list's words (kProbeListHeaderWords, kProbeListEntryWords): how many probes cast rays,
-// the trace's dispatch arguments (a group for each four), then each probe's: its index, with its
-// cell's samples before (bits 24 to 30) and bit 31 when its rays go into its cell; and the cell.
-#define VELK_PROBE_LIST_COUNT 0u
-#define VELK_PROBE_LIST_ARGS 1u
-#define VELK_PROBE_LIST_ENTRIES 4u
-#define VELK_PROBE_LIST_ADD 0x80000000u
 
 // A probe's surface, the middle pixel of its square at `square`: false where there is none.
 bool velk_probe_place(uvec2 square, uint width, uint height, out vec3 pos, out vec3 n)
@@ -576,6 +575,16 @@ void velk_probes_decide(uint probe)
 
 // The trace: four probes of the list a group of 16 threads, a ray a thread, each probe's light
 // from its rays into the ray store, and into its cell where it adds to it.
+// The most emission a probe ray counts this frame: VELK_PROBE_EMISSION_TIMES the mean luminance
+// of what the probes' rays found the last frame any cast rays, before any ceiling, so that the
+// ceiling does not hold itself down (VELK_PROBE_LIST_MEAN in the list at `list`); at least
+// VELK_PROBE_EMISSION_FLOOR. Scene light, so that it follows the scene and not the exposure.
+float velk_probe_emission_ceiling(uint list)
+{
+    float mean = uintBitsToFloat(probe_words.data[list + VELK_PROBE_LIST_MEAN]);
+    return max(VELK_PROBE_EMISSION_TIMES * mean, VELK_PROBE_EMISSION_FLOOR);
+}
+
 void velk_probes_trace(uint lane)
 {
     uint width = pc.extras.y & 0xFFFFu;
@@ -590,6 +599,7 @@ void velk_probes_trace(uint lane)
     uint cell = live ? probe_words.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u + 1u] : 0xFFFFFFFFu;
     uint probe = entry & 0xFFFFFFu;
     uint had = (entry >> 24u) & 0x7Fu;
+    float ceiling = velk_probe_emission_ceiling(list);
     bool add = (entry & VELK_PROBE_LIST_ADD) != 0u;
     uvec2 square = uvec2(probe % across, probe / across);
     uint raw = pc.extras.x + probe * VELK_PROBE_WORDS;
@@ -611,6 +621,7 @@ void velk_probes_trace(uint lane)
     vec3 read_direct = vec3(0.0);
     vec3 read_indirect = vec3(0.0);
     vec3 read_at = vec3(0.0);
+    float uncapped = 0.0;
     g_probe_source = 0u;
     g_probe_top_light = 0xFFFFFFFFu;
     g_probe_top = 0.0;
@@ -642,7 +653,12 @@ void velk_probes_trace(uint lane)
             // its indirect light.
             vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.x, at, hn, radiance, radiance_dir, width, height, across) : vec3(0.0);
             vec3 direct = velk_probe_direct(hit, light_word, center, at, hn, -dir, transmission);
-            light = albedo * (direct + indirect) + emission;
+            // Emission at most the ceiling, its colour kept: a small, very bright surface one ray
+            // of four happens to hit would otherwise make the probe a blotch.
+            float emission_lum = dot(emission, vec3(0.2126, 0.7152, 0.0722));
+            vec3 counted = emission_lum > ceiling ? emission * (ceiling / emission_lum) : emission;
+            light = albedo * (direct + indirect) + counted;
+            uncapped = dot(albedo * (direct + indirect), vec3(0.2126, 0.7152, 0.0722)) + emission_lum;
             read_flags = 1u | (lit ? 2u : 0u) | (ask ? 4u : 0u) | (g_probe_source << 8u);
             read_t = hit.t;
             read_emission = emission;
@@ -651,6 +667,7 @@ void velk_probes_trace(uint lane)
             read_at = at;
         } else {
             light = velk_probe_sky(dir);
+            uncapped = dot(light, vec3(0.2126, 0.7152, 0.0722));
         }
     }
     if (read_block != 0xFFFFFFFFu) {
@@ -670,6 +687,7 @@ void velk_probes_trace(uint lane)
     }
     s_light[lane] = light;
     s_dir[lane] = dir;
+    s_uncapped[lane] = uncapped;
     // The deepest the walk's stack got, for the log (light pool header 101): the group's deepest,
     // written once.
     if (velk_ray_deepest > 0) atomicMax(s_deepest, uint(velk_ray_deepest));
@@ -699,6 +717,13 @@ void velk_probes_trace(uint lane)
         p.b += l.b * across_n;
     }
     p.e /= float(VELK_PROBE_RAYS);
+    // What its rays found before the ceiling into this frame's sum, which the filter turns into
+    // the next frame's mean (velk_probe_emission_ceiling).
+    float found = 0.0;
+    for (uint k = 0u; k < VELK_PROBE_RAYS; ++k) found += s_uncapped[lane + k];
+    found = min(found / float(VELK_PROBE_RAYS), VELK_PROBE_SUM_MOST);
+    atomicAdd(probe_words.data[list + VELK_PROBE_LIST_SUM], uint(found * VELK_PROBE_SUM_SCALE + 0.5));
+    atomicAdd(probe_words.data[list + VELK_PROBE_LIST_SUMMED], 1u);
     p.r = 1.5 * p.e.r * n + p.r * (4.0 / float(VELK_PROBE_RAYS));
     p.g = 1.5 * p.e.g * n + p.g * (4.0 / float(VELK_PROBE_RAYS));
     p.b = 1.5 * p.e.b * n + p.b * (4.0 / float(VELK_PROBE_RAYS));
@@ -711,6 +736,7 @@ void velk_probes_trace(uint lane)
         vec3 before = add && had > 0u ? velk_probe_read(cell + VELK_CELL_LIGHT).e : vec3(0.0);
         for (uint c = 0u; c < 3u; ++c) probe_words.data[t + 4u + c] = floatBitsToUint(before[c]);
         probe_words.data[t + 10u] = probe;
+        probe_words.data[t + 11u] = floatBitsToUint(ceiling);
     }
     if (add) {
         // Into its cell, at the cell's normal: the mean of all the rays it holds, up to

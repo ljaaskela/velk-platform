@@ -420,8 +420,9 @@ inline constexpr uint32_t kProbeCellKeepFrames = 240;
 /// move smaller than itself.
 inline constexpr uint32_t kProbeCellLevels = 32;
 /// The list of probes that cast rays this frame (light_probes_main_src): how many, then the
-/// trace's dispatch arguments, then two words a probe.
-inline constexpr uint32_t kProbeListHeaderWords = 4;
+/// trace's dispatch arguments, then the probes' summed light and how many it holds, by frame
+/// parity (VELK_PROBE_LIST_SUM), then two words a probe.
+inline constexpr uint32_t kProbeListHeaderWords = 8;
 inline constexpr uint32_t kProbeListEntryWords = 2;
 static_assert(kLightProbeRays * 4u == kLightProbeGroupThreads, "a group is a 2 by 2 tile of probes");
 

@@ -90,7 +90,8 @@ bool velk_light_inherits(uint value)
 // the frame, its mode, its cell's samples, whether a change woke it, the samples it went on from
 // and its cell. From the trace, from VELK_PROBE_READ_TRACE, for that probe or else the probe that
 // added to its cell this frame: the frame, whether it added to its cell, the samples it went on
-// from, the cell, the cell's light before (3) and after (3), and the probe. Then its rays,
+// from, the cell, the cell's light before (3) and after (3), the probe, and the most emission a
+// ray counted (velk_probe_emission_ceiling). Then its rays,
 // VELK_PROBE_READ_RAY_WORDS each from VELK_PROBE_READ_RAYS: hit, lit, asked (bits 0 to 2) and where
 // the hit's indirect light came from (bits 8 on: 1 cell, 2 last frame's probe, 3 kept radiance,
 // 4 sky); the distance; emission (3); albedo times direct (3); albedo times indirect (3); the

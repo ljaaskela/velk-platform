@@ -573,7 +573,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         // The list of probes that cast rays, empty, its trace's dispatch one group high and deep.
         vs.light_probe_list = probes != 0 ? arena->alloc(uint64_t(kProbeListHeaderWords + probes * kProbeListEntryWords) * sizeof(uint32_t)) : ArenaRegion{};
         if (vs.light_probe_list.valid()) {
-            const uint32_t header[kProbeListHeaderWords] = {0u, 0u, 1u, 1u};
+            const uint32_t header[kProbeListHeaderWords] = {0u, 0u, 1u, 1u, 0u, 0u, 0u, 0u};
             arena->write_at(vs.light_probe_list.offset(), header, sizeof(header));
         }
         if (vs.light_probes[0].valid() && vs.light_probes[1].valid() && vs.light_probe_rays.valid() && vs.light_probe_list.valid()) {

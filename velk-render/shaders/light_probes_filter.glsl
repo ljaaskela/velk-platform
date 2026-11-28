@@ -18,6 +18,16 @@ void velk_probes_filter()
     if (probe == 0u && pc.more.w != 0xFFFFFFFFu) {
         probe_words.data[pc.more.w] = 0u;
         probe_words.data[pc.more.w + 1u] = 0u;
+        // What this frame's rays found, as the next frame's mean for the emission ceiling
+        // (velk_probe_emission_ceiling); the last one kept when no probe cast rays. The sum
+        // emptied for the next frame's trace.
+        uint summed = probe_words.data[pc.more.w + VELK_PROBE_LIST_SUMMED];
+        if (summed > 0u) {
+            float mean = float(probe_words.data[pc.more.w + VELK_PROBE_LIST_SUM]) / VELK_PROBE_SUM_SCALE / float(summed);
+            probe_words.data[pc.more.w + VELK_PROBE_LIST_MEAN] = floatBitsToUint(mean);
+        }
+        probe_words.data[pc.more.w + VELK_PROBE_LIST_SUM] = 0u;
+        probe_words.data[pc.more.w + VELK_PROBE_LIST_SUMMED] = 0u;
     }
     uint raw_store = pc.extras.x;
     uint mine = raw_store + probe * VELK_PROBE_WORDS;

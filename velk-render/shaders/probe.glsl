@@ -1,3 +1,21 @@
+// The probe list's words (kProbeListHeaderWords, kProbeListEntryWords): how many probes cast rays,
+// the trace's dispatch arguments (a group for each four); the luminance of what the probes' rays
+// found this frame, before any ceiling, summed in VELK_PROBE_SUM_SCALE steps, and how many probes
+// that sum holds; its mean from the last frame any probe cast rays, a float; then each probe's:
+// its index, with its cell's samples before (bits 24 to 30) and bit 31 when its rays go into its
+// cell; and the cell.
+#define VELK_PROBE_LIST_COUNT 0u
+#define VELK_PROBE_LIST_ARGS 1u
+#define VELK_PROBE_LIST_SUM 4u
+#define VELK_PROBE_LIST_SUMMED 5u
+#define VELK_PROBE_LIST_MEAN 6u
+#define VELK_PROBE_LIST_ENTRIES 8u
+#define VELK_PROBE_LIST_ADD 0x80000000u
+// The sum's steps, and the most one probe adds to it: a probe adds at most 16384, so the sum
+// cannot wrap below 262144 probes.
+#define VELK_PROBE_SUM_SCALE 64.0
+#define VELK_PROBE_SUM_MOST 256.0
+
 // A probe's light: `e` the mean radiance arriving at its own normal, weighted by cosine, and for
 // each colour the L1 direction of the radiance, three times its mean times the direction.
 struct VelkProbeLight {

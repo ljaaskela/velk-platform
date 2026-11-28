@@ -1571,9 +1571,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 }
                 VELK_LOG(I, "light read %u,%u probes raw:%s", packed & 0xFFFFu, packed >> 16u, probes);
                 VELK_LOG(I, "light read %u,%u probe decide frame %u mode %u samples %u woken %u from %u cell %u; trace frame %u "
-                            "probe %u add %u from %u cell %u, before %.3f %.3f %.3f after %.3f %.3f %.3f",
+                            "probe %u add %u from %u cell %u, before %.3f %.3f %.3f after %.3f %.3f %.3f, emission ceiling %.3f",
                          packed & 0xFFFFu, packed >> 16u, p[32], p[33], p[34], p[35], p[36], p[37], p[38], p[48], p[39], p[40], p[41],
-                         pf(42), pf(43), pf(44), pf(45), pf(46), pf(47));
+                         pf(42), pf(43), pf(44), pf(45), pf(46), pf(47), pf(49));
                 for (uint32_t ray = 0; ray < 4u; ++ray) {
                     const uint32_t b = 50u + ray * 15u;
                     VELK_LOG(I, "light read %u,%u probe ray %u: flags %x t %.3f emission %.3f %.3f %.3f direct %.3f %.3f %.3f "
