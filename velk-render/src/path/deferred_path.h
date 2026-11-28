@@ -198,6 +198,8 @@ public:
         IRenderPass::Ptr light_maps_pass;
         /// Whether the lighting pass was recorded with the shaders that read the maps.
         bool lighting_maps = false;
+        /// Whether reflections are traced (ICamera::traced_reflections).
+        bool traced_reflections = true;
         /// For the log: lights that started moving, stopped, and came back to the light points
         /// since it last printed, and the frame it last printed.
         uint32_t light_motion_started = 0;

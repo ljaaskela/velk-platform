@@ -84,6 +84,9 @@ public:
     /// Sets whether the deferred path skips drawing what is hidden behind other geometry. On by default.
     void set_occlusion_culling(bool v) { write_state_value<ICamera>(&ICamera::State::occlusion_culling, v); }
 
+    /// Sets whether the deferred path traces reflections of smooth surfaces. On by default.
+    void set_traced_reflections(bool v) { write_state_value<ICamera>(&ICamera::State::traced_reflections, v); }
+
     /// Attaches an environment (equirect HDR) to this camera. The deferred
     /// and RT paths sample it as the ambient / IBL term and draw it as the
     /// background sky. Pass a null Ptr to clear the environment.

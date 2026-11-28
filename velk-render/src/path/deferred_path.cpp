@@ -885,6 +885,14 @@ void DeferredPath::build_passes(IViewEntry& entry,
     const bool chosen = render_view.chosen_by_other;
     vs.instance_cull.chosen_by_other = chosen;
     vs.instance_cull.light_trace_ms = camera_state ? camera_state->light_trace_ms : 4.f;
+    // Traced reflections switched on or off: off, the lighting reads none; on again, they start
+    // over rather than from what was traced before.
+    const bool traced_reflections = !camera_state || camera_state->traced_reflections;
+    if (traced_reflections != vs.traced_reflections) {
+        vs.traced_reflections = traced_reflections;
+        vs.reflect_fresh = true;
+        vs.lighting_dirty = true;
+    }
     const uint32_t cull_globals = chosen ? render_view.cull_globals_base : render_view.view_globals_base;
     const bool occlusion = !chosen && (!camera_state || camera_state->occlusion_culling) && vs.depth_pyramid.valid()
                         && !no_occlusion_culling();
@@ -1864,7 +1872,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
 void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
     const LightPool& pool = vs.instance_cull.light_pool;
-    if (!vs.gbuffer || !ctx.snippets || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
+    if (!vs.traced_reflections || !vs.gbuffer || !ctx.snippets || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
     const uint32_t width = vs.gbuffer_size.x;
     const uint32_t height = vs.gbuffer_size.y;
     if (!vs.reflect_samples || vs.reflect_size != vs.gbuffer_size) {
@@ -2663,7 +2671,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
                                           : kLightNone;
     if (vs.light_probe_count != 0) vs.lighting_dirty = true;
     // Traced reflections, whose result swaps each frame too.
-    IRenderTarget::Ptr reflections = vs.reflect_result[vs.reflect_parity];
+    IRenderTarget::Ptr reflections = vs.traced_reflections ? vs.reflect_result[vs.reflect_parity] : IRenderTarget::Ptr{};
     pc.spare0 = reflections && !vs.reflect_fresh ? static_cast<uint32_t>(reflections->get_gpu_handle(GpuResourceKey::Default)) : kLightNone;
     if (reflections) vs.lighting_dirty = true;
     // The soft shadows (emit_shadow_soft_passes), their first word plus one in cam_pos.w's bits,

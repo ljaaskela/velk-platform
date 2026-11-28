@@ -77,6 +77,9 @@ public:
         (PROP, float, near_clip, 0.1f),
         (PROP, float, far_clip, 1000.f),
         (PROP, bool, occlusion_culling, true), ///< Whether the deferred path skips drawing what is hidden behind other geometry.
+        /// Whether the deferred path traces reflections of smooth surfaces. Without them, smooth
+        /// surfaces reflect the environment and the screen probes, as rough ones do.
+        (PROP, bool, traced_reflections, true),
         /// Clusters whose mean triangle is smaller than this on screen, in pixels across, are
         /// rasterized in compute instead of by the hardware, by the deferred path. 0 for none.
         (PROP, float, tiny_cluster_pixels, 2.f),
