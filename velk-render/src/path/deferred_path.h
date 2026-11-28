@@ -184,11 +184,20 @@ public:
         uint32_t light_map_count = 0;
         /// Which light each of them is, in the frame's lights.
         vector<uint32_t> light_map_lights;
+        /// The lights that stopped moving this frame, whose points the light changes make due.
+        vector<uint32_t> light_handing_back;
+        /// For the log: pixels whose points were still pending as a light gave back its map.
+        uint64_t light_map_pending = 0;
         IRenderPass::Ptr light_cull_pass;
+        /// Whether the light cull ran this frame: without it no list is known, and no light reads
+        /// a map.
+        bool light_cull_ran = false;
         /// The maps' atlas (kLightMapTilePixels tiles, kLightMapAtlasColumns a row): the distance
         /// from each light to its nearest caster, and the depth its faces are drawn with.
         IRenderTextureGroup::Ptr light_atlas;
         IRenderPass::Ptr light_maps_pass;
+        /// Whether the lighting pass was recorded with the shaders that read the maps.
+        bool lighting_maps = false;
         /// For the log: lights that started moving, stopped, and came back to the light points
         /// since it last printed, and the frame it last printed.
         uint32_t light_motion_started = 0;
@@ -322,11 +331,15 @@ private:
     /// snippet set, compiling on a (weak) cache miss. Returns a strong Ptr
     /// the caller must keep alive (the lighting pass holds it). With `reads` (VELK_LIGHT_READ),
     /// the lighting that also counts the pixels' lights still waiting for their points' rays.
-    IGpuPipeline::Ptr ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads);
+    IGpuPipeline::Ptr ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads, bool maps);
 
     /// Allocates the screen probes' words, the pixel words, compute raster's list and the render
     /// tests' in the culling arena, for a frame of @p size. From reserve.
     void ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size);
+    /// Makes the soft shadows' words (ViewState::shadow_soft) for a view of @p size with a light
+    /// that has a size, in reserve: growing the culling arena while passes are emitted would leave
+    /// those recorded before naming the old buffer.
+    void ensure_shadow_soft(ViewState& vs, const RenderView& render_view, FrameContext& ctx, uvec2 size);
     /// Builds the grid of lights by where they reach and writes it to the culling arena,
     /// growing its region as needed. From reserve. See VELK_LIGHT_GRID_GLSL.
     void build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx);

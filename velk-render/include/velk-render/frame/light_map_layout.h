@@ -24,9 +24,24 @@ inline constexpr float kLightMapNothing = 1e30f;
 /// Records a light's caster list holds. A light whose casters do not fit gets no map this frame.
 inline constexpr uint32_t kLightCasterCapacity = 16384;
 
-/// The table of lights with a map (kLightMapTable): a header, then kLightMapEntryWords a light.
+/// The table of lights with a map (kLightMapTable): a header, then kLightMapEntryWords a light, then
+/// a word for each light of the frame (kLightMapTableIndex) saying which map it has and how it moves.
+/// The light header's word kLightHeaderMapTable names it.
 inline constexpr uint32_t kLightMapTableCount = 0;          ///< How many lights it lists.
+inline constexpr uint32_t kLightMapTableAtlas = 1;          ///< The atlas's texture id, kCullNoSlot before it is made.
+inline constexpr uint32_t kLightMapTableLights = 2;         ///< How many words the index has: the frame's lights, at most kLightMapIndexCapacity.
+inline constexpr uint32_t kLightMapTablePending = 3;        ///< Pixels whose light points were still pending as a light gave back its map, for the log.
 inline constexpr uint32_t kLightMapTableHeaderWords = 4;
+/// Lights the index has a word for; a light past them has no map.
+inline constexpr uint32_t kLightMapIndexCapacity = 4096;
+/// A light's word in the index: its map's place in the table in the low 8 bits, how it moves above,
+/// or kCullNoSlot for no map.
+inline constexpr uint32_t kLightMapMoving = 1u << 8;        ///< It moves: its shadows are its map's.
+inline constexpr uint32_t kLightMapHandingBack = 2u << 8;   ///< It stopped: its map stands in where its points are still pending.
+inline constexpr uint32_t kLightMapReleasing = 3u << 8;     ///< Its last frame handing back.
+inline constexpr uint32_t kLightMapStateMask = 3u << 8;
+/// The light header's word naming the table, after the light grid's (word 18).
+inline constexpr uint32_t kLightHeaderMapTable = 19;
 /// A light of the table.
 inline constexpr uint32_t kLightMapEntryLight = 0;          ///< Its index in the frame's lights.
 inline constexpr uint32_t kLightMapEntryKind = 1;           ///< LightType: 1 point, 2 spot.
@@ -54,6 +69,10 @@ inline constexpr uint32_t kLightCasterCommandWords = 4;
 inline constexpr uint32_t kLightCasterInstance = 0;         ///< Its instance; a quad's node word.
 inline constexpr uint32_t kLightCasterCluster = 1;          ///< Its cluster's word; kCullNoSlot for a quad.
 inline constexpr uint32_t kLightCasterRecordWords = 2;
+/// Where the table's index starts.
+inline constexpr uint32_t kLightMapTableIndex = kLightMapTableHeaderWords + kLightMapLights * kLightMapEntryWords;
+/// Words of the table.
+inline constexpr uint32_t kLightMapTableWords = kLightMapTableIndex + kLightMapIndexCapacity;
 /// Words of a caster list.
 inline constexpr uint32_t kLightCastersWords
     = kLightCastersHeaderWords + kLightCasterCapacity * (kLightCasterCommandWords + kLightCasterRecordWords);

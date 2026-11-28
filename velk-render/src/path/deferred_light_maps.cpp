@@ -71,19 +71,14 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
 {
     vs.light_map_count = 0;
     vs.light_map_lights.clear();
+    vs.light_handing_back.clear();
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
     if (!arena) return;
-    if (!vs.light_map_table.valid()) {
-        vs.light_map_table = arena->alloc(uint64_t(kLightMapTableHeaderWords + kLightMapLights * kLightMapEntryWords) * sizeof(uint32_t));
-    }
-    if (!vs.light_casters.valid()) {
-        vs.light_casters = arena->alloc(uint64_t(kLightMapLights) * kLightCastersWords * sizeof(uint32_t));
-    }
-    if (!vs.light_map_table.valid() || !vs.light_casters.valid()) return;
 
     const auto& lights = render_view.lights;
-    // Lights came or went: every light starts still, its shadows the light points'.
-    if (vs.light_motion.size() != lights.size()) {
+    // Lights came or went, or everything changed (another scene): every light starts still, its
+    // shadows the light points'.
+    if (vs.light_motion.size() != lights.size() || render_view.bvh.changed_all) {
         vs.light_motion.clear();
         vs.light_motion.resize(lights.size());
         vs.light_motion_lights.resize(lights.size());
@@ -91,11 +86,17 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
     }
 
     using State = LightMotion::State;
-    vector<uint32_t> table(kLightMapTableHeaderWords, 0u);
-    const uint32_t casters_word = static_cast<uint32_t>(vs.light_casters.offset() / sizeof(uint32_t));
+    vector<uint32_t> table(kLightMapTableHeaderWords + kLightMapLights * kLightMapEntryWords, 0u);
+    const uint32_t indexed = static_cast<uint32_t>(std::min<size_t>(lights.size(), kLightMapIndexCapacity));
+    vector<uint32_t> index(indexed, kCullNoSlot);
     for (size_t i = 0; i < lights.size(); ++i) {
         const GpuLight& light = lights[i];
         LightMotion& motion = vs.light_motion[i];
+        // Another light in its place (another kind): it starts still, as a light that came.
+        if (vs.light_motion_lights[i].flags[0] != light.flags[0]) {
+            motion = LightMotion{};
+            vs.light_motion_lights[i] = light;
+        }
         const bool moved = mapped_kind(light.flags[0]) && light_moved(vs.light_motion_lights[i], light);
         vs.light_motion_lights[i] = light;
         if (moved) {
@@ -107,13 +108,18 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
             if (motion.state == State::Moving && motion.still_frames >= kLightStillFrames) {
                 motion.state = State::HandingBack;
                 ++vs.light_motion_stopped;
-            } else if (motion.state == State::HandingBack && motion.still_frames >= kLightStillFrames + kLightHandBackFrames) {
+                // Its points made due once, as a small move, so that they follow it from here.
+                vs.light_handing_back.push_back(static_cast<uint32_t>(i));
+            } else if (motion.state == State::HandingBack && motion.still_frames > kLightStillFrames + kLightHandBackFrames) {
                 motion.state = State::Still;
                 ++vs.light_motion_static;
             }
         }
-        if (motion.state == State::Still || vs.light_map_count >= kLightMapLights) continue;
-        const uint32_t casters = casters_word + vs.light_map_count * kLightCastersWords;
+        if (motion.state == State::Still || vs.light_map_count >= kLightMapLights || i >= indexed) continue;
+        const bool releasing = motion.state == State::HandingBack && motion.still_frames == kLightStillFrames + kLightHandBackFrames;
+        index[i] = vs.light_map_count | (motion.state == State::Moving ? kLightMapMoving
+                                         : releasing                   ? kLightMapReleasing
+                                                                       : kLightMapHandingBack);
         uint32_t entry[kLightMapEntryWords] = {};
         entry[kLightMapEntryLight] = static_cast<uint32_t>(i);
         entry[kLightMapEntryKind] = light.flags[0];
@@ -123,16 +129,48 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
         }
         entry[kLightMapEntryRange] = float_word(light.params[0]);
         entry[kLightMapEntryCosOuter] = float_word(light.params[2]);
-        entry[kLightMapEntryCasters] = casters;
-        table.insert(table.end(), entry, entry + kLightMapEntryWords);
-        // Its caster list starts empty this frame.
-        const uint32_t empty[kLightCastersHeaderWords] = {};
-        arena->update_at(uint64_t(casters) * sizeof(uint32_t), empty, sizeof(empty));
+        std::memcpy(table.data() + kLightMapTableHeaderWords + vs.light_map_count * kLightMapEntryWords, entry, sizeof(entry));
         vs.light_map_lights.push_back(static_cast<uint32_t>(i));
         ++vs.light_map_count;
     }
+    // The table and the caster lists, made once a light first moves, here in reserve: no light
+    // has moved in this view yet, nothing to make or write.
+    if (vs.light_map_count == 0 && !vs.light_map_table.valid()) return;
+    if (!vs.light_map_table.valid()) {
+        vs.light_map_table = arena->alloc(uint64_t(kLightMapTableWords) * sizeof(uint32_t));
+        if (vs.light_map_table.valid()) {
+            const uint32_t header[kLightMapTableHeaderWords] = {0u, kCullNoSlot, 0u, 0u};
+            arena->update_at(vs.light_map_table.offset(), header, sizeof(header));
+        }
+    }
+    if (!vs.light_casters.valid()) {
+        vs.light_casters = arena->alloc(uint64_t(kLightMapLights) * kLightCastersWords * sizeof(uint32_t));
+    }
+    if (!vs.light_map_table.valid() || !vs.light_casters.valid()) {
+        vs.light_map_count = 0;
+        vs.light_map_lights.clear();
+        return;
+    }
+    // Each listed light's caster list, which starts empty this frame.
+    const uint32_t casters_word = static_cast<uint32_t>(vs.light_casters.offset() / sizeof(uint32_t));
+    for (uint32_t l = 0; l < vs.light_map_count; ++l) {
+        const uint32_t casters = casters_word + l * kLightCastersWords;
+        table[kLightMapTableHeaderWords + l * kLightMapEntryWords + kLightMapEntryCasters] = casters;
+        const uint32_t empty[kLightCastersHeaderWords] = {};
+        arena->update_at(uint64_t(casters) * sizeof(uint32_t), empty, sizeof(empty));
+    }
     table[kLightMapTableCount] = vs.light_map_count;
-    arena->update_at(vs.light_map_table.offset(), table.data(), table.size() * sizeof(uint32_t));
+    table[kLightMapTableLights] = indexed;
+    // The count and the index's length, the entries after the pending count, which the lighting
+    // adds to and the log takes, and the index; the atlas's id the maps' pass writes.
+    const uint64_t at = vs.light_map_table.offset();
+    arena->update_at(at + kLightMapTableCount * sizeof(uint32_t), &table[kLightMapTableCount], sizeof(uint32_t));
+    arena->update_at(at + kLightMapTableLights * sizeof(uint32_t), &table[kLightMapTableLights], sizeof(uint32_t));
+    arena->update_at(at + kLightMapTableHeaderWords * sizeof(uint32_t), table.data() + kLightMapTableHeaderWords,
+                     uint64_t(vs.light_map_count) * kLightMapEntryWords * sizeof(uint32_t));
+    if (indexed != 0) {
+        arena->update_at(at + kLightMapTableIndex * sizeof(uint32_t), index.data(), index.size() * sizeof(uint32_t));
+    }
 }
 
 void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
@@ -145,8 +183,15 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
     // Now and then: how lights moved, and what the last frame's caster lists held.
     if (arena && ctx.present_counter >= vs.light_motion_log_frame + 120u) {
         if (vs.light_motion_started + vs.light_motion_stopped + vs.light_motion_static != 0 || vs.light_map_count != 0) {
-            VELK_LOG(I, "light maps: %u lights with a map; since the last log %u started moving, %u stood still, %u back on the light points",
-                     vs.light_map_count, vs.light_motion_started, vs.light_motion_stopped, vs.light_motion_static);
+            uint32_t pending = 0;
+            if (vs.light_map_table.valid()) {
+                arena->read_at(vs.light_map_table.offset() + kLightMapTablePending * sizeof(uint32_t), &pending, sizeof(pending));
+                const uint32_t zero = 0;
+                arena->update_at(vs.light_map_table.offset() + kLightMapTablePending * sizeof(uint32_t), &zero, sizeof(zero));
+            }
+            VELK_LOG(I, "light maps: %u lights with a map; since the last log %u started moving, %u stood still, %u back on the "
+                        "light points, %u pixels still pending as they gave their maps back",
+                     vs.light_map_count, vs.light_motion_started, vs.light_motion_stopped, vs.light_motion_static, pending);
         }
         if (vs.light_casters.valid() && vs.light_map_count != 0) {
             uint32_t sum[kLightCastersHeaderWords] = {};
@@ -173,6 +218,7 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
         vs.light_motion_started = vs.light_motion_stopped = vs.light_motion_static = 0;
     }
 
+    vs.light_cull_ran = false;
     if (!arena_buffer || vs.light_map_count == 0 || top == kCullNoSlot || partitions == 0 || !vs.light_map_table.valid()) return;
     constexpr uint64_t kKey = 0x4c69'6768'7443'756cULL;
     auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{kKey, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -203,14 +249,22 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
         rec.cmd = std::move(cmd);
         rec.held.push_back(pipeline);
     });
+    vs.light_cull_ran = vs.light_cull_pass != nullptr;
 }
 
 void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
-    if (!arena_buffer || vs.light_map_count == 0 || !vs.light_casters.valid()
-        || instance_ray_top_word(vs.instance_cull) == kCullNoSlot || render_view.bvh.plain_partition_count == 0) {
+    if (!arena || vs.light_map_count == 0 || !vs.light_map_table.valid()) return;
+    // No maps drawn this frame: no light reads one, its shadows the light points'.
+    const auto none = [&] {
+        const uint32_t zero = 0;
+        arena->update_at(vs.light_map_table.offset() + kLightMapTableLights * sizeof(uint32_t), &zero, sizeof(zero));
+    };
+    if (!arena_buffer || !vs.light_casters.valid() || !vs.light_cull_ran || instance_ray_top_word(vs.instance_cull) == kCullNoSlot
+        || render_view.bvh.plain_partition_count == 0) {
+        none();
         return;
     }
     static constexpr PixelFormat kAtlasFormats[] = {PixelFormat::R32F};
@@ -222,8 +276,14 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         desc.height = static_cast<int>(kLightMapAtlasRows * kLightMapTilePixels);
         desc.depth = DepthFormat::Default;
         vs.light_atlas = graph.resources().create_render_texture_group(desc);
-        if (!vs.light_atlas) return;
+        if (!vs.light_atlas) {
+            none();
+            return;
+        }
     }
+    // Where the lighting reads the maps.
+    const uint32_t atlas_id = vs.light_atlas->attachment(0);
+    arena->update_at(vs.light_map_table.offset() + kLightMapTableAtlas * sizeof(uint32_t), &atlas_id, sizeof(atlas_id));
 
     // Both sides, the nearest to the light kept: depth is reversed, so Less keeps the larger.
     constexpr uint64_t kKey = 0x4c69'6768'744d'6170ULL;
@@ -237,7 +297,10 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         pipeline = ctx.render_ctx->pipelines().compile_dynamic(light_map_fragment_src, light_map_vertex_src, kKey, formats,
                                                                DepthFormat::Default, po);
     }
-    if (!pipeline) return;
+    if (!pipeline) {
+        none();
+        return;
+    }
 
     // Each light's faces, a draw a face: the push constants and the tile.
     struct Face

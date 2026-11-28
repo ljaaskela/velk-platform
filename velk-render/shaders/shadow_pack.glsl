@@ -4,6 +4,11 @@
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_READ_GLSL
 #velk_include VELK_SHADOW_SOFT_GLSL
+// With VELK_LIGHT_MAPS, built only for a view with a moving light's shadow map this frame.
+#ifdef VELK_LIGHT_MAPS
+#velk_include VELK_LIGHT_MAP_FACE_GLSL
+#velk_include VELK_LIGHT_MAP_READ_GLSL
+#endif
 // The soft shadows' first pass, a thread a pixel, a tile a group: of the lights the points of
 // light give the pixel (velk_light_direct), up to VELK_SHADOW_LIGHTS that have a size, those that
 // bring it the most first, each with what of it gets through and how far away what keeps it is
@@ -88,6 +93,16 @@ void main()
                     uint c = (g_light_slot_codes >> (4u * s)) & 15u;
                     if (velk_light_code_blocked(c)) code = c;
                 }
+#ifdef VELK_LIGHT_MAPS
+                // A moving light's shadow map in place of its points, as the lighting takes it.
+                uint map = velk_light_map_of(i);
+                bool pending = s < VELK_LIGHT_SLOTS && (g_light_pending_slots & (1u << s)) != 0u;
+                if (velk_light_map_used(map, pending)) {
+                    uint c;
+                    through[k] = velk_light_map_through(i, map, position.xyz, N, c);
+                    code = velk_light_code_blocked(c) ? c : 0u;
+                }
+#endif
                 uint p = velk_shadow_pack(i, through[k], code);
                 // In order, those bringing the most first; of two alike, the lower light first.
                 for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {

@@ -232,6 +232,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_cull_main.glsl
     shaders/light_map_face.glsl
     shaders/light_map_fragment.glsl
+    shaders/light_map_read.glsl
     shaders/light_map_vertex.glsl
     shaders/light_eval.glsl
     shaders/light_grid.glsl

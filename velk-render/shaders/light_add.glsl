@@ -220,6 +220,12 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
                     g_light_pending_slots = (1u << VELK_LIGHT_SLOTS) - 1u;
                     continue;
                 }
+                // Stale since a change of its record or piece (CHANGED, RESET): not traced again yet
+                // for any light, whatever its blocker word still says.
+                if (velk_light_point_traces(pool, first, way.piece == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : way.piece,
+                                            VELK_LIGHT_WORDS.data[read_words[k] + 1u]) == 0u) {
+                    g_light_pending_slots = (1u << VELK_LIGHT_SLOTS) - 1u;
+                }
                 uint codes = VELK_LIGHT_WORDS.data[velk_way_blocker(pool, first, corners, way.piece, k, read_words[k])];
                 for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
                     uint c = (codes >> (4u * s)) & 15u;

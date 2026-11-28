@@ -1,9 +1,32 @@
 #define VELK_LIGHT_WORDS velk_light_cell_words
+// With VELK_LIGHT_MAPS, built only for a view with a moving light's shadow map this frame: which of
+// a pixel's lights its points have not traced yet (g_light_pending_slots), for those maps; and the
+// maps for a pixel whose points are not traced at all.
+#ifdef VELK_LIGHT_MAPS
+#define VELK_LIGHT_BLOCKERS
+#endif
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_READ_GLSL
 #velk_include VELK_PROBE_GLSL
+#ifdef VELK_LIGHT_MAPS
+#velk_include VELK_LIGHT_MAP_FACE_GLSL
+#velk_include VELK_LIGHT_MAP_READ_GLSL
+#endif
 #velk_include VELK_SURFACE_LIGHTS_GLSL
+
+#ifdef VELK_LIGHT_MAPS
+// What of light `i` gets to a surface at `p` facing `n` whose points are not traced yet: by its
+// shadow map where it has one that stands in for its points, else all of it.
+float velk_light_map_unread(uint i, vec3 p, vec3 n)
+{
+    uint map = velk_light_map_of(i);
+    if (!velk_light_map_used(map, true)) return 1.0;
+    velk_light_map_count_pending(map);
+    uint code;
+    return velk_light_map_through(i, map, p, n, code);
+}
+#endif
 #velk_include VELK_SHADOW_SOFT_GLSL
 #velk_include VELK_SHADOW_APPLY_GLSL
 // The bounce light at a pixel from the screen probes around it (light_probes_main_src, this
@@ -130,7 +153,7 @@ void main()
         bool points = false;
         uint radiance = VELK_LIGHT_NONE;
         uint radiance_dir = VELK_LIGHT_NONE;
-#ifdef VELK_LIGHT_CODES
+#if defined(VELK_LIGHT_CODES) || defined(VELK_LIGHT_MAPS)
         g_light_codes_first = VELK_LIGHT_NONE;
         g_light_pending_slots = 0u;
 #endif
@@ -139,6 +162,22 @@ void main()
                                        velk_pixel_weights(pc.spare4, pc.spare2, coord), world_pos, position.w,
                                        uintBitsToFloat(pc.spare5), point_lights, point_through, radiance, radiance_dir);
         }
+#ifdef VELK_LIGHT_MAPS
+        // A moving light's shadow map in place of its points: while it moves, then where its
+        // points have not traced it yet, before the soft shadows spread what the maps found.
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS && points; ++k) {
+            uint i = point_lights[k];
+            if (i == VELK_LIGHT_NONE || i >= pc.light_count) continue;
+            uint map = velk_light_map_of(i);
+            if (map == VELK_LIGHT_NONE) continue;
+            uint s = velk_light_codes_slot(i);
+            bool pending = s < VELK_LIGHT_SLOTS && (g_light_pending_slots & (1u << s)) != 0u;
+            if (!velk_light_map_used(map, pending)) continue;
+            if (pending) velk_light_map_count_pending(map);
+            uint code;
+            point_through[k] = velk_light_map_through(i, map, world_pos, N, code);
+        }
+#endif
         // Counted, for the log: a lit pixel whose light is not traced yet.
         if (!points && pc.spare3 != VELK_LIGHT_NONE) atomicAdd(velk_light_cell_words.data[pc.spare3 + VELK_POOL_UNTRACED_PIXELS], 1u);
         // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
@@ -175,6 +214,23 @@ void main()
         vec3 area_spec;
         velk_surface_lights(points, point_lights, point_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
                             highlights, area_irr, area_spec);
+#ifdef VELK_LIGHT_MAPS
+        // A moving light the pixel's record does not keep (it came into reach as it moved, or its
+        // slots are full): by its map alone.
+        for (uint m = 0u; m < velk_light_map_lights() && points; ++m) {
+            uint i = velk_light_map_light(m);
+            if (i >= pc.light_count) continue;
+            bool kept = false;
+            for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) kept = kept || point_lights[k] == i;
+            if (kept) continue;
+            uint map = velk_light_map_of(i);
+            if (!velk_light_map_used(map, true)) continue;
+            uint code;
+            float through = velk_light_map_through(i, map, world_pos, N, code);
+            velk_surface_light(i, through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct, highlights, area_irr,
+                               area_spec);
+        }
+#endif
 
         // Env lighting: single-sample approximation. Diffuse reads along N with a deep LOD
         // so it reads roughly the irradiance average; specular reads the mirror reflection

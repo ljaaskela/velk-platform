@@ -37,6 +37,13 @@ namespace velk {
 // relative to the camera.
 #include <velk-render/glsl/light_slots.inc>
 
+// Where a point falls on a moving light's shadow map faces (light_map_layout.h), for drawing them
+// and reading them alike; and reading them, after it and VELK_LIGHT_POOL_GLSL, for a shader on the
+// deferred prelude whose CELLS_HEADER is the light header: which map a light has, whether it
+// stands in for the light points, and what of the light gets to a surface by it.
+#include <velk-render/glsl/light_map_face.inc>
+#include <velk-render/glsl/light_map_read.inc>
+
 // Adding up the lights the points of light give a pixel or a ray's hit: needs
 // VELK_LIGHT_POOL_GLSL and VELK_LIGHT_SLOTS_GLSL first.
 #include <velk-render/glsl/light_add.inc>
@@ -99,10 +106,6 @@ inline constexpr string_view light_changes_main_src = VELK_LIGHT_CHANGES_MAIN_GL
 #include <velk-render/glsl/cut.inc>
 #include <velk-render/glsl/light_cull_main.inc>
 inline constexpr string_view light_cull_main_src = VELK_LIGHT_CULL_MAIN_GLSL;
-
-// Where a point falls on a moving light's shadow map faces (light_map_layout.h), for drawing them
-// and reading them alike.
-#include <velk-render/glsl/light_map_face.inc>
 
 /**
  * Draws one face of a moving light's shadow map into its tile of the atlas: each record of its

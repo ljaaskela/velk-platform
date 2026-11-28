@@ -12,6 +12,7 @@
 
 #include <velk-render/frame/compute_shaders.h>
 #include <velk-render/frame/draw_call_emit.h>
+#include <velk-render/frame/light_map_layout.h>
 #include <velk-render/frame/raster_shaders.h>
 #include "path/deferred_gbuffer.h"
 #include "path/ltc_table.h"
@@ -34,6 +35,10 @@
 namespace velk {
 
 namespace {
+
+// What a pipeline's key takes in for its variant that reads moving lights' shadow maps
+// (VELK_LIGHT_MAPS).
+constexpr uint64_t kLightMapsVariant = 0x4d41'5053'0000'0001ULL;
 
 /// The pipeline writing a batch's pixels to the visibility buffer. Only a material with an
 /// eval has a vertex shader that writes the varyings the fragment reads. Everything shares
@@ -352,22 +357,26 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
 
 } // namespace
 
-IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads)
+IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads, bool maps)
 {
     // While VELK_LIGHT_READ names pixels, the lighting that also counts the pixels' lights still
-    // waiting for their points' rays (VELK_LIGHT_CODES, the debug block's PENDING); otherwise none of it is
-    // built in.
-    if (reads) {
-        return compose_deferred_compute_pipeline(ctx, "#define VELK_LIGHT_CODES\n", 0x4c52'4541'4400'0001ULL, with_area_lights, 5u,
-                                                 deferred_lighting_main_src);
-    }
-    return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
+    // waiting for their points' rays (VELK_LIGHT_CODES, the debug block's PENDING); with a moving
+    // light's shadow map this frame, the lighting that reads it (VELK_LIGHT_MAPS); otherwise none of
+    // either is built in.
+    const string_view head = reads && maps ? string_view("#define VELK_LIGHT_CODES\n#define VELK_LIGHT_MAPS\n")
+                           : reads         ? string_view("#define VELK_LIGHT_CODES\n")
+                           : maps          ? string_view("#define VELK_LIGHT_MAPS\n")
+                                           : string_view();
+    if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
+    const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull);
+    return compose_deferred_compute_pipeline(ctx, head, tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 
 namespace {
 
-// The words of the light header, whose word 18 is where the light grid is. See CELLS_HEADER.
-constexpr uint32_t kLightHeaderWords = 19;
+// The words of the light header, whose word 18 is where the light grid is and word 19 the moving
+// lights' map table (kLightHeaderMapTable). See CELLS_HEADER.
+constexpr uint32_t kLightHeaderWords = 20;
 // The most grid cubes a light is listed in, as 4 a side; a light that reaches further is
 // listed everywhere. See VELK_LIGHT_GRID_GLSL.
 constexpr int32_t kGridSpan = 4;
@@ -509,6 +518,30 @@ void DeferredPath::build_light_grid(ViewState& vs, const RenderView& render_view
     if (vs.light_header.valid()) {
         const uint32_t grid = vs.light_grid.valid() ? static_cast<uint32_t>(vs.light_grid.offset() / sizeof(uint32_t)) : 0xFFFFFFFFu;
         arena->update_at(vs.light_header.offset() + 18u * sizeof(uint32_t), &grid, sizeof(grid));
+        const uint32_t maps = vs.light_map_table.valid() ? static_cast<uint32_t>(vs.light_map_table.offset() / sizeof(uint32_t)) : kCullNoSlot;
+        arena->update_at(vs.light_header.offset() + kLightHeaderMapTable * sizeof(uint32_t), &maps, sizeof(maps));
+    }
+}
+
+void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_view, FrameContext& ctx, uvec2 size)
+{
+    bool sized = false;
+    for (size_t i = 0; i < render_view.lights.size() && !sized; ++i) {
+        const GpuLight& l = render_view.lights[i];
+        sized = l.flags[0] <= static_cast<uint32_t>(LightType::Area) && l.params[3] > 0.f;
+    }
+    if (!sized || (vs.shadow_soft.valid() && vs.shadow_soft_size == size)) return;
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    if (!arena) return;
+    const uint32_t tiles_x = (size.x + kShadowTile - 1u) / kShadowTile;
+    const uint32_t tiles_y = (size.y + kShadowTile - 1u) / kShadowTile;
+    const uint64_t pixels = uint64_t(size.x) * size.y;
+    const uint64_t tiles = uint64_t(tiles_x) * tiles_y;
+    vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (kShadowLights + 1u) + 2u * tiles) * sizeof(uint32_t));
+    vs.shadow_soft_size = size;
+    if (vs.shadow_soft.valid()) {
+        const uint32_t header[kShadowHeaderWords] = {size.x, size.y, 0u, 1u, 1u, 0u, 0u, 0u};
+        arena->write_at(vs.shadow_soft.offset(), header, sizeof(header));
     }
 }
 
@@ -797,6 +830,7 @@ void DeferredPath::reserve(IViewEntry& entry, const RenderView& render_view, Fra
     // The frame's size, which the G-buffer build_passes makes has.
     const uvec2 size{static_cast<uint32_t>(render_view.width), static_cast<uint32_t>(render_view.height)};
     ensure_arena_words(vs, ctx, size);
+    ensure_shadow_soft(vs, render_view, ctx, size);
     update_light_motion(vs, render_view, ctx);
     build_light_grid(vs, render_view, ctx);
     ensure_depth_pyramid(vs, ctx, size);
@@ -920,8 +954,10 @@ void DeferredPath::build_passes(IViewEntry& entry,
     const uint32_t visibility_mode = debug_by_env ? visibility_debug_mode()
                                    : camera_state ? static_cast<uint32_t>(camera_state->debug_view)
                                                   : 0u;
-    emit_light_changes_pass(vs, render_view, ctx, graph);
+    // The maps' casters and readiness first: the light changes leave the points of a light whose
+    // map is ready as they are.
     emit_light_cull_pass(vs, render_view, ctx, graph);
+    emit_light_changes_pass(vs, render_view, ctx, graph);
     emit_light_maps_pass(vs, render_view, ctx, graph);
     emit_light_claim_pass(vs, render_view, ctx, graph);
 
@@ -1281,7 +1317,13 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         const bool still = same_kind && moved <= least * least;
         const float was = brightness(a);
         const float now = brightness(b);
-        if (still && std::abs(now - was) <= std::max(was, now) / 16.f) continue;
+        // A light with a shadow map that moves is listed every frame, however little it moved, and
+        // once more as it stops: the light changes make its points due wherever its map is not
+        // ready, and once it stops, everywhere (LightMotion).
+        const bool followed = (i < vs.light_motion.size() && vs.light_motion[i].state == LightMotion::State::Moving)
+                           || std::find(vs.light_handing_back.begin(), vs.light_handing_back.end(), uint32_t(i))
+                                  != vs.light_handing_back.end();
+        if (still && !followed && std::abs(now - was) <= std::max(was, now) / 16.f) continue;
         // Dark before and after, it changes no light wherever it goes (a light switched off
         // still swaying): not listed, so neither shadows nor the probes' history start over.
         if (was <= 0.f && now <= 0.f) {
@@ -1295,7 +1337,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         }
         // Only moved, by less than its size: points keep what they have of it until their next
         // rays, even where it is all the light a record has (kLightChangeSmall).
-        const bool small = same_kind && b.params[3] > 0.f && moved < b.params[3] * b.params[3]
+        const bool small = same_kind && ((b.params[3] > 0.f && moved < b.params[3] * b.params[3]) || (followed && still))
                         && std::abs(now - was) <= std::max(was, now) / 16.f;
         changed_lights.push_back(static_cast<uint32_t>(i) | (small ? kLightChangeSmall : 0u));
         if (!same_kind) changed_kind.push_back(static_cast<uint32_t>(i));
@@ -1686,12 +1728,17 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     // A hit's albedo comes from its draw's shading summary, so the pass composes no material
     // code and depends only on the frame's intersects.
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
-    uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL;
+    // With a moving light's shadow map this frame, the hits read it too (VELK_LIGHT_MAPS).
+    const bool maps = vs.light_map_count != 0;
+    uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL ^ (maps ? kLightMapsVariant : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!pipeline) {
-        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, light_probes_main_src, kLightProbeGroupThreads)), key);
+        string main_src;
+        if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
+        main_src += light_probes_main_src;
+        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads)), key);
     }
     if (!pipeline) return;
     // The filter traces nothing: the RT prelude and the filter alone.
@@ -1855,13 +1902,15 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
 
     // The trace is the probes' shader with VELK_REFLECT: their hit shading, no material code.
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
-    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0001ULL;
+    const bool maps = vs.light_map_count != 0;
+    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0001ULL ^ (maps ? kLightMapsVariant : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!pipeline) {
         string main_src;
         main_src += "#define VELK_REFLECT 1\n";
+        if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kReflectGroupThreads)), key);
     }
@@ -2419,19 +2468,15 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     const uint32_t height = vs.gbuffer_size.y;
     const uint32_t tiles_x = (width + kShadowTile - 1u) / kShadowTile;
     const uint32_t tiles_y = (height + kShadowTile - 1u) / kShadowTile;
-    const uint64_t pixels = uint64_t(width) * height;
-    const uint64_t tiles = uint64_t(tiles_x) * tiles_y;
-    if (!vs.shadow_soft.valid() || vs.shadow_soft_size != vs.gbuffer_size) {
-        vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (kShadowLights + 1u) + 2u * tiles) * sizeof(uint32_t));
-        vs.shadow_soft_size = vs.gbuffer_size;
-        if (vs.shadow_soft.valid()) {
-            const uint32_t header[kShadowHeaderWords] = {width, height, 0u, 1u, 1u, 0u, 0u, 0u};
-            arena->write_at(vs.shadow_soft.offset(), header, sizeof(header));
-        }
-    }
-    if (!vs.shadow_soft.valid()) return;
+    // Made in reserve (ensure_shadow_soft): growing the culling arena here would leave the passes
+    // recorded before this one naming the old buffer.
+    if (!vs.shadow_soft.valid() || vs.shadow_soft_size != vs.gbuffer_size) return;
 
-    auto pack_pipeline = compose_deferred_compute_pipeline(ctx, shadow_pack_main_src, 0x5348'4450'4143'4b01ULL, false, 5u);
+    // With a moving light's shadow map this frame, the packing that reads it (VELK_LIGHT_MAPS).
+    auto pack_pipeline = vs.light_map_count != 0
+        ? compose_deferred_compute_pipeline(ctx, "#define VELK_LIGHT_MAPS\n", 0x5348'4450'4143'4b01ULL ^ kLightMapsVariant, false, 5u,
+                                            shadow_pack_main_src)
+        : compose_deferred_compute_pipeline(ctx, shadow_pack_main_src, 0x5348'4450'4143'4b01ULL, false, 5u);
     auto tiles_pipeline = compose_deferred_compute_pipeline(ctx, shadow_tiles_main_src, 0x5348'4454'494c'4501ULL, false, 5u);
     auto soften_pipeline = compose_deferred_compute_pipeline(ctx, shadow_soften_main_src, 0x5348'4453'4f46'5401ULL, false, 5u);
     if (!pack_pipeline || !tiles_pipeline || !soften_pipeline) return;
@@ -2565,8 +2610,13 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
         vs.lighting_dirty = true;
     }
 
-    auto lighting_pipeline = ensure_pipeline(ctx, has_area_light, vs.instance_cull.light_pool.reads);
+    const bool maps = vs.light_map_count != 0;
+    auto lighting_pipeline = ensure_pipeline(ctx, has_area_light, vs.instance_cull.light_pool.reads, maps);
     if (!lighting_pipeline) return;
+    if (maps != vs.lighting_maps) {
+        vs.lighting_maps = maps;
+        vs.lighting_dirty = true;
+    }
 
     auto albedo_id   = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Albedo));
     auto normal_id   = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Normal));

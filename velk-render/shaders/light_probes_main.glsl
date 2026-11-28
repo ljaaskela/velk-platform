@@ -8,6 +8,11 @@ layout(set = 1, binding = 16, std430) buffer ProbeWords { uint data[]; } probe_w
 #velk_include VELK_PROBE_GLSL
 #velk_include VELK_PROBE_WRITE_GLSL
 #velk_include VELK_PROBE_CELL_GLSL
+// With VELK_LIGHT_MAPS, built only for a view with a moving light's shadow map this frame.
+#ifdef VELK_LIGHT_MAPS
+#velk_include VELK_LIGHT_MAP_FACE_GLSL
+#velk_include VELK_LIGHT_MAP_READ_GLSL
+#endif
 uint velk_light_grid_hash(ivec3 cube)
 {
     uint h = (uint(cube.x) * 0x8da6b343u) ^ (uint(cube.y) * 0xd8163841u) ^ (uint(cube.z) * 0xcb1ab31fu);
@@ -261,8 +266,30 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
     vec3 total = vec3(0.0);
     for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
         if (lights[k] == VELK_LIGHT_NONE) continue;
-        total += velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * (sums[k].y / max(sums[k].x, 1e-6));
+        float through = sums[k].y / max(sums[k].x, 1e-6);
+#ifdef VELK_LIGHT_MAPS
+        // A moving light's shadow map in place of its points, until it gives the map back: the
+        // bounce and reflections follow the light as the pixels do.
+        uint map = velk_light_map_of(lights[k]);
+        if (velk_light_map_used(map, true)) {
+            uint code;
+            through = velk_light_map_through(lights[k], map, at, n, code);
+        }
+#endif
+        total += velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * through;
     }
+#ifdef VELK_LIGHT_MAPS
+    // A moving light the hit's record does not keep: by its map alone.
+    for (uint m = 0u; m < velk_light_map_lights(); ++m) {
+        uint i = velk_light_map_light(m);
+        bool kept = false;
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) kept = kept || lights[k] == i;
+        uint map = velk_light_map_of(i);
+        if (kept || !velk_light_map_used(map, true)) continue;
+        uint code;
+        total += velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * velk_light_map_through(i, map, at, n, code);
+    }
+#endif
     return total;
 }
 

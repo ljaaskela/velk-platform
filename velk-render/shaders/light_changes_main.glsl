@@ -1,6 +1,8 @@
 #define VELK_LIGHT_WORDS velk_light_cell_words
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_SLOTS_GLSL
+#velk_include VELK_LIGHT_MAP_FACE_GLSL
+#velk_include VELK_LIGHT_MAP_READ_GLSL
 #define VELK_CHANGES_MAX 128u
 // kLightChangeSmall.
 #define VELK_CHANGE_SMALL 0x40000000u
@@ -48,7 +50,8 @@ uint velk_change_light(uint word)
 // (relative to the camera) of `radius`, a bit each: a change of that light, or a box in the way
 // to it. `hard` those of them a change other than a small move of their light alters
 // (VELK_CHANGE_SMALL): where those are all of a record's lights, its light is traced again from
-// none.
+// none. A moving light whose shadow map stands in for its points alters nothing: its points wait
+// until it stops.
 uint velk_change_slots(uint changes, vec3 center, float radius, uint slots[VELK_LIGHT_SLOTS], out uint hard)
 {
     vec3 cam = VELK_GLOBALS.cam_pos.xyz;
@@ -63,6 +66,10 @@ uint velk_change_slots(uint changes, vec3 center, float radius, uint slots[VELK_
         uint w = changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS;
         uint word = VELK_LIGHT_WORDS.data[w + VELK_CHANGE_LIGHT];
         uint light = velk_change_light(word);
+        if (light != VELK_LIGHT_NONE) {
+            uint map = velk_light_map_of(light);
+            if (map != VELK_LIGHT_NONE && (map & VELK_LIGHT_MAP_STATE_MASK) == VELK_LIGHT_MAP_MOVING) continue;
+        }
         bool small = light != VELK_LIGHT_NONE && (word & VELK_CHANGE_SMALL) != 0u;
         vec3 lo = velk_change_vec3(w + VELK_CHANGE_MIN) - cam;
         vec3 hi = velk_change_vec3(w + VELK_CHANGE_MAX) - cam;

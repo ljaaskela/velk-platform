@@ -87,29 +87,64 @@ void main()
 {
     uint top = pc.ray_top_word;
     uint leaf_index = gl_WorkGroupID.x;
-    if (leaf_index >= cull_words.data[top + VELK_RAY_TOP_LEAVES]) return;
     if (gl_WorkGroupID.y >= cull_words.data[pc.table_word]) return;
     uint light = pc.table_word + LIGHT_MAP_TABLE_HEADER_WORDS + gl_WorkGroupID.y * LIGHT_MAP_ENTRY_WORDS;
     uint casters = cull_words.data[light + LIGHT_MAP_ENTRY_CASTERS];
+    // What it cannot read is not known to cast nothing: the light gets no map this frame
+    // (LIGHT_CASTERS_OVERFLOW), its shadows the light points'.
+    if (cull_words.data[top + VELK_RAY_TOP_BUILT] == 0u) {
+        cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        return;
+    }
+    if (leaf_index >= cull_words.data[top + VELK_RAY_TOP_LEAVES]) return;
 
+    uint cut_count = cull_words.data[top + VELK_RAY_TOP_CUTS];
     uint cuts = top + VELK_RAY_TOP_HEADER_WORDS;
-    uint leaf = cuts + cull_words.data[top + VELK_RAY_TOP_CUTS] * VELK_RAY_TOP_CUT_WORDS + leaf_index * VELK_RAY_TOP_LEAF_WORDS;
-    uint cut_entry = cuts + cull_words.data[leaf + VELK_RAY_TOP_LEAF_CUT] * VELK_RAY_TOP_CUT_WORDS;
+    uint leaf = cuts + cut_count * VELK_RAY_TOP_CUT_WORDS + leaf_index * VELK_RAY_TOP_LEAF_WORDS;
+    uint cut_index = cull_words.data[leaf + VELK_RAY_TOP_LEAF_CUT];
+    uint part = cull_words.data[leaf + VELK_RAY_TOP_LEAF_PARTITION];
+    if (cut_index >= cut_count) {
+        cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        return;
+    }
+    uint cut_entry = cuts + cut_index * VELK_RAY_TOP_CUT_WORDS;
     uint cut = cull_words.data[cut_entry + VELK_RAY_TOP_CUT_CUT];
     uint instances_base = cull_words.data[cut_entry + VELK_RAY_TOP_CUT_INSTANCES_BASE];
     uint items = cull_words.data[cut_entry + VELK_RAY_TOP_CUT_ITEMS];
-    uint state = velk_cut_state(cut, cull_words.data[leaf + VELK_RAY_TOP_LEAF_PARTITION]);
+    uint capacity = cull_words.data[cut + VELK_CUT_CAPACITY];
+    uint pages = cull_words.data[cut + VELK_CUT_PAGES];
+    if (part >= cull_words.data[cut + VELK_CUT_PARTITIONS]) {
+        cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        return;
+    }
+    uint state = velk_cut_state(cut, part);
     uint count = cull_words.data[state + VELK_PART_RAY_COUNT];
-    uint table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+    uint table_first = cull_words.data[state + VELK_PART_TABLE_FIRST];
+    // Its page table within the cut's: no more pages than the pool has.
+    if (count > capacity || table_first > pages || velk_cut_pages(count) > pages - table_first) {
+        cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        return;
+    }
+    uint table = velk_cut_table(cut, true) + table_first;
     uint records = cull_words.data[cut + VELK_CUT_RECORD_POOL];
 
     for (uint i = gl_LocalInvocationIndex; i < count; i += 64u) {
-        uint ray_entry = velk_cut_ray_word(cut, velk_cut_place(table, i));
+        uint place = velk_cut_place(table, i);
+        if (place >= capacity) {
+            cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+            continue;
+        }
+        uint ray_entry = velk_cut_ray_word(cut, place);
         vec3 lo = velk_light_cull_vec3(ray_entry + VELK_CUT_RAY_MIN);
         vec3 hi = velk_light_cull_vec3(ray_entry + VELK_CUT_RAY_MAX);
         // Without a box, rays never meet it.
         if (lo.x > hi.x || !velk_light_cull_reaches(light, lo, hi)) continue;
-        uint r = records + cull_words.data[ray_entry + VELK_CUT_RAY_INDEX] * VELK_RECORD_END;
+        uint index = cull_words.data[ray_entry + VELK_CUT_RAY_INDEX];
+        if (index >= capacity) {
+            cull_words.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+            continue;
+        }
+        uint r = records + index * VELK_RECORD_END;
         uint entry = cull_words.data[r + VELK_RECORD_ENTRY];
         uint cluster = cull_words.data[r + VELK_RECORD_CLUSTER];
         uint named = cull_words.data[r + VELK_RECORD_SLOT];
