@@ -306,7 +306,11 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
     X(DemandFrames, DEMAND_FRAMES, 190)          /* frames in a row, up to 3, that asked for pages not there */      \
     X(ListRays, LIST_RAYS, 194)                  /* the rays each point list's points this frame are due, past its \
                                                     room too: three words (velk_light_list_at) */                    \
-    X(Debug, DEBUG, 203)                         /* the word of the debug block (VELK_LIGHT_DEBUG_BLOCK) while \
+    X(SumReflect, SUM_REFLECT, 197)              /* summed: the reflection trace's blocks, the rays they cast, \
+                                                    those of a mirror (roughness under 0.05), those of roughness \
+                                                    0.05 to 0.15, and those from a surface 5 to 20 and over 20 \
+                                                    away from the camera: six words */                               \
+    X(Debug, DEBUG, 203)                        /* the word of the debug block (VELK_LIGHT_DEBUG_BLOCK) while \
                                                     VELK_LIGHT_READ names pixels, kLightNone otherwise */            \
     X(HeaderEnd, HEADER_END, 204)
 

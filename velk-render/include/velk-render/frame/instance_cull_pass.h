@@ -1732,6 +1732,14 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             clear(kLightPoolDeepestTrace, 2u);
             VELK_LOG(I, "walk stack: deepest %u in the light trace, %u in the probes", h[kLightPoolDeepestTrace],
                      h[kLightPoolDeepestProbes]);
+            // What the reflection trace did since the last log.
+            clear(kLightPoolSumReflect, 6u);
+            {
+                const uint32_t* r = h + kLightPoolSumReflect;
+                VELK_LOG(I, "reflections: %u blocks, %u cast a ray; by roughness %u under 0.05, %u 0.05 to 0.15, %u 0.15 to 0.3; "
+                            "from %u nearer than 5, %u 5 to 20, %u further",
+                         r[0], r[1], r[2], r[3], r[1] - r[2] - r[3], r[1] - r[4] - r[5], r[4], r[5]);
+            }
             // What the screen probes did with their cells since the last log.
             clear(kLightPoolSumProbesRead, 4u);
             VELK_LOG(I, "probes: %u read their cell without rays, %u added rays to it, %u cast rays alone; %u settled cells woken",

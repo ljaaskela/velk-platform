@@ -788,8 +788,10 @@ void velk_probes_trace(uint lane)
 // as sharp as the reflection is. Into the samples image (pc.extras.x), a texel a block, every one
 // written each frame: the light, and how far the ray went, -1 for a miss, 0 for no reflection.
 // pc.extras.y is the G-buffer's size (x low, y high), z its positions, w its normals, pc.more.x
-// its material parameters.
-void velk_reflect_trace(uint lane)
+// its material parameters. Returns what it did, for the log (VELK_POOL_SUM_REFLECT): bit 0 a
+// block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05 to 0.15, 4 from a surface 5 to 20 away,
+// 5 from one further.
+uint velk_reflect_trace(uint lane)
 {
     uint width = pc.extras.y & 0xFFFFu;
     uint height = pc.extras.y >> 16u;
@@ -797,7 +799,7 @@ void velk_reflect_trace(uint lane)
     uvec2 blocks = uvec2((width + 1u) / 2u, (height + 1u) / 2u);
     uint groups_across = (blocks.x + 7u) / 8u;
     uvec2 block = uvec2((gl_WorkGroupID.x % groups_across) * 8u + lane % 8u, (gl_WorkGroupID.x / groups_across) * 4u + lane / 8u);
-    if (block.x >= blocks.x || block.y >= blocks.y) return;
+    if (block.x >= blocks.x || block.y >= blocks.y) return 0u;
     GlobalData g = VELK_GLOBALS;
     uint k = g.present_counter & 3u;
     ivec2 pixel = min(ivec2(block * 2u + uvec2(k & 1u, k >> 1u)), ivec2(int(width) - 1, int(height) - 1));
@@ -807,9 +809,12 @@ void velk_reflect_trace(uint lane)
     vec3 n4 = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], pixel, 0).xyz;
     if (mode == 0u || dot(n4, n4) < 1e-6 || roughness >= VELK_REFLECT_CUTOFF) {
         imageStore(gStorageImagesF16[nonuniformEXT(pc.extras.x)], ivec2(block), vec4(0.0));
-        return;
+        return 1u;
     }
     vec3 pos = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], pixel, 0).xyz;
+    float away = length(pos);
+    uint did = 3u | (roughness < VELK_REFLECT_SHARP ? 4u : roughness < 0.15 ? 8u : 0u)
+             | (away > 20.0 ? 32u : away > 5.0 ? 16u : 0u);
     vec3 n = normalize(n4);
     vec3 v = -normalize(pos);
     vec3 dir = reflect(-v, n);
@@ -853,13 +858,29 @@ void velk_reflect_trace(uint lane)
         light = velk_probe_env(dir, roughness < VELK_REFLECT_SHARP ? roughness : 0.0);
     }
     imageStore(gStorageImagesF16[nonuniformEXT(pc.extras.x)], ivec2(block), vec4(min(light, vec3(65000.0)), t));
+    return did;
 }
+
+// What the group's threads did (velk_reflect_trace), summed into the log once a group.
+shared uint s_reflect[6];
 #endif
 
 void main()
 {
 #ifdef VELK_REFLECT
-    velk_reflect_trace(gl_LocalInvocationIndex);
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < 6u) s_reflect[lane] = 0u;
+    memoryBarrierShared();
+    barrier();
+    uint did = velk_reflect_trace(lane);
+    for (uint b = 0u; b < 6u; ++b) {
+        if ((did & (1u << b)) != 0u) atomicAdd(s_reflect[b], 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lane < 6u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
+        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_REFLECT + lane], s_reflect[lane]);
+    }
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {
         velk_probes_trace(gl_LocalInvocationIndex);
