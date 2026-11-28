@@ -35,6 +35,174 @@ layout(push_constant) uniform PC {
 #velk_include VELK_RAY_ENTRY_GLSL
 #velk_include VELK_LBVH_GLSL
 #velk_include VELK_CUT_TREE_NODES_GLSL
+
+// A list's tree by clustering in two levels (modes 12 and 13): chunks of 256 of its sorted leaves,
+// each clustered by a group of its own (velk_chunk_ploc) down to a few clusters, then what all
+// the chunks left clustered into one by one group the list, so that merges there cross chunks.
+// All in shared memory: a cluster a thread, its reference, box and height in one list rewritten
+// in place each round, the cluster each found, and a scan.
+#define VELK_CHUNK_LEAVES 256u
+#define VELK_CHUNK_RADIUS 8u
+// What a chunk leaves for the top: each cluster's reference, box and height, 8 words each, in the
+// list's parent-link words (which the radix build of modes 8 to 10 uses instead).
+#define VELK_CHUNK_WORDS 8u
+shared uint s_c_ref[VELK_CHUNK_LEAVES];
+shared float s_c_box[VELK_CHUNK_LEAVES * 6u];
+shared uint s_c_height[VELK_CHUNK_LEAVES];
+shared uint s_c_found[VELK_CHUNK_LEAVES];
+shared uint s_c_scan[VELK_CHUNK_LEAVES];
+
+float velk_chunk_area(vec3 lo, vec3 hi)
+{
+    vec3 d = max(hi - lo, vec3(0.0));
+    return d.x * d.y + d.y * d.z + d.z * d.x;
+}
+
+vec3 velk_chunk_lo(uint at)
+{
+    return vec3(s_c_box[at * 6u], s_c_box[at * 6u + 1u], s_c_box[at * 6u + 2u]);
+}
+
+vec3 velk_chunk_hi(uint at)
+{
+    return vec3(s_c_box[at * 6u + 3u], s_c_box[at * 6u + 4u], s_c_box[at * 6u + 5u]);
+}
+
+void velk_chunk_set(uint at, uint ref, vec3 lo, vec3 hi, uint height)
+{
+    s_c_ref[at] = ref;
+    for (uint a = 0u; a < 3u; ++a) {
+        s_c_box[at * 6u + a] = lo[a];
+        s_c_box[at * 6u + 3u + a] = hi[a];
+    }
+    s_c_height[at] = height;
+}
+
+// How many clusters each chunk of a list of n leaves in `chunks` chunks leaves for the top to
+// cluster together, so that merges cross chunks there: all chunks' fit the top's group, and their
+// words (VELK_CHUNK_WORDS each) the list's words after its keys (three a leaf).
+uint velk_chunk_keep(uint n, uint chunks)
+{
+    return max(1u, min(VELK_CHUNK_LEAVES / chunks, (3u * n) / (VELK_CHUNK_WORDS * chunks)));
+}
+
+// The clusters velk_chunk_ploc left.
+uint g_chunk_left = 0u;
+
+// The sum of `value` over this thread and those before it, by all 256 threads at once; the sum
+// over all of them is then in s_c_scan's last word. All threads call it.
+uint velk_chunk_scan(uint value, uint lane)
+{
+    s_c_scan[lane] = value;
+    memoryBarrierShared();
+    barrier();
+    for (uint step = 1u; step < VELK_CHUNK_LEAVES; step <<= 1u) {
+        uint add = lane >= step ? s_c_scan[lane - step] : 0u;
+        barrier();
+        s_c_scan[lane] += add;
+        memoryBarrierShared();
+        barrier();
+    }
+    return s_c_scan[lane];
+}
+
+// Clusters the m clusters in the shared list (m at most VELK_CHUNK_LEAVES, a thread each) down to
+// `keep` or fewer: each round, each cluster finds the one within VELK_CHUNK_RADIUS places whose
+// box with its own has the least surface area, by (area, lower place, higher place); each pair
+// that find each other become a node, made by the first, at node_base and up in the order they
+// are made; what is left, in order, is the next round's list, in the same place. Returns 0 when
+// it is done (g_chunk_left clusters left, from place 0), or 2 when a round merged nothing. All 256
+// threads call it.
+uint velk_chunk_ploc(uint m, uint node_base, uint lane, uint keep)
+{
+    uint made_before = 0u;
+    g_chunk_left = m;
+    for (uint round = 0u; round < VELK_CHUNK_LEAVES && m > keep; ++round) {
+        if (lane < m) {
+            uint j = lane;
+            vec3 alo = velk_chunk_lo(j);
+            vec3 ahi = velk_chunk_hi(j);
+            float best = 3.4e38;
+            uint found = j;
+            uint first = j > VELK_CHUNK_RADIUS ? j - VELK_CHUNK_RADIUS : 0u;
+            uint last = min(j + VELK_CHUNK_RADIUS, m - 1u);
+            for (uint k = first; k <= last; ++k) {
+                if (k == j) continue;
+                float area = velk_chunk_area(min(alo, velk_chunk_lo(k)), max(ahi, velk_chunk_hi(k)));
+                uvec2 pk = uvec2(min(j, k), max(j, k));
+                uvec2 pf = uvec2(min(j, found), max(j, found));
+                if (area < best || (area == best && (pk.x < pf.x || (pk.x == pf.x && pk.y < pf.y)))) {
+                    best = area;
+                    found = k;
+                }
+            }
+            s_c_found[j] = found;
+        }
+        memoryBarrierShared();
+        barrier();
+        // The pairs that find each other, in order, of which the first m - keep merge, so that
+        // exactly `keep` are left at the end (a merge leaves one fewer); each merging pair's first
+        // marks that it does, for its second.
+        bool pair = false;
+        uint other = 0u;
+        if (lane < m) {
+            other = s_c_found[lane];
+            pair = other != lane && s_c_found[other] == lane;
+        }
+        uint first_of_pair = pair && lane < other ? 1u : 0u;
+        uint rank = velk_chunk_scan(first_of_pair, lane) - first_of_pair;
+        uint allowed = m - keep;
+        bool merges = first_of_pair != 0u && rank < allowed;
+        s_c_found[lane] = merges ? 0xFFFFFFFFu : (lane < m ? s_c_found[lane] : 0u);
+        memoryBarrierShared();
+        barrier();
+        bool merged_into = pair && lane > other && s_c_found[other] == 0xFFFFFFFFu;
+        // What each place leaves in the next list (low 16 bits) and the nodes it makes (high),
+        // then their places.
+        uint mine = lane < m && !merged_into ? 1u | (merges ? 0x10000u : 0u) : 0u;
+        uint at = velk_chunk_scan(mine, lane) - mine;
+        uint total = s_c_scan[VELK_CHUNK_LEAVES - 1u];
+        // All a writer needs from the list as it is, read before anyone writes the new one over it.
+        uint place = at & 0xFFFFu;
+        uint ref = 0u;
+        vec3 lo = vec3(0.0);
+        vec3 hi = vec3(0.0);
+        uint height = 0u;
+        if (mine != 0u) {
+            ref = s_c_ref[lane];
+            lo = velk_chunk_lo(lane);
+            hi = velk_chunk_hi(lane);
+            height = s_c_height[lane];
+            if (merges) {
+                uint index = node_base + made_before + (at >> 16u);
+                uint node = velk_lbvh_node_word(index);
+                vec3 rlo = velk_chunk_lo(other);
+                vec3 rhi = velk_chunk_hi(other);
+                height = max(height, s_c_height[other]) + 1u;
+                velk_store_box(node + VELK_CUT_NODE_LEFT_MIN, lo, hi);
+                velk_store_box(node + VELK_CUT_NODE_RIGHT_MIN, rlo, rhi);
+                cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = ref;
+                cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = s_c_ref[other];
+                cull_words.data[node + VELK_CUT_NODE_LEVEL] = height;
+                cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
+                ref = velk_lbvh_node_ref(index);
+                lo = min(lo, rlo);
+                hi = max(hi, rhi);
+            }
+        }
+        barrier();
+        if (mine != 0u) velk_chunk_set(place, ref, lo, hi, height);
+        memoryBarrierBuffer();
+        memoryBarrierShared();
+        barrier();
+        uint made = total >> 16u;
+        if (made == 0u) return 2u;
+        made_before += made;
+        m = total & 0xFFFFu;
+        g_chunk_left = m;
+    }
+    return m <= max(keep, 1u) ? 0u : 2u;
+}
 #velk_include VELK_CUT_LARGE_QUEUE_GLSL
 
 shared uint s_digits[256];
@@ -144,6 +312,100 @@ void main()
         cull_words.data[root + VELK_CUT_NODE_ROOT] = 1u;
         cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
         cull_words.data[state + VELK_PART_BALANCED] = g_lbvh_balanced ? max(cull_words.data[list + VELK_CUT_LARGE_LIST_TRIED], 1u) : 0u;
+        return;
+    }
+    // 12: a group a block, each a chunk of VELK_CHUNK_LEAVES of the list's sorted leaves: clustered
+    // (velk_chunk_ploc) down to the list's `keep` clusters, its nodes at its own run of the list's
+    // internal nodes, and the clusters left for mode 13. Their heights 0 when it did not finish.
+    if (pc.mode == 12u) {
+        uint list, first, count;
+        if (!velk_large_block(list, first, count)) return;
+        velk_large_tree(list, count);
+        if (g_n < 2u || first >= g_n) return;
+        uint c = min(VELK_CHUNK_LEAVES, g_n - first);
+        uint chunk = first / VELK_CHUNK_LEAVES;
+        if (lane < c) {
+            uint ref = velk_lbvh_leaf_ref(first + lane);
+            vec3 lo;
+            vec3 hi;
+            velk_lbvh_leaf_box(ref, lo, hi);
+            velk_chunk_set(lane, ref, lo, hi, 0u);
+        }
+        memoryBarrierShared();
+        barrier();
+        // Each chunk clusters down to `keep`, which the top then clusters together; a full chunk
+        // makes VELK_CHUNK_LEAVES - keep nodes, so that the chunks' runs follow each other.
+        uint keep = velk_chunk_keep(g_n, (g_n + VELK_CHUNK_LEAVES - 1u) / VELK_CHUNK_LEAVES);
+        uint left = min(keep, c);
+        uint node_base = g_node_count - g_internal + chunk * (VELK_CHUNK_LEAVES - keep);
+        uint done = velk_chunk_ploc(c, node_base, lane, left);
+        if (lane < left) {
+            uint at = g_parent_leaf + (chunk * keep + lane) * VELK_CHUNK_WORDS;
+            uint b = lane;
+            cull_words.data[at] = s_c_ref[b];
+            for (uint a = 0u; a < 6u; ++a) cull_words.data[at + 1u + a] = floatBitsToUint(s_c_box[b * 6u + a]);
+            // Its height plus one, so that 0 says the chunk did not finish.
+            cull_words.data[at + 7u] = done == 2u ? 0u : s_c_height[b] + 1u;
+        }
+        return;
+    }
+    // 13: a group a list: the clusters the chunks left (mode 12) clustered into the top of the tree, the
+    // root last at node_count - 1; the nodes before the tree's cleared. Where a chunk did not
+    // finish, the whole grew too deep, or the list has fewer than two leaves: a balanced tree.
+    if (pc.mode == 13u) {
+        if (gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        uint list = velk_large_list_word(gl_WorkGroupID.x);
+        if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
+        velk_large_tree(list, cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT]);
+        uint chunks = (g_n + VELK_CHUNK_LEAVES - 1u) / VELK_CHUNK_LEAVES;
+        uint keep = chunks != 0u ? velk_chunk_keep(g_n, chunks) : 1u;
+        // What the chunks left: keep each, the last one's fewer where it is short.
+        uint items = chunks == 0u ? 0u : (chunks - 1u) * keep + min(keep, g_n - (chunks - 1u) * VELK_CHUNK_LEAVES);
+        bool whole = g_n >= 2u && chunks <= VELK_CHUNK_LEAVES && items <= VELK_CHUNK_LEAVES;
+        if (whole) {
+            for (uint s = lane; s + g_internal < g_node_count; s += 256u) {
+                uint node = velk_lbvh_node_word(s);
+                velk_store_box(node + VELK_CUT_NODE_LEFT_MIN, vec3(1e30), vec3(-1e30));
+                velk_store_box(node + VELK_CUT_NODE_RIGHT_MIN, vec3(1e30), vec3(-1e30));
+                cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = 0xFFFFFFFFu;
+                cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
+                cull_words.data[node + VELK_CUT_NODE_LEVEL] = 0u;
+                cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
+            }
+            if (lane < items) {
+                uint at = g_parent_leaf + lane * VELK_CHUNK_WORDS;
+                uint height = cull_words.data[at + 7u];
+                if (height == 0u) whole = false;
+                vec3 lo = vec3(uintBitsToFloat(cull_words.data[at + 1u]), uintBitsToFloat(cull_words.data[at + 2u]),
+                               uintBitsToFloat(cull_words.data[at + 3u]));
+                vec3 hi = vec3(uintBitsToFloat(cull_words.data[at + 4u]), uintBitsToFloat(cull_words.data[at + 5u]),
+                               uintBitsToFloat(cull_words.data[at + 6u]));
+                velk_chunk_set(lane, cull_words.data[at], lo, hi, height == 0u ? 0u : height - 1u);
+            }
+            // Whether every chunk finished, the same for every thread.
+            s_c_scan[lane] = whole ? 0u : 1u;
+            memoryBarrierShared();
+            barrier();
+            for (uint t = 0u; t < items; ++t) whole = whole && s_c_scan[t] == 0u;
+            barrier();
+        }
+        uint height = 0u;
+        if (whole) {
+            // The chunks' nodes take the first n - items internal ones; the top the rest.
+            uint done = items == 1u ? 0u : velk_chunk_ploc(items, g_node_count - g_internal + (g_n - items), lane, 1u);
+            if (done != 2u) height = s_c_height[0];
+        }
+        uint most = (g_n > 1u ? uint(findMSB(g_n - 1u)) + 1u : 1u) + 16u;
+        bool balanced = !whole || height == 0u || height > most;
+        if (balanced) velk_lbvh_build_bounded(g_node_count, g_n, lane, 256u, true);
+        memoryBarrierBuffer();
+        barrier();
+        if (lane == 0u) {
+            uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
+            if (!balanced) cull_words.data[velk_lbvh_node_word(g_node_count - 1u) + VELK_CUT_NODE_ROOT] = 1u;
+            cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
+            cull_words.data[state + VELK_PART_BALANCED] = balanced ? max(height, 1u) : 0u;
+        }
         return;
     }
     // 0: the group counts of the passes, from what was queued.

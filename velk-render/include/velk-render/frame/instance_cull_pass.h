@@ -31,6 +31,9 @@ struct InstanceCullPass
     bool chosen_by_other = false;
     /// The GPU time the light trace aims for a frame (ICamera::light_trace_ms); 0 for no limit.
     float light_trace_ms = 4.f;
+    /// Whether queued partitions' trees for rays are built by clustering (modes 12 and 13 of
+    /// instance_cut_large_src) rather than as radix trees. VELK_TREE_BUILD=lbvh turns it off.
+    bool tree_by_clustering = true;
     vector<uint32_t> count_words;  ///< Reset before every cull.
     IGpuBuffer* arena_buffer = nullptr;
     size_t arena_size = 0;
@@ -435,6 +438,10 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
 {
     VELK_PERF_SCOPE("instance_cull.reserve");
     state.reserved = false;
+    {
+        const char* build = std::getenv("VELK_TREE_BUILD");
+        state.tree_by_clustering = !(build && std::strcmp(build, "lbvh") == 0);
+    }
     if (!batches || !ctx.resources || !ctx.backend || !ctx.render_ctx) {
         return;
     }
@@ -2229,13 +2236,22 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 }
                 large_pass(5u, 0u, 0u, kCutLargeBlockGroups);
                 large_pass(6u, 0u, 0u, kCutLargeBlockGroups);
-                // Their trees: the leaves' keys, then for the sorted tree and again for those built
-                // balanced instead, each node's children, the boxes from the leaves up, and the root.
-                large_pass(7u, 0u, 0u, kCutLargeBlockGroups);
-                for (uint32_t attempt = 0; attempt < 2u; ++attempt) {
-                    large_pass(8u, 0u, attempt, kCutLargeBlockGroups);
-                    large_pass(9u, 0u, attempt, kCutLargeBlockGroups);
-                    large_pass(10u, 0u, attempt, kCutLargeListGroups);
+                // Their trees.
+                if (state.tree_by_clustering) {
+                    // By clustering in two levels: chunks of the sorted leaves a group each, then
+                    // what they left a group a list.
+                    large_pass(12u, 0u, 0u, kCutLargeBlockGroups);
+                    large_pass(13u, 0u, 0u, kCutLargeListGroups);
+                } else {
+                    // As radix trees: the leaves' keys, then for the sorted tree and again for
+                    // those built balanced instead, each node's children, the boxes from the
+                    // leaves up, and the root.
+                    large_pass(7u, 0u, 0u, kCutLargeBlockGroups);
+                    for (uint32_t attempt = 0; attempt < 2u; ++attempt) {
+                        large_pass(8u, 0u, attempt, kCutLargeBlockGroups);
+                        large_pass(9u, 0u, attempt, kCutLargeBlockGroups);
+                        large_pass(10u, 0u, attempt, kCutLargeListGroups);
+                    }
                 }
             }
 
