@@ -312,7 +312,12 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
                                                     away from the camera: six words */                               \
     X(Debug, DEBUG, 203)                        /* the word of the debug block (VELK_LIGHT_DEBUG_BLOCK) while \
                                                     VELK_LIGHT_READ names pixels, kLightNone otherwise */            \
-    X(HeaderEnd, HEADER_END, 204)
+    X(SumWalkProbes, SUM_WALK_PROBES, 204)       /* summed: the screen probes' rays, and their walks' top tree \
+                                                    nodes, partitions entered, partition tree nodes, mesh tree \
+                                                    nodes and triangles tested, nodes and triangles in sixteens: \
+                                                    six words */                                                     \
+    X(SumWalkReflect, SUM_WALK_REFLECT, 210)     /* likewise the reflection trace's: six words */                    \
+    X(HeaderEnd, HEADER_END, 216)
 
 /// The debug block, a region of its own made only while VELK_LIGHT_READ names pixels (its word in
 /// the pool's DEBUG): each word's name in C++ (kLightDebug, then the first name) and in the shaders

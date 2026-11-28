@@ -204,6 +204,34 @@ shared vec3 s_dir[VELK_RT_GROUP_THREADS];
 shared float s_uncapped[VELK_RT_GROUP_THREADS];
 // The deepest any thread's walk stack got, for one write to the log's word a group.
 shared uint s_deepest;
+// What the group's walks did, for the log (VELK_POOL_SUM_WALK_PROBES, VELK_POOL_SUM_WALK_REFLECT):
+// rays, top tree nodes, partitions entered, partition tree nodes, mesh tree nodes, triangles.
+shared uint s_walk[6];
+
+void velk_walk_counts_clear(uint lane)
+{
+    if (lane < 6u) s_walk[lane] = 0u;
+}
+
+// This thread's walks (velk_ray_*) into the group's counts, as `rays` rays.
+void velk_walk_counts_add(uint rays)
+{
+    if (rays == 0u) return;
+    atomicAdd(s_walk[0], rays);
+    atomicAdd(s_walk[1], velk_ray_top_nodes);
+    atomicAdd(s_walk[2], velk_ray_partitions);
+    atomicAdd(s_walk[3], velk_ray_partition_nodes);
+    atomicAdd(s_walk[4], velk_ray_mesh_nodes);
+    atomicAdd(s_walk[5], velk_ray_tris);
+}
+
+// The group's counts into the pool's header at `word`, nodes and triangles in sixteens.
+void velk_walk_counts_flush(uint lane, uint word)
+{
+    if (lane >= 6u || pc.shapes_base == 0xFFFFFFFFu || s_walk[lane] == 0u) return;
+    uint count = lane == 0u || lane == 2u ? s_walk[lane] : (s_walk[lane] + 15u) / 16u;
+    atomicAdd(probe_words.data[pc.shapes_base + word + lane], count);
+}
 // A probe's rays alone, its cell read without rays, or its rays added to its cell.
 #define VELK_CELL_OWN 0u
 #define VELK_CELL_READ_ONLY 1u
@@ -609,6 +637,7 @@ void velk_probes_trace(uint lane)
     if (live) live = velk_probe_place(square, width, height, pos, n);
 
     if (lane == 0u) s_deepest = 0u;
+    velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
 
@@ -688,11 +717,13 @@ void velk_probes_trace(uint lane)
     s_light[lane] = light;
     s_dir[lane] = dir;
     s_uncapped[lane] = uncapped;
+    velk_walk_counts_add(live ? 1u : 0u);
     // The deepest the walk's stack got, for the log (light pool header 101): the group's deepest,
     // written once.
     if (velk_ray_deepest > 0) atomicMax(s_deepest, uint(velk_ray_deepest));
     memoryBarrierShared();
     barrier();
+    velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_PROBES);
     if (lane == 0u && pc.shapes_base != 0xFFFFFFFFu && s_deepest > 0u) {
         atomicMax(probe_words.data[pc.shapes_base + VELK_POOL_DEEPEST_PROBES], s_deepest);
     }
@@ -870,9 +901,11 @@ void main()
 #ifdef VELK_REFLECT
     uint lane = gl_LocalInvocationIndex;
     if (lane < 6u) s_reflect[lane] = 0u;
+    velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
     uint did = velk_reflect_trace(lane);
+    velk_walk_counts_add((did & 2u) != 0u ? 1u : 0u);
     for (uint b = 0u; b < 6u; ++b) {
         if ((did & (1u << b)) != 0u) atomicAdd(s_reflect[b], 1u);
     }
@@ -881,6 +914,7 @@ void main()
     if (lane < 6u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
         atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_REFLECT + lane], s_reflect[lane]);
     }
+    velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_REFLECT);
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {
         velk_probes_trace(gl_LocalInvocationIndex);

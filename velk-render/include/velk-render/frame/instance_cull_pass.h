@@ -1751,6 +1751,17 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                         "and %.0f mesh tree nodes",
                      double(h[kLightPoolSumTopNodes]) * 16.0 / rays, double(h[kLightPoolSumPartitions]) / rays,
                      double(h[kLightPoolSumPartitionNodes]) * 16.0 / rays, double(h[kLightPoolSumMeshNodes]) * 16.0 / rays);
+            // Likewise the screen probes' rays and the reflection trace's, since the last log.
+            for (uint32_t c = 0; c < 2u; ++c) {
+                const uint32_t word = c == 0u ? kLightPoolSumWalkProbes : kLightPoolSumWalkReflect;
+                const uint32_t* w = h + word;
+                const double walked = std::max(double(w[0]), 1.0);
+                VELK_LOG(I, "%s: %u rays; a ray walks %.0f top tree nodes, enters %.1f partitions, walks %.0f of their tree nodes "
+                            "and %.0f mesh tree nodes, tests %.0f triangles",
+                         c == 0u ? "probe rays" : "reflection rays", w[0], double(w[1]) * 16.0 / walked, double(w[2]) / walked,
+                         double(w[3]) * 16.0 / walked, double(w[4]) * 16.0 / walked, double(w[5]) * 16.0 / walked);
+                clear(word, 6u);
+            }
             // The top tree's partitions: how many have records for rays, and how much their boxes
             // overlap, as the sum of their volumes over the volume of the box around them all.
             if (state.ray_top.valid()) {
