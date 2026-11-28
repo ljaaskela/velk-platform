@@ -299,7 +299,11 @@ namespace velk {
     X(cp, gp, ShortPages, SHORT_PAGES, 54)      /* pages partitions choosing again asked for and did not get, the last frame */ \
     X(cp, gp, LargeWord, LARGE_WORD, 55)        /* the word of its large ray lists' sort (VELK_CUT_LARGE) */ \
     X(cp, gp, ChoseChanged, CHOSE_CHANGED, 56)  /* partitions choosing again this frame for more than the camera moving or turning: the top tree is built again, not refitted */ \
-    X(cp, gp, End, END, 57)
+    X(cp, gp, Choosers, CHOOSERS, 57)           /* partitions choosing again this frame */ \
+    X(cp, gp, Unchanged, UNCHANGED, 58)         /* of those, the ones that chose what they had and kept it (VELK_PART_DIFFER) */ \
+    X(cp, gp, KeptAgain, KEPT_AGAIN, 59)        /* how many times partitions chose what they had and kept it, for the log */ \
+    X(cp, gp, InRaysWord, IN_RAYS_WORD, 60)     /* the word of which records rays took, a bit a record of the pool, as each tree for rays listed them */ \
+    X(cp, gp, End, END, 61)
 
 /// A partition's state in a kept cut (kPart, VELK_PART), at the cut's STATES_WORD.
 #define VELK_CUT_PART(X, cp, gp)                                                                   \
@@ -326,7 +330,9 @@ namespace velk {
     X(cp, gp, Box, BOX, 24)                     /* the world box around what it draws, min then max, six floats */ \
     X(cp, gp, Balanced, BALANCED, 30)           /* when its tree for rays fell back to a balanced one, the height the sorted one had (0 overflowed as 1); 0 when not; for the log */ \
     X(cp, gp, Chose, CHOSE, 31)                 /* the frame it last chose in, plus one: a cluster of its records whose errors changed later has it choose again */ \
-    X(cp, gp, End, END, 32)
+    X(cp, gp, MovedOnly, MOVED_ONLY, 32)        /* 1 when it chose again only for the camera moving or turning */ \
+    X(cp, gp, Differ, DIFFER, 33)               /* its records chosen that differ from its old ones in order, or that rays take differently than its tree took them (VELK_CUT_IN_RAYS_WORD); while choosing again */ \
+    X(cp, gp, End, END, 34)
 
 /// The scan and sort of a kept cut's partitions with more than kRaySortMax records (kCutLarge,
 /// VELK_CUT_LARGE), at the cut's LARGE_WORD: a partition takes blocks of kCutLargeBlockEntries

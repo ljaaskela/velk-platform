@@ -115,7 +115,9 @@ void main()
             uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
             uint place = velk_cut_place(table, r);
             uint record = velk_cut_record_word(cut, place);
-            if (velk_ray_record(record, place, velk_ray_viewpoint(state), velk_ray_pixels_per_unit())) {
+            bool taken = velk_ray_record(record, place, velk_ray_viewpoint(state), velk_ray_pixels_per_unit());
+            velk_mark_in_rays(place, taken);
+            if (taken) {
                 atomicOr(s_mask[lane >> 5u], 1u << (lane & 31u));
                 // Its centre, as velk_ray_entry_box makes it from the entry velk_write_ray_entry
                 // writes: the record's box grown by the pad.

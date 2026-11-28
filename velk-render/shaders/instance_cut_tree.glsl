@@ -78,7 +78,9 @@ uint velk_scan_list(uint state, uint records_count, uint lane)
     for (uint r = from; r < to; ++r) {
         uint place = velk_cut_place(g_table, r);
         uint record = velk_cut_record_word(cut, place);
-        if (velk_ray_record(record, place, viewpoint, pixels_per_unit)) ++mine;
+        bool taken = velk_ray_record(record, place, viewpoint, pixels_per_unit);
+        velk_mark_in_rays(place, taken);
+        if (taken) ++mine;
         velk_draw_share(record, draw_lo, draw_hi, always, for_rays, quads);
     }
     s_counts[lane] = mine;
@@ -417,6 +419,30 @@ void main()
     // The same for the whole group.
     if (cull_words.data[state + VELK_PART_CHOOSING] == 0u) return;
     uint records_count = cull_words.data[state + VELK_PART_COUNT];
+    // Chosen again for the camera only, as many records as it had, each the same as the old one
+    // in its place in order and taken by rays alike (instance_cut_choose_src): its old pages,
+    // tree and ray list stay, as when it keeps its records, the new pages it took going free at
+    // the sweep.
+    {
+        uint old = cull_words.data[state + VELK_PART_OLD_COUNT];
+        bool keep = cull_words.data[state + VELK_PART_MOVED_ONLY] != 0u && old != 0u && old == records_count
+                 && cull_words.data[state + VELK_PART_DIFFER] == 0u;
+        barrier();
+        if (keep) {
+            if (lane == 0u) {
+                uint pages = velk_cut_pages(old);
+                uint from = velk_cut_table(cut, false) + cull_words.data[state + VELK_PART_LAST_TABLE_FIRST];
+                uint to = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+                for (uint p = 0u; p < pages; ++p) cull_words.data[to + p] = cull_words.data[from + p];
+                cull_words.data[state + VELK_PART_RAY_COUNT] = cull_words.data[state + VELK_PART_OLD_RAY_COUNT];
+                cull_words.data[state + VELK_PART_OLD_COUNT] = 0u;
+                cull_words.data[state + VELK_PART_CHOOSING] = 0u;
+                atomicAdd(cull_words.data[cut + VELK_CUT_UNCHANGED], 1u);
+                atomicAdd(cull_words.data[cut + VELK_CUT_KEPT_AGAIN], 1u);
+            }
+            return;
+        }
+    }
     g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
 
     // More records than kSortMax, when the queue of long lists has room: scanned, sorted and built

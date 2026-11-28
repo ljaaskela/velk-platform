@@ -38,6 +38,9 @@ layout(push_constant) uniform PC {
 #define VELK_LOD_LIGHT
 #velk_include VELK_CUT_GLSL
 #velk_include VELK_TRACE_GLSL
+// Whether rays take a record, for a partition choosing what it had to keep it (velk_keep_compare).
+#define VELK_RAY_TAKES_ONLY
+#velk_include VELK_CUT_RAY_RECORD_GLSL
 uint g_count;
 uint g_state;
 uint g_table;     // the word of the partition's page table in the current one, while writing
@@ -191,6 +194,36 @@ uint velk_takeover_find(uint cut, uint entry, uint cluster, uint slot)
 
 // Counts a record, or writes it at this thread's next place, with the light of the old record
 // that was the same.
+// Whether a record this thread wrote differs from the old one in its place (velk_keep_compare),
+// noted in VELK_PART_DIFFER once, at the end of the thread's records.
+bool g_differs = false;
+
+// For a partition choosing again only for the camera (VELK_PART_MOVED_ONLY), as many records as it
+// had: whether the record of (entry, cluster, slot) at `at` in its order differs from its old one
+// there, or rays take it differently than its tree for rays took the old one (as that tree's scan
+// marked it, VELK_CUT_IN_RAYS_WORD), in g_differs. Once one of the thread's does, its others are
+// not looked at.
+void velk_keep_compare(uint entry, uint cluster, uint slot, uint at)
+{
+    uint state = g_state;
+    if (g_differs || cull_words.data[state + VELK_PART_MOVED_ONLY] == 0u) return;
+    uint old = cull_words.data[state + VELK_PART_OLD_COUNT];
+    if (old != cull_words.data[state + VELK_PART_COUNT]) return;
+    uint old_table = velk_cut_table(pc.cut_word, false) + cull_words.data[state + VELK_PART_LAST_TABLE_FIRST];
+    uint old_place = velk_cut_place(old_table, at);
+    uint was = velk_cut_record_word(pc.cut_word, old_place);
+    bool same = cull_words.data[was + VELK_RECORD_ENTRY] == entry && cull_words.data[was + VELK_RECORD_CLUSTER] == cluster
+             && cull_words.data[was + VELK_RECORD_SLOT] == slot;
+    if (same) {
+        uint in_rays = cull_words.data[pc.cut_word + VELK_CUT_IN_RAYS_WORD];
+        bool was_taken = (cull_words.data[in_rays + (old_place >> 5u)] & (1u << (old_place & 31u))) != 0u;
+        vec3 now = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_FROM]), uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 1u]),
+                        uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 2u]));
+        same = was_taken == velk_ray_takes(entry, cluster, slot, g_no_rays, now, velk_ray_pixels_per_unit());
+    }
+    if (!same) g_differs = true;
+}
+
 void velk_cut_record(uint entry, uint cluster, uint slot)
 {
     if (g_writing) {
@@ -207,6 +240,7 @@ void velk_cut_record(uint entry, uint cluster, uint slot)
         uint bit = 1u << (place & 31u);
         if (g_no_rays) atomicOr(cull_words.data[mark], bit);
         else atomicAnd(cull_words.data[mark], ~bit);
+        velk_keep_compare(entry, cluster, slot, at);
         uint light = 0xFFFFFFFFu;
         uint radiance = 0xFFFFFFFFu;
         uint radiance_dir = 0u;
@@ -752,4 +786,5 @@ void main()
     }
     if (g_count != 0u) atomicAdd(cull_words.data[cut + VELK_CUT_REWRITTEN], g_count);
     if (g_took != 0u) atomicAdd(cull_words.data[cut + VELK_CUT_TOOK_OVER], g_took);
+    if (g_differs) atomicOr(cull_words.data[state + VELK_PART_DIFFER], 1u);
 }

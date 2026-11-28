@@ -1,3 +1,6 @@
+// A shader that only asks whether rays take a record (velk_ray_takes) defines
+// VELK_RAY_TAKES_ONLY before this, and needs none of the boxes.
+#ifndef VELK_RAY_TAKES_ONLY
 // Adds `record`'s share to the partition's box and counts: none for one for rays only
 // (kCutForRays) or a patch for rays, which are not drawn; a deforming mesh's or an item drawn
 // by its own pass makes the partition always visited.
@@ -23,6 +26,7 @@ void velk_draw_share(uint record, inout vec3 lo, inout vec3 hi, inout uint alway
     lo = min(lo, rlo);
     hi = max(hi, rhi);
 }
+#endif
 
 // How wide on screen, from `from`, the error of the sphere at `word` (centre, radius, error) is.
 float velk_ray_pixels(uint word, mat4 world, float scale, vec3 from, float pixels_per_unit)
@@ -33,26 +37,43 @@ float velk_ray_pixels(uint word, mat4 world, float scale, vec3 from, float pixel
     return uintBitsToFloat(cull_words.data[word + 4u]) * scale * pixels_per_unit / max(away, 1e-3);
 }
 
-// Whether rays trace `record`, the record at `place` of the pool: at the light's level, seen
-// from `viewpoint` where its partition chose. A record for rays only is, and a patch for rays;
-// a record of a member in a patch is not, the patch standing for it; a cluster drawn finer than
-// the light, whose parent is not coarser than the light, is not, since a record for rays only
-// covers it.
-bool velk_ray_record(uint record, uint place, vec3 viewpoint, float pixels_per_unit)
+// Whether rays trace a record of (entry, cluster, slot), `no_rays` when its member is in a patch
+// for rays: at the light's level, seen from `viewpoint` where its partition chose. A record for
+// rays only is, and a patch for rays; a record of a member in a patch is not, the patch standing
+// for it; a cluster drawn finer than the light, whose parent is not coarser than the light, is
+// not, since a record for rays only covers it.
+bool velk_ray_takes(uint entry, uint cluster_index, uint slot, bool no_rays, vec3 viewpoint, float pixels_per_unit)
 {
-    uint marks = cull_words.data[pc.cut_word + VELK_CUT_RAY_MARKS_WORD];
-    if ((cull_words.data[marks + (place >> 5u)] & (1u << (place & 31u))) != 0u) return false;
-    uint entry = cull_words.data[record + VELK_RECORD_ENTRY];
+    if (no_rays) return false;
     if (entry >= VELK_CUT_RAY_QUAD || velk_cut_for_rays(entry)) return true;
-    uint slot = cull_words.data[record + VELK_RECORD_SLOT];
     uint instance = pc.instances_base + slot;
     if (pc.items_word != 0xFFFFFFFFu) instance = cull_words.data[pc.items_word + slot * VELK_PLAIN_ITEM_WORDS];
     if (instance == 0xFFFFFFFFu) return false;
     CullInstance ci = cull_instances.data[instance];
     mat4 world = velk_sized_world(ci.world_matrix, ci.offset.xyz, ci.size.xyz);
     float scale = sqrt(max(max(dot(world[0].xyz, world[0].xyz), dot(world[1].xyz, world[1].xyz)), dot(world[2].xyz, world[2].xyz)));
-    uint cluster = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cull_words.data[record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS;
+    uint cluster = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster_index * VELK_LOD_CLUSTER_WORDS;
     return velk_ray_pixels(cluster + VELK_LOD_CLUSTER_PARENT_SPHERE, world, scale, viewpoint, pixels_per_unit) > pc.light_pixels;
+}
+
+// Whether rays trace `record`, the record at `place` of the pool (velk_ray_takes), its member in
+// a patch for rays when the pool's ray marks say so.
+bool velk_ray_record(uint record, uint place, vec3 viewpoint, float pixels_per_unit)
+{
+    uint marks = cull_words.data[pc.cut_word + VELK_CUT_RAY_MARKS_WORD];
+    bool no_rays = (cull_words.data[marks + (place >> 5u)] & (1u << (place & 31u))) != 0u;
+    return velk_ray_takes(cull_words.data[record + VELK_RECORD_ENTRY], cull_words.data[record + VELK_RECORD_CLUSTER],
+                          cull_words.data[record + VELK_RECORD_SLOT], no_rays, viewpoint, pixels_per_unit);
+}
+
+// Marks whether rays take the record at pool place `place` (VELK_CUT_IN_RAYS_WORD), for a
+// partition choosing it again to tell whether its tree still fits.
+void velk_mark_in_rays(uint place, bool taken)
+{
+    uint word = cull_words.data[pc.cut_word + VELK_CUT_IN_RAYS_WORD] + (place >> 5u);
+    uint bit = 1u << (place & 31u);
+    if (taken) atomicOr(cull_words.data[word], bit);
+    else atomicAnd(cull_words.data[word], ~bit);
 }
 
 // Where the partition at state word `state` chose from, and how many pixels a unit is at a unit

@@ -135,7 +135,8 @@ bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint n
     barrier();
     for (uint c = lane; c < cuts; c += 256u) {
         uint cut = cull_words.data[top + VELK_RAY_TOP_HEADER_WORDS + c * VELK_RAY_TOP_CUT_WORDS + VELK_RAY_TOP_CUT_CUT];
-        if (cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS] != 0u) atomicOr(s_chose, 1u);
+        // Those that chose what they had and kept it, their trees as they were, leave it as it is.
+        if (cull_words.data[cut + VELK_CUT_CHOOSERS] != cull_words.data[cut + VELK_CUT_UNCHANGED]) atomicOr(s_chose, 1u);
         if (cull_words.data[cut + VELK_CUT_CHOSE_CHANGED] != 0u) atomicOr(s_changed, 1u);
     }
     for (uint i = lane; i < leaves; i += 256u) {

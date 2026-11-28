@@ -131,6 +131,14 @@ inline constexpr string_view instance_cut_pages_src = VELK_INSTANCE_CUT_PAGES_GL
  * next_word each item's next item of the same object, and head_word by object slot its first.
  * A record then names the item in place of a slot.
  */
+// Which of a partition's records rays trace, and each record's share of the partition's box and
+// counts, for the scans of instance_cut_tree_src and instance_cut_scan_src after VELK_CUT_GLSL and
+// VELK_CUT_BOX_GLSL. The shader's push constants have cut_word, instances_base, items_word, pad,
+// globals_base and light_pixels, as at instance_cut_tree_src. With VELK_RAY_TAKES_ONLY defined
+// before it, only whether rays take a record (velk_ray_takes), as instance_cut_choose_src asks,
+// without pad or VELK_CUT_BOX_GLSL.
+#include <velk-render/glsl/cut_ray_record.inc>
+
 #include <velk-render/glsl/instance_cut_choose.inc>
 inline constexpr string_view instance_cut_choose_src = VELK_INSTANCE_CUT_CHOOSE_GLSL;
 
@@ -161,11 +169,6 @@ inline constexpr string_view instance_cut_place_src = VELK_INSTANCE_CUT_PLACE_GL
 // (g_leaf_records), and what VELK_LBVH_GLSL asks of the shader but velk_lbvh_key.
 #include <velk-render/glsl/cut_tree_nodes.inc>
 
-// Which of a partition's records rays trace, and each record's share of the partition's box and
-// counts, for the scans of instance_cut_tree_src and instance_cut_scan_src after VELK_CUT_GLSL and
-// VELK_CUT_BOX_GLSL. The shader's push constants have cut_word, instances_base, items_word, pad,
-// globals_base and light_pixels, as at instance_cut_tree_src.
-#include <velk-render/glsl/cut_ray_record.inc>
 
 // The words of a kept cut's queue of long lists (kCutLargeHeaderWords): its header's, a queue
 // place's, and which list a work group's block is of.

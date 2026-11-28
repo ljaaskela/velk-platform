@@ -125,6 +125,7 @@ struct InstanceCullPass
     uint64_t cut_check_frame = 0;  ///< When the pools' needs were last read back.
     uint64_t cut_log_frame = 0;    ///< When the count of partitions choosing again was last logged.
     uint32_t cut_moves = 0;        ///< What the count was then.
+    uint32_t cut_kept = 0;         ///< And the count of those that chose what they had and kept it.
     bool cut_moves_known = false;  ///< Whether that count is comparable with the next.
     /// The light of the kept cuts' records, which the culling frees each frame what no record
     /// names of, and the path gives records the first time it draws them (light_claim_src).
@@ -1032,8 +1033,10 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             const uint32_t takeover_word = node_pool + cut.node_capacity * kCutNodeWords;
             // The ray marks, a bit a record of the pool.
             const uint32_t marks_word = takeover_word + takeover_slots * kCutTakeoverWords;
+            // Which records rays took, a bit a record of the pool, as each tree for rays listed them.
+            const uint32_t in_rays_word = marks_word + cut.capacity / 32u + 1u;
             // The runs the drawing walks, two words each.
-            const uint32_t visible_word = marks_word + cut.capacity / 32u + 1u;
+            const uint32_t visible_word = in_rays_word + cut.capacity / 32u + 1u;
             // The sort of its ray lists past kRaySortMax, when its pool holds that many records.
             const bool has_large = cut_has_large_lists(cut.capacity);
             const uint32_t large_room = has_large ? cut_large_room(cut.capacity) : 0u;
@@ -1069,6 +1072,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             initial[kCutTakeoverWord] = base + takeover_word;
             initial[kCutTakeoverSlots] = takeover_slots;
             initial[kCutRayMarksWord] = base + marks_word;
+            initial[kCutInRaysWord] = base + in_rays_word;
             initial[kCutVisibleWord] = base + visible_word;
             initial[kCutLargeWord] = has_large ? base + large_word : kCullNoSlot;
             cut.large_word = has_large ? base + large_word : kCullNoSlot;
@@ -1172,6 +1176,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
     constexpr uint64_t kCutLogFrames = 120;
     if (!state.cuts.empty() && ctx.present_counter >= state.cut_log_frame + kCutLogFrames) {
         uint32_t moves = 0;
+        uint32_t kept = 0;
         uint32_t partitions = 0;
         uint32_t records = 0;
         uint32_t for_rays = 0;
@@ -1181,6 +1186,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             uint32_t header[kCutHeaderWords] = {};
             arena->read_at(c.region.offset(), header, sizeof(header));
             moves += header[kCutChoseAgain];
+            kept += header[kCutKeptAgain];
             partitions += c.partitions;
             const uint32_t light = header[kCutLastForRaysRecords];
             for_rays += light;
@@ -1193,8 +1199,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         const auto frames = static_cast<double>(ctx.present_counter - state.cut_log_frame);
         if (state.cut_moves_known) {
             VELK_LOG(I, "kept cut: %u records on %u of %u pages, %u for rays only; partitions choosing again: %.1f a frame, "
-                        "of %u table entries",
-                     records, pages_used, pages, for_rays, static_cast<double>(moves - state.cut_moves) / frames, partitions);
+                        "%.1f of them choosing what they had and keeping it; of %u table entries",
+                     records, pages_used, pages, for_rays, static_cast<double>(moves - state.cut_moves) / frames,
+                     static_cast<double>(kept - state.cut_kept) / frames, partitions);
             if (state.quads.valid()) {
                 uint32_t quads = 0;
                 uint32_t in_cut = 0;
@@ -1204,6 +1211,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             }
         }
         state.cut_moves = moves;
+        state.cut_kept = kept;
         state.cut_moves_known = true;
         state.cut_log_frame = ctx.present_counter;
     }

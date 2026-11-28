@@ -67,6 +67,12 @@ void velk_cut_decide(uint index, uint entry, uint chunks, vec3 cam, vec3 away, v
     cull_words.data[state + VELK_PART_OLD_COUNT] = count;
     cull_words.data[state + VELK_PART_OLD_RAY_COUNT] = count != 0u ? cull_words.data[state + VELK_PART_RAY_COUNT] : 0u;
     cull_words.data[state + VELK_PART_SAME] = same ? 1u : 0u;
+    // Whether only the camera moved or turned, its members, their clusters and its geometry as
+    // they were (none of its records deforming), so that choosing what it had it keeps it
+    // (instance_cut_tree_src).
+    bool moved_only = same && count != 0u && !retry && cull_words.data[state + VELK_PART_ALWAYS] == 0u;
+    cull_words.data[state + VELK_PART_MOVED_ONLY] = moved_only ? 1u : 0u;
+    cull_words.data[state + VELK_PART_DIFFER] = 0u;
     cull_words.data[state + VELK_PART_FROM] = floatBitsToUint(cam.x);
     cull_words.data[state + VELK_PART_FROM + 1u] = floatBitsToUint(cam.y);
     cull_words.data[state + VELK_PART_FROM + 2u] = floatBitsToUint(cam.z);
@@ -85,6 +91,7 @@ void velk_cut_decide(uint index, uint entry, uint chunks, vec3 cam, vec3 away, v
     // Its members, their clusters' errors or its records changed, not only the camera: the top
     // tree over the partitions is built again, its order no longer to be trusted.
     if (!same || count == 0u || retry) atomicAdd(cull_words.data[cut + VELK_CUT_CHOSE_CHANGED], 1u);
+    atomicAdd(cull_words.data[cut + VELK_CUT_CHOOSERS], 1u);
     atomicAdd(cull_words.data[cut + VELK_CUT_CHOSE_AGAIN], 1u);
     uint at = atomicAdd(cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS], chunks);
     cull_words.data[state + VELK_PART_CHUNK_START] = at;
