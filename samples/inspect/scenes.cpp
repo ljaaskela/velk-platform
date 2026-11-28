@@ -334,7 +334,7 @@ void add_shape_sphere(SceneBuilder& b, const velk::vec3& center, float radius, c
 }
 
 /// A sun from @p rotation (degrees), with the shadow technique the reference path traces.
-void add_sun(SceneBuilder& b, const velk::vec3& rotation, float intensity, float size = 0.f)
+velk::Trs add_sun(SceneBuilder& b, const velk::vec3& rotation, float intensity, float size = 0.f)
 {
     auto light = velk::trait::render::create_directional_light(velk::color{1.f, 0.96f, 0.88f, 1.f}, intensity);
     light.add_technique(velk::technique::create_rt_shadow());
@@ -345,6 +345,7 @@ void add_sun(SceneBuilder& b, const velk::vec3& rotation, float intensity, float
     sun.add_trait(trs);
     sun.add_trait(light);
     place(b, sun);
+    return trs;
 }
 
 /// A point light of @p color at @p position, @p size in radius (0 for a point), with the shadow
@@ -735,6 +736,30 @@ velk::IMaterial::Ptr emissive(float strength)
 }
 
 velk::Light add_look_light(SceneBuilder& b, const velk::vec3& position, bool sun, float size, float day, float night);
+
+/// Posts, boxes and a low wall on wide ground under a sun that turns from morning toward noon over
+/// frames 0 to 120 and then stands still, and a tall tower far off toward the sun's side of the
+/// view: shadows of a moving sun from its map, the tower's falling across the box the map covers
+/// from beyond it, and the sun's shadows handed back to the light points once it stops.
+void build_sun_move(SceneBuilder& b)
+{
+    set_sky(b, "sun_move", 0.2f, 0.25f, 0.33f);
+    add_mesh(b, build_ground(raw(b), 3000.f, 96, standard(0.5f, 0.48f, 0.45f)), {});
+    const velk::IMesh::Ptr post = build_box(raw(b), {8.f, 90.f, 8.f}, 2, standard(0.3f, 0.3f, 0.32f));
+    for (int i = 0; i < 8; ++i) add_mesh(b, post, {-210.f + static_cast<float>(i) * 60.f, 0.f, -40.f + 25.f * jitter(i, 2.7f)});
+    for (int i = 0; i < 5; ++i) {
+        const float s = 25.f + 15.f * jitter(i, 4.1f);
+        add_mesh(b, build_box(raw(b), {s, s, s}, 4, standard(0.7f, 0.6f, 0.5f)), {-160.f + static_cast<float>(i) * 80.f, 0.f, 60.f});
+    }
+    add_mesh(b, build_box(raw(b), {300.f, 40.f, 10.f}, 8, standard(0.65f, 0.62f, 0.58f)), {0.f, 0.f, -120.f});
+    add_mesh(b, build_box(raw(b), {60.f, 900.f, 60.f}, 8, standard(0.6f, 0.6f, 0.62f)), {-900.f, 0.f, -1400.f});
+    b.out.frames = 200;
+    const velk::vec3 from{25.f, -60.f, 0.f};
+    const velk::vec3 to{60.f, -20.f, 0.f};
+    Mover m{add_sun(b, from, 1.f, 1.f), from, to, 0, 120};
+    m.rotates = true;
+    b.out.movers.push_back(m);
+}
 
 /// The sway scene's wall and ground under a dark sky, lit only by what emits: six tiny bright
 /// orbs, no light of their own, swaying until frame 160 and then still, and with @p others a
@@ -1238,6 +1263,10 @@ const velk::vector<SceneSpec>& scenes()
         {"sway_dense", "the sway scene with twenty-four swaying lights: the cost of many overlapping moving lights",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_sway_dense, nullptr, false},
+        {"sun_move", "posts, boxes and a wall under a sun that turns and then stops, a tall tower far off toward the sun: shadows of a moving sun",
+         {{"front", {{0.f, -150.f, 420.f}, 0.f, -18.f}},
+          {"glide", {{0.f, -150.f, 420.f}, 0.f, -18.f}, {{-260.f, -120.f, 260.f}, -30.f, -14.f}, 0, false, nullptr, 0, 200}},
+         build_sun_move},
         {"emitters", "a wall and ground lit by six tiny bright swaying orbs and a large dim panel, then a light switching on: bounce from small bright emitters",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_emitters, nullptr, false},
@@ -1345,7 +1374,12 @@ void place_movers_along(BuiltScene& built, float t)
             const float end = m.end < 0 ? frames : static_cast<float>(m.end);
             along = end > begin ? std::clamp((now - begin) / (end - begin), 0.f, 1.f) : (now >= end ? 1.f : 0.f);
         }
-        m.trs.set_translate(m.from + (m.to - m.from) * along + sway_of(m, now));
+        const velk::vec3 at = m.from + (m.to - m.from) * along + sway_of(m, now);
+        if (m.rotates) {
+            m.trs.set_rotation(at);
+        } else {
+            m.trs.set_translate(at);
+        }
     }
 }
 
