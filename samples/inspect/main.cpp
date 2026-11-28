@@ -1375,12 +1375,14 @@ int main(int argc, char* argv[])
         const double wall = std::chrono::duration<double, std::milli>(now - last_present).count();
         last_present = now;
         const double gpu = frame_backend ? frame_ms(*frame_backend) : 0.0;
-        if (recent_wall.size() >= 30) {
-            const double wall_median = median_of(recent_wall);
-            const double gpu_median = median_of(recent_gpu);
+        // A scene's first frames have no history to be slow against: each is logged as it is.
+        const bool first_frames = at <= 5;
+        if (recent_wall.size() >= 30 || first_frames) {
+            const double wall_median = recent_wall.empty() ? 0.0 : median_of(recent_wall);
+            const double gpu_median = recent_gpu.empty() ? 0.0 : median_of(recent_gpu);
             const bool wall_slow = wall > 2.0 * wall_median && wall > wall_median + 4.0;
             const bool gpu_slow = gpu > 2.0 * gpu_median && gpu > gpu_median + 2.0;
-            if (wall_slow || gpu_slow) {
+            if (wall_slow || gpu_slow || first_frames) {
                 struct Pass
                 {
                     const char* name;
