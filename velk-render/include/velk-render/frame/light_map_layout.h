@@ -93,9 +93,11 @@ inline constexpr uint32_t kLightCastersHeaderWords = 16;
 inline constexpr uint32_t kLightCasterCommandWords = 4;
 /// Faces a light's map has at most: a cube's.
 inline constexpr uint32_t kLightMapFaces = 6;
-/// What a listed record draws: a cluster's triangles or a quad's two.
-inline constexpr uint32_t kLightCasterInstance = 0;         ///< Its instance; a quad's node word.
-inline constexpr uint32_t kLightCasterCluster = 1;          ///< Its cluster's word; kCullNoSlot for a quad.
+/// What a listed record draws: a cluster's triangles, a quad's two, or a patch's disk.
+inline constexpr uint32_t kLightCasterInstance = 0;         ///< Its instance; a quad's or patch's node word.
+/// Its cluster's word; kCullNoSlot for a quad, kLightCasterPatch for a patch of small members.
+inline constexpr uint32_t kLightCasterCluster = 1;
+inline constexpr uint32_t kLightCasterPatch = 0xFFFFFFFEu;
 inline constexpr uint32_t kLightCasterRecordWords = 2;
 /// Where the table's index starts.
 inline constexpr uint32_t kLightMapTableIndex = kLightMapTableHeaderWords + kLightMapLights * kLightMapEntryWords;

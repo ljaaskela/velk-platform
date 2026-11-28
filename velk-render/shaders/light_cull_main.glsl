@@ -37,6 +37,8 @@ layout(push_constant) uniform PC {
 #define LIGHT_CASTERS_HEADER_WORDS 16u
 #define LIGHT_CASTER_COMMAND_WORDS 4u
 #define LIGHT_CASTER_RECORD_WORDS 2u
+// A listed record's cluster word for a patch of small members, its first word its quad node.
+#define LIGHT_CASTER_PATCH 0xFFFFFFFEu
 #define LIGHT_MAP_FACES 6u
 #define LIGHT_CASTER_RECORDS (LIGHT_CASTERS_HEADER_WORDS + LIGHT_MAP_FACES * LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS)
 // The cosine below which a spot light's cone is drawn as a cube (kLightMapSpotLeast).
@@ -236,8 +238,11 @@ void main()
         uint entry = cull_words.data[r + VELK_RECORD_ENTRY];
         uint cluster = cull_words.data[r + VELK_RECORD_CLUSTER];
         uint named = cull_words.data[r + VELK_RECORD_SLOT];
+        // A patch of small members: the disk its sphere shows the light, as much of it as its
+        // members cover (light_map_vertex_src, LIGHT_CASTER_PATCH).
         if (entry == VELK_CUT_RAY_QUAD) {
             atomicAdd(cull_words.data[casters + LIGHT_CASTERS_PATCHES], 1u);
+            velk_light_cull_list(casters, 2u, cluster, LIGHT_CASTER_PATCH, velk_light_cull_faces(light, lo, hi));
             continue;
         }
         if (velk_cut_for_rays(entry)) entry &= ~VELK_CUT_FOR_RAYS;
