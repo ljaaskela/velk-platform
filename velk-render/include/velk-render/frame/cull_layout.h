@@ -205,7 +205,8 @@ namespace velk {
     X(cp, gp, Changes, CHANGES, 4)
 
 /// A change (kChange, VELK_CHANGE): a box in the world, and the light that changed, with
-/// kLightChangeSmall when it only moved and by less than its size, or kLightNone for something in
+/// kLightChangeSmall when it only moved and by less than its size, or is a light with a shadow map
+/// still moving or just stopped, or kLightNone for something in
 /// the box that moved, came or went; and the widths of the screen probes' cells it wakes, bit k
 /// for cells 2^(k - 3) wide (kProbeCellLevels).
 #define VELK_CHANGE(X, cp, gp)                                                                     \

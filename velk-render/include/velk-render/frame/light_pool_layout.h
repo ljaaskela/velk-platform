@@ -384,9 +384,10 @@ inline constexpr uint32_t kLightChangeHeaderWords = kChangeListChanges;
 inline constexpr uint32_t kLightChangeWords = kChangeWords;
 /// The most changes a frame lists; more count as everything changed.
 inline constexpr uint32_t kLightChanges = 128;
-/// On a change's light (kChangeLight): it only moved, by less than its size, so that what its
-/// points have of it stays theirs while it is due (velk_change_stale), even when it is all the
-/// light a record has, rather than the record's light being traced again from none.
+/// On a change's light (kChangeLight): it only moved, by less than its size, or it has a shadow map
+/// and is still moving or just stopped (where its map does not stand in, and as it hands back), so
+/// that what its points have of it stays theirs while it is due (velk_change_stale), even when it
+/// is all the light a record has, rather than the record's light being traced again from none.
 inline constexpr uint32_t kLightChangeSmall = 0x40000000u;
 
 /// Bounce light from screen probes: a probe per kLightProbePixels square of the screen, at the
