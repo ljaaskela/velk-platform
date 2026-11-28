@@ -14,11 +14,26 @@ inline constexpr uint32_t kLightMapLights = 32;
 /// frames it then keeps its map while they take over.
 inline constexpr uint32_t kLightStillFrames = 20;
 inline constexpr uint32_t kLightHandBackFrames = 30;
-/// The atlas of the maps: square tiles of kLightMapTilePixels, kLightMapAtlasColumns a row, six for
-/// each light with a map (a point light's cube faces; a spot light uses the first).
+/// The atlas of the maps: square tiles of kLightMapTilePixels, six for each light with a map, as a
+/// block of kLightMapSlotColumns by kLightMapSlotRows tiles, kLightMapSlotsAcross blocks a row (a
+/// point light's cube faces; a spot light uses the first; a directional light's cascades, the
+/// nearest first).
 inline constexpr uint32_t kLightMapTilePixels = 256;
-inline constexpr uint32_t kLightMapAtlasColumns = 16;
-inline constexpr uint32_t kLightMapAtlasRows = (kLightMapLights * 6 + kLightMapAtlasColumns - 1) / kLightMapAtlasColumns;
+inline constexpr uint32_t kLightMapSlotColumns = 3;
+inline constexpr uint32_t kLightMapSlotRows = 2;
+inline constexpr uint32_t kLightMapSlotsAcross = 4;
+inline constexpr uint32_t kLightMapAtlasColumns = kLightMapSlotsAcross * kLightMapSlotColumns;
+inline constexpr uint32_t kLightMapAtlasRows = (kLightMapLights + kLightMapSlotsAcross - 1) / kLightMapSlotsAcross * kLightMapSlotRows;
+/// Where the tile of face @p face of the map in slot @p slot starts in the atlas, in tiles, across
+/// and down (light_map_read.glsl's velk_light_map_tile alike).
+inline constexpr uint32_t light_map_tile_x(uint32_t slot, uint32_t face)
+{
+    return (slot % kLightMapSlotsAcross) * kLightMapSlotColumns + face % kLightMapSlotColumns;
+}
+inline constexpr uint32_t light_map_tile_y(uint32_t slot, uint32_t face)
+{
+    return (slot / kLightMapSlotsAcross) * kLightMapSlotRows + face / kLightMapSlotColumns;
+}
 /// What the atlas holds where nothing was drawn: no caster.
 inline constexpr float kLightMapNothing = 1e30f;
 /// Records a light's caster list holds. A light whose casters do not fit gets no map this frame.
@@ -44,13 +59,21 @@ inline constexpr uint32_t kLightMapStateMask = 3u << 8;
 inline constexpr uint32_t kLightHeaderMapTable = 19;
 /// A light of the table.
 inline constexpr uint32_t kLightMapEntryLight = 0;          ///< Its index in the frame's lights.
-inline constexpr uint32_t kLightMapEntryKind = 1;           ///< LightType: 1 point, 2 spot.
+inline constexpr uint32_t kLightMapEntryKind = 1;           ///< LightType: 0 directional, 1 point, 2 spot.
 inline constexpr uint32_t kLightMapEntryPosition = 2;       ///< Where it is, three floats, in the world.
 inline constexpr uint32_t kLightMapEntryRange = 5;          ///< Its range, a float; 0 for none.
-inline constexpr uint32_t kLightMapEntryDirection = 6;      ///< Which way a spot shines, three floats.
+inline constexpr uint32_t kLightMapEntryDirection = 6;      ///< Which way a spot or directional light shines, three floats.
 inline constexpr uint32_t kLightMapEntryCosOuter = 9;       ///< A spot's cone, the cosine of its outer angle.
 inline constexpr uint32_t kLightMapEntryCasters = 10;       ///< The word of its caster list.
-inline constexpr uint32_t kLightMapEntryWords = 12;
+/// A directional light's cascades, kLightMapFaces of them, the nearest first, each the box its
+/// face's map covers (light_map_face.glsl's velk_light_map_sun_clip): its middle in the world,
+/// three floats, half its width across the light and half its depth along it.
+inline constexpr uint32_t kLightMapEntryCascades = 12;
+inline constexpr uint32_t kLightMapCascadeWords = 5;
+inline constexpr uint32_t kLightMapEntryWords = kLightMapEntryCascades + 6 * kLightMapCascadeWords;
+/// A directional light's cascade splits along the view: this much of steps alike in ratio, the
+/// rest of steps alike in length.
+inline constexpr float kLightMapCascadeSplit = 0.6f;
 
 /// A light's caster list (kLightCasters): a header, then each face's draw commands
 /// (kLightCasterCommandWords each, as VkDrawIndirectCommand, kLightCasterCapacity a face, kLightMapFaces

@@ -68,7 +68,10 @@ uint velk_change_slots(uint changes, vec3 center, float radius, uint slots[VELK_
         uint light = velk_change_light(word);
         if (light != VELK_LIGHT_NONE) {
             uint map = velk_light_map_of(light);
-            if (map != VELK_LIGHT_NONE && (map & VELK_LIGHT_MAP_STATE_MASK) == VELK_LIGHT_MAP_MOVING) continue;
+            if (map != VELK_LIGHT_NONE && (map & VELK_LIGHT_MAP_STATE_MASK) == VELK_LIGHT_MAP_MOVING
+                && velk_light_map_holds(light, map, center, radius)) {
+                continue;
+            }
         }
         bool small = light != VELK_LIGHT_NONE && (word & VELK_CHANGE_SMALL) != 0u;
         vec3 lo = velk_change_vec3(w + VELK_CHANGE_MIN) - cam;

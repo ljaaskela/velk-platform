@@ -14,6 +14,8 @@ layout(push_constant) uniform PC {
     uint width;
     uint height;
     uint compute_word;   // compute raster's depth plane, a word a pixel, or 0xFFFFFFFF for none
+    uint farthest_word;  // the pyramid's kDepthPyramidFarthest
+    uint farthest_step;  // 0 the first level, which finds it; 1 the second, which keeps it; 2 neither
 } pc;
 
 float read_source(ivec2 at)
@@ -30,20 +32,55 @@ float read_source(ivec2 at)
     return uintBitsToFloat(pyramid_words.data[pc.source_word + uint(at.y) * pc.source_width + uint(at.x)]);
 }
 
+// The farthest and the nearest depth of a pixel that is not sky (depth 0), as the first level's
+// pass finds them, a group's at once.
+shared uint s_farthest;
+shared uint s_nearest;
+
 void main()
 {
     uvec2 id = gl_GlobalInvocationID.xy;
-    if (id.x >= pc.width || id.y >= pc.height) return;
+    bool inside = id.x < pc.width && id.y < pc.height;
+    if (gl_LocalInvocationIndex == 0u) {
+        s_farthest = 0xFFFFFFFFu;
+        s_nearest = 0u;
+    }
+    barrier();
 
-    // An odd source's last column or row belongs to the last texel, so that none is left out.
-    ivec2 last = ivec2(1 + ((pc.source_width & 1u) != 0u && id.x == pc.width - 1u ? 1 : 0),
-                       1 + ((pc.source_height & 1u) != 0u && id.y == pc.height - 1u ? 1 : 0));
-    ivec2 limit = ivec2(pc.source_width, pc.source_height) - 1;
-    float farthest = 1e30;
-    for (int y = 0; y <= last.y; ++y) {
-        for (int x = 0; x <= last.x; ++x) {
-            farthest = min(farthest, read_source(min(ivec2(id) * 2 + ivec2(x, y), limit)));
+    if (inside) {
+        // An odd source's last column or row belongs to the last texel, so that none is left out.
+        ivec2 last = ivec2(1 + ((pc.source_width & 1u) != 0u && id.x == pc.width - 1u ? 1 : 0),
+                           1 + ((pc.source_height & 1u) != 0u && id.y == pc.height - 1u ? 1 : 0));
+        ivec2 limit = ivec2(pc.source_width, pc.source_height) - 1;
+        float farthest = 1e30;
+        float solid = 1e30;
+        float nearest = 0.0;
+        for (int y = 0; y <= last.y; ++y) {
+            for (int x = 0; x <= last.x; ++x) {
+                float depth = read_source(min(ivec2(id) * 2 + ivec2(x, y), limit));
+                farthest = min(farthest, depth);
+                if (depth > 0.0) solid = min(solid, depth);
+                nearest = max(nearest, depth);
+            }
+        }
+        pyramid_words.data[pc.target_word + id.y * pc.width + id.x] = floatBitsToUint(farthest);
+        if (pc.farthest_step == 0u && solid < 1e30) {
+            atomicMin(s_farthest, floatBitsToUint(solid));
+            atomicMax(s_nearest, floatBitsToUint(nearest));
         }
     }
-    pyramid_words.data[pc.target_word + id.y * pc.width + id.x] = floatBitsToUint(farthest);
+    barrier();
+    // The first level's pass: the group's farthest and nearest into the frame's. The second's:
+    // those kept for the CPU to read (kDepthPyramidFarthestKept, kDepthPyramidNearestKept), and
+    // the frame's emptied for the next.
+    if (gl_LocalInvocationIndex == 0u && pc.farthest_step == 0u && s_farthest != 0xFFFFFFFFu) {
+        atomicMin(pyramid_words.data[pc.farthest_word], s_farthest);
+        atomicMax(pyramid_words.data[pc.farthest_word + 2u], s_nearest);
+    }
+    if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u && pc.farthest_step == 1u) {
+        pyramid_words.data[pc.farthest_word + 1u] = pyramid_words.data[pc.farthest_word];
+        pyramid_words.data[pc.farthest_word] = 0xFFFFFFFFu;
+        pyramid_words.data[pc.farthest_word + 3u] = pyramid_words.data[pc.farthest_word + 2u];
+        pyramid_words.data[pc.farthest_word + 2u] = 0u;
+    }
 }

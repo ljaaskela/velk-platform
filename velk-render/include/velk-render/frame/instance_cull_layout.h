@@ -252,9 +252,17 @@ inline uint32_t cut_large_room(uint32_t capacity)
 
 /// Words before the levels of a depth pyramid in the culling arena: the level count, the
 /// first level's width and height, then each level's first word, as many as
-/// kDepthPyramidMaxLevels. See depth_pyramid_compute_src.
+/// kDepthPyramidMaxLevels; then the farthest depth of a pixel that is not sky as the first
+/// level's pass finds it (kDepthPyramidFarthest) and as the second level's last kept it
+/// (kDepthPyramidFarthestKept), all ones for none; then the nearest likewise
+/// (kDepthPyramidNearest, kDepthPyramidNearestKept), 0 for none; floats as their bits. See
+/// depth_pyramid_compute_src.
 inline constexpr uint32_t kDepthPyramidMaxLevels = 15;
-inline constexpr uint32_t kDepthPyramidHeaderWords = 3 + kDepthPyramidMaxLevels;
+inline constexpr uint32_t kDepthPyramidFarthest = 3 + kDepthPyramidMaxLevels;
+inline constexpr uint32_t kDepthPyramidFarthestKept = kDepthPyramidFarthest + 1;
+inline constexpr uint32_t kDepthPyramidNearest = kDepthPyramidFarthest + 2;
+inline constexpr uint32_t kDepthPyramidNearestKept = kDepthPyramidFarthest + 3;
+inline constexpr uint32_t kDepthPyramidHeaderWords = kDepthPyramidNearestKept + 1;
 
 /// The list of what failed the first occlusion test: VELK_RETEST_LIST, VELK_RETEST
 /// (cull_layout.h).

@@ -1093,6 +1093,10 @@ void DeferredPath::ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 
     uint32_t header[kDepthPyramidHeaderWords]{};
     header[1] = width;
     header[2] = height;
+    header[kDepthPyramidFarthest] = ~0u;
+    header[kDepthPyramidFarthestKept] = ~0u;
+    header[kDepthPyramidNearest] = 0u;
+    header[kDepthPyramidNearestKept] = 0u;
     uint32_t at = static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t)) + kDepthPyramidHeaderWords;
     uint32_t levels = 0;
     for (; levels < kDepthPyramidMaxLevels; ++levels) {
@@ -1137,6 +1141,7 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
         struct PushC
         {
             uint32_t depth_id, source_word, source_width, source_height, target_word, width, height, compute_word;
+            uint32_t farthest_word, farthest_step;
         };
         const uint32_t base = static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t));
         const uint32_t first_width = std::max(vs.visibility_size.x / 2u, 1u);
@@ -1156,7 +1161,8 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
                            level == 0 ? 0xFFFFFFFFu : words[3 + level - 1],
                            level == 0 ? vs.visibility_size.x : std::max(first_width >> (level - 1), 1u),
                            level == 0 ? vs.visibility_size.y : std::max(first_height >> (level - 1), 1u),
-                           words[3 + level], width, height, compute_word};
+                           words[3 + level], width, height, compute_word, base + kDepthPyramidFarthest,
+                           level < 2u ? level : 2u};
             DispatchCall dc{};
             dc.pipeline = pipeline.get();
             dc.groups_x = (width + 7u) / 8u;
@@ -1261,6 +1267,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     const vector<uint32_t>& cuts = vs.instance_cull.ray_top_cuts;
     vs.lights_moved = false;
     vs.light_changes_all = false;
+    vs.light_changes_sun = false;
     vs.light_changes_listed = false;
     if (pool.segments.empty() || !vs.light_changes.valid() || !vs.light_header.valid() || cuts.empty()
         || !vs.instance_cull.ray_top.valid()) {
@@ -1308,6 +1315,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     const auto& lights = render_view.lights;
     auto& listed = vs.light_changes_lights;
     bool all_lights = lights.size() != listed.size();
+    bool sun_listed = false;
     const auto brightness = [](const GpuLight& l) {
         return (0.2126f * l.color_intensity[0] + 0.7152f * l.color_intensity[1] + 0.0722f * l.color_intensity[2])
              * l.color_intensity[3];
@@ -1338,11 +1346,16 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             listed[i] = b;
             continue;
         }
-        if (!still && (a.flags[0] == static_cast<uint32_t>(LightType::Directional)
-                       || b.flags[0] == static_cast<uint32_t>(LightType::Directional))) {
+        // A directional light that moved changes everything, unless its map follows it: then it is
+        // listed as any light, and changes only what its map does not cover (velk_change_slots);
+        // the bounce changes everywhere, every cell woken.
+        const bool directional = a.flags[0] == static_cast<uint32_t>(LightType::Directional)
+                              || b.flags[0] == static_cast<uint32_t>(LightType::Directional);
+        if (!still && directional && !followed) {
             all_lights = true;
             break;
         }
+        if (directional) sun_listed = true;
         // Only moved, by less than its size: points keep what they have of it until their next
         // rays, even where it is all the light a record has (kLightChangeSmall).
         const bool small = same_kind && ((b.params[3] > 0.f && moved < b.params[3] * b.params[3]) || (followed && still))
@@ -1442,6 +1455,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     // For the probes' cells: everything changed wakes them all, else the list names what wakes
     // those near it.
     vs.light_changes_all = all;
+    vs.light_changes_sun = sun_listed && !all;
     vs.light_changes_listed = !all && count != 0;
     // Nothing changed: no light is traced again.
     if (!all && count == 0) return;
@@ -1784,7 +1798,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     // new rays again; and this frame's change list (more.z), whose lights and boxes wake the cells
     // near them. emit_light_changes_pass runs first and sets these on every path.
     const uint32_t cells_word = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
-    if (vs.light_changes_all) vs.probe_cells_woken = static_cast<uint32_t>(ctx.present_counter);
+    if (vs.light_changes_all || vs.light_changes_sun) vs.probe_cells_woken = static_cast<uint32_t>(ctx.present_counter);
     pc.more[0] = cells_word;
     pc.more[1] = vs.probe_cells_woken;
     pc.more[2] = vs.light_changes_listed ? static_cast<uint32_t>(vs.light_changes.offset() / sizeof(uint32_t)) : kLightNone;

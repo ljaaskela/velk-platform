@@ -80,6 +80,10 @@ public:
         /// Whether the deferred path traces reflections of smooth surfaces. Without them, smooth
         /// surfaces reflect the environment and the screen probes, as rough ones do.
         (PROP, bool, traced_reflections, true),
+        /// How far along the view a moving directional light's shadow map reaches, in world
+        /// units: the deferred path's map of it covers the view this far, and beyond it the light
+        /// points shadow it. 0 for as far as the farthest that is not sky.
+        (PROP, float, sun_map_distance, 0.f),
         /// Clusters whose mean triangle is smaller than this on screen, in pixels across, are
         /// rasterized in compute instead of by the hardware, by the deferred path. 0 for none.
         (PROP, float, tiny_cluster_pixels, 2.f),

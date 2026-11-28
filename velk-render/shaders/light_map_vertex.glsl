@@ -5,10 +5,10 @@
 // an instance of the draw, its triangles fetched from the mesh words and placed in the world, or a
 // quad's two from its node.
 layout(push_constant) uniform PC {
-    vec4 light;     // where the light is, in the world
-    vec4 axis;      // a spot light's axis
+    vec4 light;     // where the light is, in the world; a directional light's cascade box's middle, and w its half width
+    vec4 axis;      // a spot or directional light's way; a directional light's w its box's half depth
     uint casters;   // the word of its caster list
-    uint face;      // the face drawn: 0 to 5 of a cube, or VELK_LIGHT_MAP_SPOT
+    uint face;      // the face drawn: 0 to 5 of a cube, VELK_LIGHT_MAP_SPOT or VELK_LIGHT_MAP_SUN
     float scale;    // a spot's: 1 over the tangent of its cone
     uint pad;
 } pc;
@@ -65,6 +65,12 @@ void main()
         world = (inst.world_matrix * vec4(inst.offset.xyz + local * inst.size.xyz, 1.0)).xyz;
     }
     vec3 rel = world - pc.light.xyz;
+    if (pc.face == VELK_LIGHT_MAP_SUN) {
+        // A directional light's: how far along its light from the side of its box nearest it.
+        v_distance = dot(rel, pc.axis.xyz) + pc.axis.w;
+        gl_Position = velk_light_map_sun_clip(rel, pc.axis.xyz, pc.light.w, pc.axis.w);
+        return;
+    }
     v_distance = length(rel);
     gl_Position = velk_light_map_clip(rel, pc.face, pc.axis.xyz, pc.scale);
 }

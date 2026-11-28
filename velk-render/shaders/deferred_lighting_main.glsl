@@ -17,14 +17,15 @@
 
 #ifdef VELK_LIGHT_MAPS
 // What of light `i` gets to a surface at `p` facing `n` whose points are not traced yet: by its
-// shadow map where it has one that stands in for its points, else all of it.
+// shadow map where it has one that stands in for its points and covers `p`, else all of it.
 float velk_light_map_unread(uint i, vec3 p, vec3 n)
 {
     uint map = velk_light_map_of(i);
     if (!velk_light_map_used(map, true)) return 1.0;
     velk_light_map_count_pending(map);
     uint code;
-    return velk_light_map_through(i, map, p, n, code);
+    float through = velk_light_map_through(i, map, p, n, code);
+    return through >= 0.0 ? through : 1.0;
 }
 #endif
 #velk_include VELK_SHADOW_SOFT_GLSL
@@ -215,7 +216,8 @@ void main()
             if (!velk_light_map_used(map, pending)) continue;
             if (pending) velk_light_map_count_pending(map);
             uint code;
-            point_through[k] = velk_light_map_through(i, map, world_pos, N, code);
+            float mapped = velk_light_map_through(i, map, world_pos, N, code);
+            if (mapped >= 0.0) point_through[k] = mapped;
         }
 #endif
         // Counted, for the log: a lit pixel whose light is not traced yet.
@@ -269,6 +271,7 @@ void main()
             if (!velk_light_map_used(map, true)) continue;
             uint code;
             float through = velk_light_map_through(i, map, world_pos, N, code);
+            if (through < 0.0) continue;
             velk_surface_light(i, through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct, highlights, area_irr,
                                area_spec);
         }

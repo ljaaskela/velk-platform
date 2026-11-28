@@ -87,6 +87,10 @@ public:
     /// Sets whether the deferred path traces reflections of smooth surfaces. On by default.
     void set_traced_reflections(bool v) { write_state_value<ICamera>(&ICamera::State::traced_reflections, v); }
 
+    /// Sets how far along the view a moving directional light's shadow map reaches, in world
+    /// units. 0, the default, for as far as the farthest that is not sky.
+    void set_sun_map_distance(float v) { write_state_value<ICamera>(&ICamera::State::sun_map_distance, v); }
+
     /// Attaches an environment (equirect HDR) to this camera. The deferred
     /// and RT paths sample it as the ambient / IBL term and draw it as the
     /// background sky. Pass a null Ptr to clear the environment.

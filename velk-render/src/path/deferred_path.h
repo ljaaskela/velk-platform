@@ -162,6 +162,13 @@ public:
         /// which all the probes' cells take new rays again (kProbeCellWoken).
         bool lights_moved = false;
         bool light_changes_all = false;
+        /// Whether a moving directional light with a map was listed: its bounce changes everywhere.
+        bool light_changes_sun = false;
+        /// What a directional light's cascades hold this frame, from and to along the view, and the
+        /// far clip (deferred_light_maps.cpp's sun_reach).
+        float sun_near = 1.f;
+        float sun_reach = 1000.f;
+        float sun_far = 1000.f;
         bool light_changes_listed = false;
         uint32_t probe_cells_woken = 0;
         /// For each light, where it was when it last woke the probes' cells of each width

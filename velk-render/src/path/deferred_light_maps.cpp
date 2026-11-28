@@ -4,6 +4,7 @@
 #include <velk-render/frame/light_map_layout.h>
 #include <velk-render/frame/light_pool_shaders.h>
 #include <velk-render/gpu_data.h>
+#include <velk-render/interface/intf_camera.h>
 #include <velk-render/interface/intf_gpu_command_buffer.h>
 #include <velk-render/interface/intf_light.h>
 #include <velk-render/interface/intf_pipeline_manager.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace velk {
@@ -19,21 +21,148 @@ namespace velk {
 namespace {
 
 /// Whether @p a and @p b differ in where a light is, which way it shines or its range, cone or
-/// size: what moves its shadows. Its colour and brightness do not.
+/// size: what moves its shadows. Its colour and brightness do not, nor a directional light's place.
 bool light_moved(const GpuLight& a, const GpuLight& b)
 {
+    const bool directional = b.flags[0] == static_cast<uint32_t>(LightType::Directional);
     for (int k = 0; k < 3; ++k) {
         const float scale = 1.f + std::abs(b.position[k]);
-        if (std::abs(a.position[k] - b.position[k]) > 1e-5f * scale) return true;
+        if (!directional && std::abs(a.position[k] - b.position[k]) > 1e-5f * scale) return true;
         if (std::abs(a.direction[k] - b.direction[k]) > 1e-5f) return true;
     }
     return a.flags[0] != b.flags[0] || std::memcmp(a.params, b.params, sizeof(a.params)) != 0;
 }
 
-/// Whether a light of @p kind can have a shadow map: point and spot lights.
+/// Whether a light of @p kind can have a shadow map: directional, point and spot lights.
 bool mapped_kind(uint32_t kind)
 {
-    return kind == static_cast<uint32_t>(LightType::Point) || kind == static_cast<uint32_t>(LightType::Spot);
+    return kind == static_cast<uint32_t>(LightType::Directional) || kind == static_cast<uint32_t>(LightType::Point)
+        || kind == static_cast<uint32_t>(LightType::Spot);
+}
+
+/// The box a cascade of a directional light's map covers (light_map_face.glsl's
+/// velk_light_map_sun_clip): its middle in the world, half its width across the light and half its
+/// depth along it.
+struct SunBox
+{
+    float middle[3];
+    float half_height;
+    float half_depth;
+};
+
+/// The box of directional light @p light around @p around (in the world): `reach` from it across
+/// the light and beyond it along the light, and toward the light max(2 reach, @p far) so that what
+/// stands between it and the view still casts. Its middle on its tile's texel grid across the
+/// light, so that its shadows keep still as the camera moves.
+SunBox sun_box(const GpuLight& light, const vec3& around, float reach, float far)
+{
+    const float f[3] = {light.direction[0], light.direction[1], light.direction[2]};
+    // light_map_face.glsl's velk_light_map_frame.
+    const float up[3] = {std::abs(f[1]) < 0.99f ? 0.f : 1.f, std::abs(f[1]) < 0.99f ? 1.f : 0.f, 0.f};
+    float r[3] = {up[1] * f[2] - up[2] * f[1], up[2] * f[0] - up[0] * f[2], up[0] * f[1] - up[1] * f[0]};
+    const float rl = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    for (float& c : r) c /= std::max(rl, 1e-12f);
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    const float toward = std::max(2.f * reach, far);
+    SunBox box{};
+    box.half_height = reach;
+    box.half_depth = 0.5f * (toward + reach);
+    const float at[3] = {around.x, around.y, around.z};
+    const float texel = 2.f * reach / static_cast<float>(kLightMapTilePixels);
+    const auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float across_r = std::round(dot(at, r) / texel) * texel;
+    const float across_u = std::round(dot(at, u) / texel) * texel;
+    const float along = dot(at, f) + 0.5f * (reach - toward);
+    for (int k = 0; k < 3; ++k) box.middle[k] = r[k] * across_r + u[k] * across_u + f[k] * along;
+    return box;
+}
+
+/// The cascades of directional light @p light for the view @p render_view: cascade k (of
+/// kLightMapFaces, the nearest first) holds the slice of the view's frustum between two splits of
+/// the distance along the view from @p near to @p reach, the splits a kLightMapCascadeSplit blend
+/// of steps alike in ratio and alike in length, as the box (sun_box) around the sphere around
+/// that slice.
+void sun_cascades(const GpuLight& light, const RenderView& render_view, float near, float reach, float far,
+                  SunBox (&boxes)[kLightMapFaces])
+{
+    // The view's middle and corner ways from the camera.
+    vec3 ways[5];
+    const float ndc[5][2] = {{0.f, 0.f}, {-1.f, -1.f}, {1.f, -1.f}, {-1.f, 1.f}, {1.f, 1.f}};
+    for (int c = 0; c < 5; ++c) {
+        const vec4 at = render_view.inverse_relative_view_projection * vec4{ndc[c][0], ndc[c][1], 0.5f, 1.f};
+        const float w = std::abs(at.w) > 1e-12f ? at.w : 1e-12f;
+        vec3 way{at.x / w, at.y / w, at.z / w};
+        const float length = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z);
+        ways[c] = length > 0.f ? vec3{way.x / length, way.y / length, way.z / length} : vec3{0.f, 0.f, -1.f};
+    }
+    const vec3& ahead = ways[0];
+    near = std::max(std::min(near, reach * 0.5f), 1e-3f);
+    const float count = static_cast<float>(kLightMapFaces);
+    const auto split = [&](uint32_t i) {
+        const float t = static_cast<float>(i) / count;
+        return kLightMapCascadeSplit * near * std::pow(reach / near, t) + (1.f - kLightMapCascadeSplit) * (near + (reach - near) * t);
+    };
+    for (uint32_t k = 0; k < kLightMapFaces; ++k) {
+        // The slice's eight corners at its two splits along the view, and a sphere around them.
+        vec3 corners[8];
+        vec3 sum{};
+        for (int c = 0; c < 8; ++c) {
+            const vec3& way = ways[1 + (c & 3)];
+            const float out = split(k + (c >> 2));
+            const float along = std::max(way.x * ahead.x + way.y * ahead.y + way.z * ahead.z, 1e-3f);
+            corners[c] = vec3{way.x * out / along, way.y * out / along, way.z * out / along};
+            sum = vec3{sum.x + corners[c].x, sum.y + corners[c].y, sum.z + corners[c].z};
+        }
+        const vec3 middle{sum.x * 0.125f, sum.y * 0.125f, sum.z * 0.125f};
+        float radius = 0.f;
+        for (const vec3& corner : corners) {
+            const vec3 d{corner.x - middle.x, corner.y - middle.y, corner.z - middle.z};
+            radius = std::max(radius, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
+        }
+        const vec3 around{render_view.cam_pos.x + middle.x, render_view.cam_pos.y + middle.y, render_view.cam_pos.z + middle.z};
+        boxes[k] = sun_box(light, around, std::max(radius, 1e-3f), far);
+    }
+}
+
+/// How far along the view depth @p depth is, from the camera: the view's middle at it.
+float view_distance(const RenderView& render_view, float depth)
+{
+    const vec4 at = render_view.inverse_relative_view_projection * vec4{0.f, 0.f, depth, 1.f};
+    if (std::abs(at.w) < 1e-12f) return 0.f;
+    const float x = at.x / at.w;
+    const float y = at.y / at.w;
+    const float z = at.z / at.w;
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+/// What a directional light's cascades hold, along the view from the camera, and the camera's far
+/// clip: from the nearest to the farthest pixel that is not sky as the depth pyramid last found
+/// them (kDepthPyramidNearestKept, kDepthPyramidFarthestKept, a frame or so late), the farthest
+/// ICamera::sun_map_distance instead where it is set and at most the far clip; the far clip, and a
+/// thousandth of it near, while there are none.
+void sun_reach(const ArenaRegion& pyramid, IGpuArena& arena, const RenderView& render_view, FrameContext& ctx, float& near,
+               float& reach, float& far)
+{
+    far = 1000.f;
+    auto* camera = interface_cast<ICamera>(ctx.view_camera_trait);
+    auto state = camera ? read_state<ICamera>(camera) : decltype(read_state<ICamera>(camera)){};
+    if (state) far = std::max(state->far_clip, 1e-3f);
+    reach = far;
+    near = far * 1e-3f;
+    if (pyramid.valid()) {
+        uint32_t kept[2] = {~0u, 0u};
+        arena.read_at(pyramid.offset() + uint64_t(kDepthPyramidFarthestKept) * sizeof(uint32_t), &kept[0], sizeof(uint32_t));
+        arena.read_at(pyramid.offset() + uint64_t(kDepthPyramidNearestKept) * sizeof(uint32_t), &kept[1], sizeof(uint32_t));
+        float farthest = 0.f;
+        float nearest = 0.f;
+        std::memcpy(&farthest, &kept[0], sizeof(float));
+        std::memcpy(&nearest, &kept[1], sizeof(float));
+        if (kept[0] != ~0u && farthest > 0.f && nearest >= farthest) {
+            reach = std::min(std::max(view_distance(render_view, farthest), 1e-3f), far);
+            near = std::min(std::max(view_distance(render_view, nearest), 1e-3f), reach);
+        }
+    }
+    if (state && state->sun_map_distance > 0.f) reach = state->sun_map_distance;
 }
 
 uint32_t float_word(float f)
@@ -45,8 +174,10 @@ uint32_t float_word(float f)
 
 /// The cosine below which a spot light's cone is too wide for one face: it is drawn as a cube.
 constexpr float kLightMapSpotLeast = 0.2f;
-/// The face a spot light is drawn with (VELK_LIGHT_MAP_SPOT in light_map_face.glsl).
+/// The face a spot light is drawn with (VELK_LIGHT_MAP_SPOT in light_map_face.glsl), and a
+/// directional light (VELK_LIGHT_MAP_SUN).
 constexpr uint32_t kLightMapSpotFace = 6;
+constexpr uint32_t kLightMapSunFace = 7;
 
 /// Whether @p light is drawn as one spot face rather than a cube's six.
 bool spot_face(const GpuLight& light)
@@ -86,6 +217,12 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
     }
 
     using State = LightMotion::State;
+    // A directional light's map's reach, once for the frame: its table entry and its draw both
+    // take this one.
+    sun_reach(vs.depth_pyramid, *arena, render_view, ctx, vs.sun_near, vs.sun_reach, vs.sun_far);
+    const float near = vs.sun_near;
+    const float reach = vs.sun_reach;
+    const float far = vs.sun_far;
     vector<uint32_t> table(kLightMapTableHeaderWords + kLightMapLights * kLightMapEntryWords, 0u);
     const uint32_t indexed = static_cast<uint32_t>(std::min<size_t>(lights.size(), kLightMapIndexCapacity));
     vector<uint32_t> index(indexed, kCullNoSlot);
@@ -129,6 +266,17 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
         }
         entry[kLightMapEntryRange] = float_word(light.params[0]);
         entry[kLightMapEntryCosOuter] = float_word(light.params[2]);
+        // A directional light's: the boxes its cascades cover.
+        if (light.flags[0] == static_cast<uint32_t>(LightType::Directional)) {
+            SunBox boxes[kLightMapFaces];
+            sun_cascades(light, render_view, near, reach, far, boxes);
+            for (uint32_t c = 0; c < kLightMapFaces; ++c) {
+                uint32_t* at = entry + kLightMapEntryCascades + c * kLightMapCascadeWords;
+                for (int k = 0; k < 3; ++k) at[k] = float_word(boxes[c].middle[k]);
+                at[3] = float_word(boxes[c].half_height);
+                at[4] = float_word(boxes[c].half_depth);
+            }
+        }
         std::memcpy(table.data() + kLightMapTableHeaderWords + vs.light_map_count * kLightMapEntryWords, entry, sizeof(entry));
         vs.light_map_lights.push_back(static_cast<uint32_t>(i));
         ++vs.light_map_count;
@@ -192,6 +340,21 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
             VELK_LOG(I, "light maps: %u lights with a map; since the last log %u started moving, %u stood still, %u back on the "
                         "light points, %u pixels still pending as they gave their maps back",
                      vs.light_map_count, vs.light_motion_started, vs.light_motion_stopped, vs.light_motion_static, pending);
+            // A directional light's cascades (sun_cascades): how far each reaches across, by its texel.
+            for (uint32_t l = 0; l < vs.light_map_count; ++l) {
+                const GpuLight& light = render_view.lights[vs.light_map_lights[l]];
+                if (light.flags[0] != static_cast<uint32_t>(LightType::Directional)) continue;
+                SunBox boxes[kLightMapFaces];
+                sun_cascades(light, render_view, vs.sun_near, vs.sun_reach, vs.sun_far, boxes);
+                char texels[128];
+                int used = 0;
+                for (uint32_t c = 0; c < kLightMapFaces && used < int(sizeof(texels)); ++c) {
+                    used += std::snprintf(texels + used, sizeof(texels) - size_t(used), " %.2f",
+                                          2.f * boxes[c].half_height / static_cast<float>(kLightMapTilePixels));
+                }
+                VELK_LOG(I, "light maps: directional light %u holds %.1f to %.1f along the view (far clip %.1f); its cascades' texels:%s",
+                         vs.light_map_lights[l], vs.sun_near, vs.sun_reach, vs.sun_far, texels);
+            }
         }
         if (vs.light_casters.valid() && vs.light_map_count != 0) {
             uint32_t sum[kLightCastersHeaderWords] = {};
@@ -304,24 +467,44 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
     struct Face
     {
         LightMapPushC pc;
-        uint32_t tile;
-        uint32_t list;  ///< Which face's commands it draws (light_caster_commands).
+        uint32_t slot;
+        uint32_t face;             ///< Its tile in the slot's block.
+        uint32_t list;             ///< Which face's commands it draws (light_caster_commands).
     };
     vector<Face> faces;
     const uint32_t casters_word = static_cast<uint32_t>(vs.light_casters.offset() / sizeof(uint32_t));
+    const float near = vs.sun_near;
+    const float reach = vs.sun_reach;
+    const float far = vs.sun_far;
     for (uint32_t l = 0; l < vs.light_map_count; ++l) {
         const GpuLight& light = render_view.lights[vs.light_map_lights[l]];
-        const bool one = spot_face(light);
         Face face{};
         for (int k = 0; k < 3; ++k) {
             face.pc.light[k] = light.position[k];
             face.pc.axis[k] = light.direction[k];
         }
         face.pc.casters = casters_word + l * kLightCastersWords;
+        face.slot = l;
+        // A directional light's: a map a cascade, of the boxes update_light_motion gave it.
+        if (light.flags[0] == static_cast<uint32_t>(LightType::Directional)) {
+            SunBox boxes[kLightMapFaces];
+            sun_cascades(light, render_view, near, reach, far, boxes);
+            for (uint32_t c = 0; c < kLightMapFaces; ++c) {
+                for (int k = 0; k < 3; ++k) face.pc.light[k] = boxes[c].middle[k];
+                face.pc.light[3] = boxes[c].half_height;
+                face.pc.axis[3] = boxes[c].half_depth;
+                face.pc.face = kLightMapSunFace;
+                face.face = c;
+                face.list = c;
+                faces.push_back(face);
+            }
+            continue;
+        }
+        const bool one = spot_face(light);
         face.pc.scale = one ? light.params[2] / std::sqrt(std::max(1.f - light.params[2] * light.params[2], 1e-6f)) : 1.f;
         for (uint32_t f = 0; f < (one ? 1u : 6u); ++f) {
             face.pc.face = one ? kLightMapSpotFace : f;
-            face.tile = l * 6u + f;
+            face.face = f;
             face.list = f;
             faces.push_back(face);
         }
@@ -345,8 +528,8 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         cmd->record_global_barrier();
         cmd->record_begin_rendering(array_view<const ColorAttachment>(&color, 1), depth.texture ? &depth : nullptr);
         for (const Face& face : faces) {
-            const float x = static_cast<float>((face.tile % kLightMapAtlasColumns) * kLightMapTilePixels);
-            const float y = static_cast<float>((face.tile / kLightMapAtlasColumns) * kLightMapTilePixels);
+            const float x = static_cast<float>(light_map_tile_x(face.slot, face.face) * kLightMapTilePixels);
+            const float y = static_cast<float>(light_map_tile_y(face.slot, face.face) * kLightMapTilePixels);
             cmd->set_viewport(rect{x, y, static_cast<float>(kLightMapTilePixels), static_cast<float>(kLightMapTilePixels)});
             DrawCall dc{};
             dc.pipeline = pipeline.get();

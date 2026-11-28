@@ -99,8 +99,11 @@ void main()
                 bool pending = s < VELK_LIGHT_SLOTS && (g_light_pending_slots & (1u << s)) != 0u;
                 if (velk_light_map_used(map, pending)) {
                     uint c;
-                    through[k] = velk_light_map_through(i, map, position.xyz, N, c);
-                    code = velk_light_code_blocked(c) ? c : 0u;
+                    float mapped = velk_light_map_through(i, map, position.xyz, N, c);
+                    if (mapped >= 0.0) {
+                        through[k] = mapped;
+                        code = velk_light_code_blocked(c) ? c : 0u;
+                    }
                 }
 #endif
                 uint p = velk_shadow_pack(i, through[k], code);

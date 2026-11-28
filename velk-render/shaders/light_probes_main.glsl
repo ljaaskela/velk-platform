@@ -393,8 +393,11 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
         uint map = velk_light_map_of(lights[k]);
         if (velk_light_map_used(map, true)) {
             uint code;
-            through = velk_light_map_through(lights[k], map, at, n, code);
-            by_map = 1u;
+            float mapped = velk_light_map_through(lights[k], map, at, n, code);
+            if (mapped >= 0.0) {
+                through = mapped;
+                by_map = 1u;
+            }
         }
 #endif
         vec3 from_light = velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * through;
@@ -411,7 +414,9 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, vec3 at, vec3 n, vec3
         uint map = velk_light_map_of(i);
         if (!velk_light_map_used(map, true)) continue;
         uint code;
-        vec3 from_light = velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * velk_light_map_through(i, map, at, n, code);
+        float mapped = velk_light_map_through(i, map, at, n, code);
+        if (mapped < 0.0) continue;
+        vec3 from_light = velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * mapped;
         velk_probe_note(i, from_light, 2u);
         total += from_light;
     }
