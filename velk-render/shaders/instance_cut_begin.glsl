@@ -30,5 +30,6 @@ void main()
     cull_words.data[cut + VELK_CUT_LONGEST_WALK] = 0u;
     cull_words.data[cut + VELK_CUT_MOST_CHOSEN] = 0u;
     cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS] = 0u;
+    cull_words.data[cut + VELK_CUT_CHOSE_CHANGED] = 0u;
     cull_words.data[cut + VELK_CUT_VISIBLE_GROUPS] = 0u;
 }

@@ -82,6 +82,9 @@ void velk_cut_decide(uint index, uint entry, uint chunks, vec3 cam, vec3 away, v
     // old ones back when no free pages are there for the new.
     cull_words.data[state + VELK_PART_RAY_COUNT] = 0u;
     cull_words.data[state + VELK_PART_CHOOSING] = 1u;
+    // Its members, their clusters' errors or its records changed, not only the camera: the top
+    // tree over the partitions is built again, its order no longer to be trusted.
+    if (!same || count == 0u || retry) atomicAdd(cull_words.data[cut + VELK_CUT_CHOSE_CHANGED], 1u);
     atomicAdd(cull_words.data[cut + VELK_CUT_CHOSE_AGAIN], 1u);
     uint at = atomicAdd(cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS], chunks);
     cull_words.data[state + VELK_PART_CHUNK_START] = at;

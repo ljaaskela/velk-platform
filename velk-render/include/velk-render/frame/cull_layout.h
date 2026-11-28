@@ -298,7 +298,8 @@ namespace velk {
     X(cp, gp, VisibleWord, VISIBLE_WORD, 48)    /* the word of their runs: first record and end, two words a group */ \
     X(cp, gp, ShortPages, SHORT_PAGES, 54)      /* pages partitions choosing again asked for and did not get, the last frame */ \
     X(cp, gp, LargeWord, LARGE_WORD, 55)        /* the word of its large ray lists' sort (VELK_CUT_LARGE) */ \
-    X(cp, gp, End, END, 56)
+    X(cp, gp, ChoseChanged, CHOSE_CHANGED, 56)  /* partitions choosing again this frame for more than the camera moving or turning: the top tree is built again, not refitted */ \
+    X(cp, gp, End, END, 57)
 
 /// A partition's state in a kept cut (kPart, VELK_PART), at the cut's STATES_WORD.
 #define VELK_CUT_PART(X, cp, gp)                                                                   \

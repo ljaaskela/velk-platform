@@ -114,21 +114,29 @@ bool velk_leaf_traced(uint top, uint leaf_word, uint leaf)
     return cull_words.data[velk_cut_state(cut, cull_words.data[at + VELK_RAY_TOP_LEAF_PARTITION]) + VELK_PART_RAY_COUNT] != 0u;
 }
 
+// Whether a partition of the tree's cuts chose again this frame.
+shared uint s_chose;
+
 // Whether the tree built before still fits its leaves: it was built, no partition of its cuts
-// chose again this frame (a partition's tree, and so its root's box, changes only then), and its
-// nodes name exactly the leaves with records for rays. All threads of the group call it.
-bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint nodes, uint node_count, uint lane)
+// chose again this frame for more than the camera (VELK_CUT_CHOSE_CHANGED), and its nodes name
+// exactly the leaves with records for rays. `chose` whether any partition chose again, for the
+// camera alone then: a partition's tree, and so its root's box, changes only when it chooses.
+// All threads of the group call it.
+bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint nodes, uint node_count, uint lane,
+                        out bool chose)
 {
     if (lane == 0u) {
         s_changed = cull_words.data[top + VELK_RAY_TOP_BUILT] == 0u ? 1u : 0u;
         s_named = 0u;
         s_traced = 0u;
+        s_chose = 0u;
     }
     memoryBarrierShared();
     barrier();
     for (uint c = lane; c < cuts; c += 256u) {
         uint cut = cull_words.data[top + VELK_RAY_TOP_HEADER_WORDS + c * VELK_RAY_TOP_CUT_WORDS + VELK_RAY_TOP_CUT_CUT];
-        if (cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS] != 0u) atomicOr(s_changed, 1u);
+        if (cull_words.data[cut + VELK_CUT_CHOOSE_GROUPS] != 0u) atomicOr(s_chose, 1u);
+        if (cull_words.data[cut + VELK_CUT_CHOSE_CHANGED] != 0u) atomicOr(s_changed, 1u);
     }
     for (uint i = lane; i < leaves; i += 256u) {
         if (velk_leaf_traced(top, leaf_word, i)) atomicAdd(s_traced, 1u);
@@ -145,8 +153,40 @@ bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint n
     memoryBarrierShared();
     barrier();
     bool unchanged = s_changed == 0u && s_named == s_traced;
+    chose = s_chose != 0u;
     barrier();
     return unchanged;
+}
+
+// The tree built before, over the same leaves: its boxes made again from its leaves' current
+// boxes, a height at a time from the lowest, so that each node's children are done before it.
+// The nodes before the tree's are cleared, with height 0, and stay so. All threads of the group
+// call it.
+void velk_top_refit(uint top, uint leaf_word, uint nodes, uint node_count, uint lane)
+{
+    uint highest = cull_words.data[nodes + (node_count - 1u) * VELK_CUT_NODE_WORDS + VELK_CUT_NODE_LEVEL];
+    for (uint h = 1u; h <= highest && h <= 72u; ++h) {
+        for (uint i = lane; i < node_count; i += 256u) {
+            uint node = nodes + i * VELK_CUT_NODE_WORDS;
+            if (cull_words.data[node + VELK_CUT_NODE_LEVEL] != h) continue;
+            for (uint k = 0u; k < 2u; ++k) {
+                uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
+                vec3 lo = vec3(1e30);
+                vec3 hi = vec3(-1e30);
+                if (ref == 0xFFFFFFFFu) {
+                } else if ((ref & 0x80000000u) != 0u) {
+                    velk_leaf_box(top, leaf_word, ref & 0x7FFFFFFFu, lo, hi);
+                } else {
+                    uint below = nodes + ref * VELK_CUT_NODE_WORDS;
+                    lo = min(velk_load_vec3(below + VELK_CUT_NODE_LEFT_MIN), velk_load_vec3(below + VELK_CUT_NODE_RIGHT_MIN));
+                    hi = max(velk_load_vec3(below + VELK_CUT_NODE_LEFT_MAX), velk_load_vec3(below + VELK_CUT_NODE_RIGHT_MAX));
+                }
+                velk_store_box(node + VELK_CUT_NODE_LEFT_MIN + k * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN), lo, hi);
+            }
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
 }
 
 void main()
@@ -159,8 +199,13 @@ void main()
     uint nodes = leaf_word + leaves * 2u;
     uint lane = gl_LocalInvocationIndex;
     uint node_count = leaves > 1u ? leaves - 1u : 1u;
-    // Built before over the same partition trees: kept as it is.
-    if (velk_top_unchanged(top, cuts, leaf_word, leaves, nodes, node_count, lane)) return;
+    // Built before over the same partitions: kept as it is when none of them chose again, else
+    // its boxes made again from theirs, its order kept.
+    bool chose;
+    if (velk_top_unchanged(top, cuts, leaf_word, leaves, nodes, node_count, lane, chose)) {
+        if (chose) velk_top_refit(top, leaf_word, nodes, node_count, lane);
+        return;
+    }
 
     // The leaves in Morton order of their boxes' centres within the box around them all, so
     // that partitions near each other share nodes; those at least a quarter as wide as that box
