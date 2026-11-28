@@ -51,7 +51,9 @@ Place glide_place(const ViewSpec& view, long frame);
 
 /// Something a scene moves: its transform, from `from` to `to`, between frames `begin` and `end`
 /// of the scene's movement (`end` -1 for its last frame): at `from` until `begin`, at `to` from
-/// `end` on.
+/// `end` on. With a `sway`, it also swings by up to `sway` around that place, once every
+/// `sway_period` frames from `sway_phase` (0 to 1 of a swing), during each span of frames in
+/// `sway_spans` (pairs of first and past-last frame), easing in and out over kSwayEase frames.
 struct Mover
 {
     velk::Trs trs;
@@ -59,7 +61,14 @@ struct Mover
     velk::vec3 to{};
     long begin = 0;
     long end = -1;
+    velk::vec3 sway{};
+    float sway_period = 0.f;
+    float sway_phase = 0.f;
+    velk::vector<long> sway_spans;
 };
+
+/// Frames a mover's sway eases in and out over at each end of a span.
+inline constexpr long kSwayEase = 6;
 
 /// A light a scene's look switch sets: its intensity by day and by night.
 struct LookLight

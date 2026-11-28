@@ -369,6 +369,24 @@ velk::Trs add_point(SceneBuilder& b, const velk::vec3& position, float intensity
     return add_point(b, position, velk::color{1.f, 0.96f, 0.88f, 1.f}, intensity, range);
 }
 
+/// A warm white spot light at @p position, shining along -z, its cone @p inner to @p outer degrees
+/// from its axis, @p size in radius, with the shadow technique the reference path traces. Returns
+/// its transform.
+velk::Trs add_spot(SceneBuilder& b, const velk::vec3& position, float intensity, float range, float inner, float outer,
+                   float size = 0.f)
+{
+    auto light = velk::trait::render::create_spot_light(velk::color{1.f, 0.96f, 0.88f, 1.f}, intensity, range, inner, outer);
+    light.add_technique(velk::technique::create_rt_shadow());
+    if (size > 0.f) light.set_size(size);
+    auto element = velk::create_element();
+    auto trs = velk::trait::transform::create_trs();
+    trs.set_translate(position);
+    element.add_trait(trs);
+    element.add_trait(light);
+    place(b, element);
+    return trs;
+}
+
 /// The bytes of a Radiance HDR file of one colour, for an even sky.
 velk::vector<uint8_t> build_flat_hdr(float r, float g, float b)
 {
@@ -644,6 +662,96 @@ void build_thin_local(SceneBuilder& b)
     const velk::vec3 from{-150.f, 0.f, 20.f};
     b.out.frames = 120;
     b.out.movers.push_back({add_mesh(b, board, from), from, {150.f, 0.f, 20.f}});
+}
+
+/// A building front under a dim night sky, with a railing of thin bars close before it, posts and
+/// a bench, and an awning over it, lit by a string of @p lights small sized point lights hanging
+/// across, wider than the view, which sway each with its own phase over frames 0 to 80 and 120 to
+/// 140 and hang still between and after. A post out of view, under the string's left end, shadows
+/// the ground in view. Over frames 150 to 170 a box moves under the still lights. Shadows of
+/// swaying lights, of lights that stop, start again and stop, of something moving under lights
+/// that just stopped, and of a caster out of view.
+void build_sway_lights(SceneBuilder& b, int lights)
+{
+    set_sky(b, "sway", 0.03f, 0.035f, 0.045f);
+    add_mesh(b, build_ground(raw(b), 1600.f, 64, standard(0.5f, 0.48f, 0.45f)), {});
+    add_mesh(b, build_box(raw(b), {900.f, 300.f, 40.f}, 24, standard(0.7f, 0.66f, 0.6f)), {0.f, 0.f, -120.f});
+    // The awning over the wall, from its face out.
+    add_mesh(b, build_box(raw(b), {360.f, 4.f, 60.f}, 8, standard(0.55f, 0.2f, 0.15f)), {0.f, -150.f, -70.f});
+    // The railing close before the wall: thin bars and a rail along their tops.
+    const velk::IMesh::Ptr bar = build_box(raw(b), {2.f, 60.f, 2.f}, 1, standard(0.25f, 0.25f, 0.27f));
+    for (int i = 0; i < 25; ++i) add_mesh(b, bar, {-192.f + static_cast<float>(i) * 16.f, 0.f, -80.f});
+    add_mesh(b, build_box(raw(b), {388.f, 3.f, 3.f}, 4, standard(0.25f, 0.25f, 0.27f)), {0.f, -60.f, -80.f});
+    // Two posts and a bench before it, and a post out of view to the left.
+    const velk::IMesh::Ptr post = build_box(raw(b), {10.f, 110.f, 10.f}, 2, standard(0.3f, 0.3f, 0.32f));
+    add_mesh(b, post, {-160.f, 0.f, 30.f});
+    add_mesh(b, post, {175.f, 0.f, 0.f});
+    add_mesh(b, post, {-320.f, 0.f, 20.f});
+    add_mesh(b, build_box(raw(b), {90.f, 4.f, 25.f}, 4, standard(0.45f, 0.32f, 0.2f)), {60.f, -35.f, 10.f});
+    for (float x : {20.f, 100.f}) add_mesh(b, build_box(raw(b), {4.f, 35.f, 20.f}, 2, standard(0.25f, 0.25f, 0.27f)), {x, 0.f, 10.f});
+    b.out.frames = 200;
+    // The string hangs across, sagging toward its middle; each light sways on its own.
+    for (int i = 0; i < lights; ++i) {
+        const float u = lights > 1 ? static_cast<float>(i) / static_cast<float>(lights - 1) : 0.5f;
+        const float x = -420.f + u * 840.f;
+        const float sag = 15.f * (1.f - (2.f * u - 1.f) * (2.f * u - 1.f));
+        const velk::vec3 at{x, -200.f + sag, 40.f + 6.f * jitter(i, 3.1f)};
+        Mover m{add_point(b, at, velk::color{1.f, 0.85f, 0.6f, 1.f}, 2.f / static_cast<float>(lights), 450.f, 2.f), at, at};
+        m.sway = {4.f + 2.f * jitter(i, 1.9f), 1.5f, 3.f + 2.f * jitter(i, 5.3f)};
+        m.sway_period = 44.f + 12.f * jitter(i, 8.3f);
+        m.sway_phase = jitter(i, 2.2f) + 0.5f;
+        m.sway_spans = {0, 80, 120, 140};
+        b.out.movers.push_back(m);
+    }
+    const velk::vec3 box_from{-200.f, 0.f, 70.f};
+    b.out.movers.push_back(
+        {add_mesh(b, build_box(raw(b), {40.f, 40.f, 40.f}, 8, standard(0.75f, 0.75f, 0.75f)), box_from), box_from, {200.f, 0.f, 70.f}, 150, 170});
+}
+
+void build_sway(SceneBuilder& b)
+{
+    build_sway_lights(b, 8);
+}
+
+void build_sway_one(SceneBuilder& b)
+{
+    build_sway_lights(b, 1);
+}
+
+void build_sway_dense(SceneBuilder& b)
+{
+    build_sway_lights(b, 24);
+}
+
+/// A street of posts and crates leading into a corridor of boxes under a dim night sky, and a
+/// spot light low on the street driving from behind the camera along it into the corridor
+/// throughout, as a car's headlight: shadows of a light that never stops, crossing what it has
+/// not lit before.
+void build_headlight(SceneBuilder& b)
+{
+    set_sky(b, "headlight", 0.03f, 0.035f, 0.045f);
+    add_mesh(b, build_ground(raw(b), 2400.f, 96, standard(0.45f, 0.44f, 0.42f)), {});
+    const velk::IMesh::Ptr post = build_box(raw(b), {6.f, 90.f, 6.f}, 2, standard(0.3f, 0.3f, 0.32f));
+    for (int i = 0; i < 10; ++i) {
+        const float z = 200.f - static_cast<float>(i) * 70.f;
+        add_mesh(b, post, {-70.f, 0.f, z});
+        add_mesh(b, post, {70.f, 0.f, z - 35.f});
+    }
+    for (int i = 0; i < 6; ++i) {
+        const float s = 16.f + 8.f * jitter(i, 4.4f);
+        add_mesh(b, build_box(raw(b), {s, s, s}, 4, standard(0.55f, 0.4f, 0.25f)), {40.f * jitter(i, 1.1f), 0.f, 120.f - static_cast<float>(i) * 90.f});
+    }
+    // The corridor at the street's end: boxes along both sides, a beam across.
+    const velk::IMesh::Ptr side = build_box(raw(b), {40.f, 120.f, 60.f}, 8, standard(0.65f, 0.62f, 0.58f));
+    for (int i = 0; i < 4; ++i) {
+        const float z = -560.f - static_cast<float>(i) * 80.f;
+        add_mesh(b, side, {-90.f, 0.f, z});
+        add_mesh(b, side, {90.f, 0.f, z});
+    }
+    add_mesh(b, build_box(raw(b), {220.f, 10.f, 10.f}, 4, standard(0.4f, 0.4f, 0.42f)), {0.f, -110.f, -600.f});
+    b.out.frames = 200;
+    const velk::vec3 from{0.f, -30.f, 420.f};
+    b.out.movers.push_back({add_spot(b, from, 2.5f, 900.f, 18.f, 28.f, 1.f), from, {0.f, -30.f, -560.f}});
 }
 
 /// Paving of long thin triangles fanned round a corner, under a sun of size 2 as bistro's, with
@@ -1069,6 +1177,19 @@ const velk::vector<SceneSpec>& scenes()
         {"thin_local", "a fence of thin boards and a thin board moving before it under a sized point light: thin penumbras following a mover",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_thin_local},
+        {"sway", "a building front, railing, posts and an awning under a string of eight small swaying lights that stop, sway again and stop, a box passing under them still, a sign out of view: shadows of moving lights and their handover",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}},
+          {"glide", {{0.f, -120.f, 320.f}, 0.f, -15.f}, {{-150.f, -110.f, 220.f}, -25.f, -12.f}, 0, false, nullptr, 0, 200}},
+         build_sway},
+        {"sway_one", "the sway scene with one swaying light: the cost of one moving light",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_sway_one, nullptr, false},
+        {"sway_dense", "the sway scene with twenty-four swaying lights: the cost of many overlapping moving lights",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_sway_dense, nullptr, false},
+        {"headlight", "a spot light driving along a street of posts into a corridor of boxes throughout: shadows of a light that never stops",
+         {{"front", {{160.f, -200.f, 350.f}, 20.f, -25.f}}},
+         build_headlight},
         {"pavement", "paving of long thin triangles under a wide sun, a tall block's shadow across it: shadows on long triangles",
          {{"front", {{0.f, -110.f, 300.f}, -35.f, -15.f}},
           {"turn", {{0.f, -110.f, 300.f}, -35.f, -15.f}, {{0.f, -110.f, 300.f}, 145.f, -15.f}, 10, false, nullptr, 1100},
@@ -1136,20 +1257,38 @@ BuiltScene build_scene(const SceneSpec& spec, velk::Scene& scene, velk::Element&
 
 namespace {
 
+// How far @p m swings from its place at frame @p now of the scene's movement (Mover::sway).
+velk::vec3 sway_of(const Mover& m, float now)
+{
+    if (m.sway_period <= 0.f) return {};
+    for (size_t k = 0; k + 1 < m.sway_spans.size(); k += 2) {
+        const float first = static_cast<float>(m.sway_spans[k]);
+        const float past = static_cast<float>(m.sway_spans[k + 1]);
+        if (now < first || now >= past) continue;
+        const float ease = static_cast<float>(kSwayEase);
+        const float in = std::clamp((now - first) / ease, 0.f, 1.f);
+        const float out = std::clamp((past - now) / ease, 0.f, 1.f);
+        const float weight = std::min(in, out);
+        const float s = std::sin(2.f * kPi * (now / m.sway_period + m.sway_phase)) * weight * weight * (3.f - 2.f * weight);
+        return m.sway * s;
+    }
+    return {};
+}
+
 // Each of @p built's movers where it is @p t of the way through the scene's movement, 0 to 1:
-// the share of its own frames (Mover::begin, Mover::end) that has passed.
+// the share of its own frames (Mover::begin, Mover::end) that has passed, and its sway then.
 void place_movers_along(BuiltScene& built, float t)
 {
     const float frames = static_cast<float>(built.frames);
     for (Mover& m : built.movers) {
         float along = t;
+        const float now = t * frames;
         if (built.frames > 0) {
-            const float now = t * frames;
             const float begin = static_cast<float>(m.begin);
             const float end = m.end < 0 ? frames : static_cast<float>(m.end);
             along = end > begin ? std::clamp((now - begin) / (end - begin), 0.f, 1.f) : (now >= end ? 1.f : 0.f);
         }
-        m.trs.set_translate(m.from + (m.to - m.from) * along);
+        m.trs.set_translate(m.from + (m.to - m.from) * along + sway_of(m, now));
     }
 }
 
