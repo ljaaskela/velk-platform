@@ -470,6 +470,9 @@ struct VelkDrawData {
 // word, a byte each at these shifts (kDrawFlagOpacity).
 #define VELK_DRAW_OPACITY 8u
 #define VELK_DRAW_DOUBLE_SIDED 16u
+// The draw's pipeline culls triangles wound so on screen (kDrawFlagCullClockwise).
+#define VELK_DRAW_CULL_CW 32u
+#define VELK_DRAW_CULL_CCW 64u
 #define VELK_DRAW_OPACITY_FACTOR_SHIFT 8u
 #define VELK_DRAW_OPACITY_TEXTURE_SHIFT 16u
 

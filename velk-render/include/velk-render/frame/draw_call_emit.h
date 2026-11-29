@@ -241,6 +241,14 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
         Material options(two_sided);
         if (options.has_options() && options.options().get_double_sided()) header.flags |= kDrawFlagDoubleSided;
     }
+    // The winding the batch's pipeline culls: the front one for CullMode::Front, the other for
+    // CullMode::Back.
+    const PipelineOptions pipeline = batch.pipeline_options();
+    if (pipeline.cull_mode != CullMode::None) {
+        const bool front_clockwise = pipeline.front_face == FrontFace::Clockwise;
+        const bool cull_clockwise = pipeline.cull_mode == CullMode::Front ? front_clockwise : !front_clockwise;
+        header.flags |= cull_clockwise ? kDrawFlagCullClockwise : kDrawFlagCullCounterClockwise;
+    }
     if (snippets && resolve_ctx && material_ptr) {
         const auto ref = snippets->resolve_material(material_ptr.get(), *resolve_ctx);
         header.material_id = ref.mat_id;

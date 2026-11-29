@@ -159,6 +159,13 @@ inline constexpr uint32_t kDrawFlagOpacity = 1u << 3;
 /// DrawDataHeader::flags: its material is seen from both sides (MaterialOptions::get_double_sided):
 /// a pixel shades the side it sees. Mirrors VELK_DRAW_DOUBLE_SIDED.
 inline constexpr uint32_t kDrawFlagDoubleSided = 1u << 4;
+/// DrawDataHeader::flags: its pipeline culls triangles wound clockwise on screen, as Vulkan judges
+/// winding in framebuffer coordinates (the batch's PipelineOptions::cull_mode and front_face), so
+/// that the compute raster culls what the hardware culls. Mirrors VELK_DRAW_CULL_CW.
+inline constexpr uint32_t kDrawFlagCullClockwise = 1u << 5;
+/// DrawDataHeader::flags: as kDrawFlagCullClockwise, for triangles wound counterclockwise. Mirrors
+/// VELK_DRAW_CULL_CCW.
+inline constexpr uint32_t kDrawFlagCullCounterClockwise = 1u << 6;
 inline constexpr uint32_t kDrawOpacityFactorShift = 8;
 inline constexpr uint32_t kDrawOpacityTextureShift = 16;
 

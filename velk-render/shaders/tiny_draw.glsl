@@ -73,6 +73,10 @@ void main()
         }
         float area = tiny_edge(s[0].xy, s[1].xy, s[2].xy);
         if (behind || area == 0.0) continue;
+        // Culled as its pipeline culls: in these framebuffer coordinates a positive area is wound
+        // clockwise as Vulkan judges it, a mirrored instance included.
+        if ((d.flags & VELK_DRAW_CULL_CW) != 0u && area > 0.0) continue;
+        if ((d.flags & VELK_DRAW_CULL_CCW) != 0u && area < 0.0) continue;
 
         vec2 lo = min(min(s[0].xy, s[1].xy), s[2].xy);
         vec2 hi = max(max(s[0].xy, s[1].xy), s[2].xy);
