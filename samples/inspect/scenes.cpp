@@ -824,6 +824,47 @@ void build_grove_light(SceneBuilder& b)
     b.out.movers.push_back({add_point(b, from, velk::color{1.f, 0.9f, 0.75f, 1.f}, 3.f, 900.f, 2.f), from, to, 0, 120});
 }
 
+/// A meadow of grass tufts under a sun, which the camera glides through slowly at their height
+/// (its view `glide`); with @p trees also a stand of trees off to one side, whose partition
+/// chooses its detail again as the camera passes. Partitions around the camera choosing again,
+/// alone or with one farther off that changes.
+void build_meadow_with(SceneBuilder& b, bool trees)
+{
+    set_sky(b, trees ? "meadow_trees" : "meadow", 0.2f, 0.25f, 0.33f);
+    add_sun(b, {50.f, 30.f, 0.f}, 0.8f, 2.f);
+    add_mesh(b, build_ground(raw(b), 2000.f, 64, standard(0.3f, 0.32f, 0.25f)), {});
+    velk::vector<velk::InstanceTransform> tufts;
+    for (long i = 0; i < 30 * 30; ++i) {
+        const float x = -90.f + (static_cast<float>(i % 30) + 0.8f * jitter(i, 2.3f)) * 6.f;
+        const float z = 90.f - (static_cast<float>(i / 30) + 0.8f * jitter(i, 6.1f)) * 6.f;
+        const float turn = (jitter(i, 4.4f) + 0.5f) * 2.f * kPi;
+        tufts.push_back(velk::InstanceTransform{{{std::cos(turn), 0.f, std::sin(turn), x}, {0.f, 1.f, 0.f, 0.f},
+                                                 {-std::sin(turn), 0.f, std::cos(turn), z}}});
+    }
+    add_instances(b, build_tuft(raw(b), 12.f, 60, standard(0.35f, 0.5f, 0.2f)), tufts);
+    if (trees) {
+        const velk_samples::NatureTrees nature = velk_samples::build_nature_trees(raw(b), true);
+        velk::vector<velk::InstanceTransform> oaks;
+        for (long i = 0; i < 6; ++i) {
+            const float x = 160.f + (static_cast<float>(i % 3) + 0.6f * jitter(i, 3.1f)) * 40.f;
+            const float z = 40.f - (static_cast<float>(i / 3) + 0.6f * jitter(i, 5.9f)) * 40.f;
+            oaks.push_back(velk::InstanceTransform{{{1.f, 0.f, 0.f, x}, {0.f, 1.f, 0.f, 1.5f}, {0.f, 0.f, 1.f, z}}});
+        }
+        add_instances(b, nature.oak, oaks);
+    }
+    b.out.frames = 240;
+}
+
+void build_meadow(SceneBuilder& b)
+{
+    build_meadow_with(b, false);
+}
+
+void build_meadow_trees(SceneBuilder& b)
+{
+    build_meadow_with(b, true);
+}
+
 /// The sway scene's wall and ground under a dark sky, lit only by what emits: six tiny bright
 /// orbs, no light of their own, swaying until frame 160 and then still, and with @p others a
 /// large dim panel that emits too, and at frame 180 a point light switching on above them. The
@@ -1406,6 +1447,12 @@ const velk::vector<SceneSpec>& scenes()
         {"area_move", "a wall behind posts lit by a square area light moving across before them, then still: soft shadows of a moving area light",
          {{"front", {{0.f, -110.f, 420.f}, 0.f, -8.f}}},
          build_area_move, nullptr, false},
+        {"meadow", "a meadow of grass the camera glides through slowly at their height: partitions around the camera choosing their detail again, nothing farther off changing",
+         {{"glide", {{-40.f, -10.f, 60.f}, 0.f, -4.f}, {{40.f, -10.f, -40.f}, 20.f, -4.f}, 0, false, nullptr, 0, 240}},
+         build_meadow, nullptr, false},
+        {"meadow_trees", "the meadow with a stand of trees off to one side: partitions around the camera choosing again, and one farther off that changes",
+         {{"glide", {{-40.f, -10.f, 60.f}, 0.f, -4.f}, {{40.f, -10.f, -40.f}, 20.f, -4.f}, 0, false, nullptr, 0, 240}},
+         build_meadow_trees, nullptr, false},
         {"grove_light", "a grove of trees and grass and a point light moving across above them, then still: foliage shadows from a moving light's map, near as clusters, far as patches",
          {{"front", {{0.f, -60.f, 120.f}, 0.f, -6.f}}, {"far", {{0.f, -500.f, 1800.f}, 0.f, -14.f}}},
          build_grove_light, nullptr, false},
