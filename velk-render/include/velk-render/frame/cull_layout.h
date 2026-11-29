@@ -318,7 +318,13 @@ namespace velk {
     X(cp, gp, Unchanged, UNCHANGED, 58)         /* of those, the ones that chose what they had and kept it (VELK_PART_DIFFER) */ \
     X(cp, gp, KeptAgain, KEPT_AGAIN, 59)        /* how many times partitions chose what they had and kept it, for the log */ \
     X(cp, gp, InRaysWord, IN_RAYS_WORD, 60)     /* the word of which records rays took, a bit a record of the pool, as each tree for rays listed them */ \
-    X(cp, gp, End, END, 61)
+    X(cp, gp, ShortBuilt, SHORT_BUILT, 61)      /* trees for rays built by a partition's own group, sorted in its memory, for the log */ \
+    X(cp, gp, ShortRecords, SHORT_RECORDS, 62)  /* and their records */                        \
+    X(cp, gp, PagedBuilt, PAGED_BUILT, 63)      /* built by its own group past kSortMax, sorted in its node pages */ \
+    X(cp, gp, PagedRecords, PAGED_RECORDS, 64)                                                 \
+    X(cp, gp, QueuedBuilt, QUEUED_BUILT, 65)    /* built by the queue of long lists */         \
+    X(cp, gp, QueuedRecords, QUEUED_RECORDS, 66)                                               \
+    X(cp, gp, End, END, 67)
 
 /// A partition's state in a kept cut (kPart, VELK_PART), at the cut's STATES_WORD.
 #define VELK_CUT_PART(X, cp, gp)                                                                   \

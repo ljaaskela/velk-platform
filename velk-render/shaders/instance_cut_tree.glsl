@@ -460,8 +460,19 @@ void main()
 
     // More records than kSortMax, when the queue of long lists has room: scanned, sorted and built
     // over many work groups instead (instance_cut_scan_src, instance_cut_large_src).
-    if (records_count > kSortMax && velk_large_take(state, records_count, lane)) return;
+    if (records_count > kSortMax && velk_large_take(state, records_count, lane)) {
+        if (lane == 0u) {
+            atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_BUILT], 1u);
+            atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_RECORDS], records_count);
+        }
+        return;
+    }
     uint count = velk_scan_list(state, records_count, lane);
+    if (lane == 0u && records_count != 0u) {
+        uint built = count > kSortMax ? VELK_CUT_PAGED_BUILT : VELK_CUT_SHORT_BUILT;
+        atomicAdd(cull_words.data[cut + built], 1u);
+        atomicAdd(cull_words.data[cut + built + 1u], records_count);
+    }
     // Where they are, those without a box last and left out of the leaves: sorted in the group's
     // memory as far as it holds them, past that in the partition's node pages.
     if (count > kSortMax) {

@@ -127,6 +127,7 @@ struct InstanceCullPass
     uint64_t cut_log_frame = 0;    ///< When the count of partitions choosing again was last logged.
     uint32_t cut_moves = 0;        ///< What the count was then.
     uint32_t cut_kept = 0;         ///< And the count of those that chose what they had and kept it.
+    uint32_t cut_built[6] = {};    ///< And the trees for rays built, and their records, by who built them (kCutShortBuilt on).
     bool cut_moves_known = false;  ///< Whether that count is comparable with the next.
     /// The light of the kept cuts' records, which the culling frees each frame what no record
     /// names of, and the path gives records the first time it draws them (light_claim_src).
@@ -1186,11 +1187,13 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         uint32_t for_rays = 0;
         uint32_t pages = 0;
         uint32_t pages_used = 0;
+        uint32_t built[6] = {};
         for (const auto& c : state.cuts) {
             uint32_t header[kCutHeaderWords] = {};
             arena->read_at(c.region.offset(), header, sizeof(header));
             moves += header[kCutChoseAgain];
             kept += header[kCutKeptAgain];
+            for (uint32_t k = 0; k < 6u; ++k) built[k] += header[kCutShortBuilt + k];
             partitions += c.partitions;
             const uint32_t light = header[kCutLastForRaysRecords];
             for_rays += light;
@@ -1206,6 +1209,12 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                         "%.1f of them choosing what they had and keeping it; of %u table entries",
                      records, pages_used, pages, for_rays, static_cast<double>(moves - state.cut_moves) / frames,
                      static_cast<double>(kept - state.cut_kept) / frames, partitions);
+            // Trees for rays built again, a frame, and their records, by who built them.
+            double per[6];
+            for (uint32_t k = 0; k < 6u; ++k) per[k] = static_cast<double>(built[k] - state.cut_built[k]) / frames;
+            VELK_LOG(I, "trees for rays built again a frame: %.1f by their own group up to %u records (%.0f records), "
+                        "%.1f by their own group past that (%.0f), %.1f by the queue of long lists (%.0f)",
+                     per[0], kRaySortMax, per[1], per[2], per[3], per[4], per[5]);
             if (state.quads.valid()) {
                 uint32_t quads = 0;
                 uint32_t in_cut = 0;
@@ -1216,6 +1225,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         }
         state.cut_moves = moves;
         state.cut_kept = kept;
+        for (uint32_t k = 0; k < 6u; ++k) state.cut_built[k] = built[k];
         state.cut_moves_known = true;
         state.cut_log_frame = ctx.present_counter;
     }
