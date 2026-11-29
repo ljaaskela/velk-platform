@@ -666,7 +666,6 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
         const auto list_word = static_cast<uint32_t>(vs.tiny_list.offset() / sizeof(uint32_t));
         cmd->begin_recording();
         cmd->push_label("DeferredPath: compute raster");
-        cmd->record_global_barrier();
         {
             const uint32_t pc[2] = {list_word, vs.tiny_capacity};
             DispatchCall dc{};
@@ -675,7 +674,8 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
             std::memcpy(dc.root_constants, pc, sizeof(pc));
             cmd->record_dispatch(dc);
         }
-        cmd->record_global_barrier();
+        // The draws take their size from what the args wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
         // A triangle covers at most a few cut-offs in each direction.
         const auto most = static_cast<uint32_t>(std::max(std::ceil(4.f * tiny_pixels), 1.f));
         const auto planes_word = static_cast<uint32_t>(vs.pixel_words.offset() / sizeof(uint32_t));
@@ -683,6 +683,8 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
         uint32_t wide_word = one_pass ? static_cast<uint32_t>(vs.tiny_wide.offset() / sizeof(uint32_t)) : 0u;
         wide_word += wide_word & 1u;
         for (uint32_t mode = 0; mode < (one_pass ? 1u : 2u); ++mode) {
+            // The second mode reads what the first wrote.
+            if (mode != 0u) cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
             struct PushC
             {
                 uint32_t list_word, planes_word, width, height, depth_id, mode, most, wide_word;
@@ -694,9 +696,10 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
             dc.root_constants_size = sizeof(pc);
             std::memcpy(dc.root_constants, &pc, sizeof(pc));
             cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(list_word + 1u) * sizeof(uint32_t));
-            cmd->record_global_barrier();
         }
         if (one_pass) {
+            // The unpacking reads the 64-bit words the draw wrote.
+            cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
             const uint32_t pc[5] = {list_word, planes_word, vs.pixel_words_size.x, vs.pixel_words_size.y, wide_word};
             DispatchCall dc{};
             dc.pipeline = unpack_pipeline.get();
@@ -706,7 +709,6 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
             dc.root_constants_size = sizeof(pc);
             std::memcpy(dc.root_constants, pc, sizeof(pc));
             cmd->record_dispatch(dc);
-            cmd->record_global_barrier();
         }
         cmd->pop_label();
         cmd->end_recording();
@@ -715,6 +717,10 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
         rec.held.push_back(std::move(args_pipeline));
         rec.held.push_back(std::move(draw_pipeline));
         if (unpack_pipeline) rec.held.push_back(std::move(unpack_pipeline));
+        // It draws into the visibility buffer after its raster passes, the clusters the culling
+        // and the retest listed.
+        rec.declare(GpuWork::Compute | GpuWork::Indirect,
+                    {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
     });
 }
 
@@ -1070,6 +1076,10 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
             cmd->end_recording();
             rec.cmd = std::move(cmd);
             rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.visibility));
+            // It draws what the culling or the retest listed, from arguments they wrote and
+            // copied; the second phase into what the pyramid read.
+            rec.declare(GpuWork::Graphics | GpuWork::Indirect,
+                        {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Graphics | GpuWork::Indirect}});
         });
 }
 
@@ -1171,10 +1181,10 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
 
         cmd->begin_recording();
         cmd->push_label("DeferredPath: depth pyramid");
-        // Compute raster's depth before.
-        if (compute) cmd->record_global_barrier();
         const uint32_t compute_word = compute ? static_cast<uint32_t>(vs.pixel_words.offset() / sizeof(uint32_t)) : 0xFFFFFFFFu;
         for (uint32_t level = 0; level < vs.depth_pyramid_levels; ++level) {
+            // Each level reads the one before.
+            if (level != 0u) cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
             const uint32_t width = std::max(first_width >> level, 1u);
             const uint32_t height = std::max(first_height >> level, 1u);
             const PushC pc{vs.visibility->attachment(1),
@@ -1191,7 +1201,6 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
             dc.root_constants_size = sizeof(pc);
             std::memcpy(dc.root_constants, &pc, sizeof(pc));
             cmd->record_dispatch(dc);
-            cmd->record_global_barrier();
         }
         const uint32_t levels = vs.depth_pyramid_levels;
         cmd->pop_label();
@@ -1200,6 +1209,8 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
         rec.cmd = std::move(cmd);
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.visibility));
         rec.held.push_back(std::move(pipeline));
+        // It reads the visibility depth the raster wrote, with compute raster's after it.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
     });
 }
 
@@ -1268,16 +1279,15 @@ void DeferredPath::emit_visibility_resolve_pass(ViewState& vs, const RenderView&
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd->begin_recording();
         cmd->push_label("DeferredPath: visibility resolve");
-        // Compute raster's words before, and the pixels' ids for the passes after.
-        cmd->record_global_barrier();
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.visibility));
         rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         rec.held.push_back(std::move(pipeline));
+        // It reads the visibility buffer the raster passes and compute raster wrote.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
     });
 }
 
@@ -1505,7 +1515,6 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         if (!cmd) return;
         cmd->begin_recording();
         cmd->push_label("DeferredPath: light changes");
-        cmd->record_global_barrier();
         // Each kept cut's placed records, a group per 64 as the drawing counts them.
         for (uint32_t c = 0; c < cuts.size(); ++c) {
             DispatchCall dc{};
@@ -1518,10 +1527,10 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             std::memcpy(dc.root_constants, &cut_pc, sizeof(cut_pc));
             cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(cuts[c] + 8u) * sizeof(uint32_t));
         }
-        cmd->record_global_barrier();
         // Then the pieces of the records it altered, a thread a page of the pool: stale only where
         // the change is in their own way.
         if (pool.pages() != 0) {
+            cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
             DispatchCall pieces{};
             pieces.pipeline = pipeline.get();
             pieces.groups_x = (pool.pages() + 63u) / 64u;
@@ -1532,12 +1541,14 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             pieces.root_constants_size = sizeof(pieces_pc);
             std::memcpy(pieces.root_constants, &pieces_pc, sizeof(pieces_pc));
             cmd->record_dispatch(pieces);
-            cmd->record_global_barrier();
         }
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.held.push_back(pipeline);
+        // It reads the culling's records and draw counts, and the light lists.
+        rec.declare(GpuWork::Compute | GpuWork::Indirect,
+                    {{GpuWork::Compute | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
     });
 }
 
@@ -1611,34 +1622,48 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     // Recorded every frame: the trace follows the view's globals and lights.
     std::memcpy(vs.light_claim_recorded, &pc, sizeof(pc));
     const bool other = vs.instance_cull.chosen_by_other;
-    // One dispatch as its own pass, timed apart: the claim, the search, the trace.
-    // A dispatch of groups_x by groups_y groups, or with args_word one whose size the culling
-    // arena holds at that word.
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
-    const auto emit_one = [&](IRenderPass::Ptr& pass, const char* name, const char* label, const IGpuPipeline::Ptr& used,
-                              const void* used_pc, uint32_t pc_size, uint32_t groups_x, uint32_t groups_y, bool reads_pixels,
-                              uint32_t args_word = 0u) {
+    // One dispatch of a chain: of groups_x by groups_y groups, or with args_word one whose size
+    // the culling arena holds at that word. Each after the first reads what the one before wrote.
+    struct Step
+    {
+        const IGpuPipeline::Ptr* used;
+        const void* pc;
+        uint32_t pc_size;
+        uint32_t groups_x;
+        uint32_t groups_y;
+        uint32_t args_word;
+    };
+    // The chain as one pass: the claim; the search and the claim again; the trace.
+    const auto emit_chain = [&](IRenderPass::Ptr& pass, const char* name, const char* label, bool reads_pixels,
+                                std::initializer_list<Step> steps) {
         bool dirty = true;
         emit_cached_view_pass(pass, dirty, name, graph, [&](CachedPassRecording& rec) {
             auto cmd = ctx.backend->create_command_buffer();
             if (!cmd) return;
-            DispatchCall dc{};
-            dc.pipeline = used.get();
-            dc.groups_x = groups_x;
-            dc.groups_y = groups_y;
-            dc.groups_z = 1;
-            dc.root_constants_size = pc_size;
-            std::memcpy(dc.root_constants, used_pc, pc_size);
             cmd->begin_recording();
             cmd->push_label(label);
-            cmd->record_global_barrier();
-            if (args_word != 0u) {
-                cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(args_word) * sizeof(uint32_t));
-            } else {
-                cmd->record_dispatch(dc);
+            bool first = true;
+            GpuWork work = GpuWork::Compute;
+            for (const Step& s : steps) {
+                if (!first) cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
+                first = false;
+                DispatchCall dc{};
+                dc.pipeline = s.used->get();
+                dc.groups_x = s.groups_x;
+                dc.groups_y = s.groups_y;
+                dc.groups_z = 1;
+                dc.root_constants_size = s.pc_size;
+                std::memcpy(dc.root_constants, s.pc, s.pc_size);
+                if (s.args_word != 0u) {
+                    cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(s.args_word) * sizeof(uint32_t));
+                    work |= GpuWork::Indirect;
+                } else {
+                    cmd->record_dispatch(dc);
+                }
+                rec.held.push_back(*s.used);
             }
-            cmd->record_global_barrier();
             cmd->pop_label();
             cmd->end_recording();
             rec.cmd = std::move(cmd);
@@ -1647,7 +1672,9 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
                 // The claim reads each pixel's position and triangle size from the G-buffer.
                 rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
             }
-            rec.held.push_back(used);
+            // What the culling, the visibility buffer and its resolve, the light maps and the
+            // claims of blended surfaces wrote.
+            rec.declare(work, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
         });
     };
     // The claim over the fragments of blended surfaces drawn by their clusters, which the
@@ -1691,21 +1718,23 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
             depth_att.clear = false;
             cmd->begin_recording();
             cmd->push_label(label);
-            cmd->record_global_barrier();
             cmd->record_begin_rendering(array_view<const ColorAttachment>(), &depth_att);
             cmd->set_viewport(render_view.viewport);
             cmd->record_draws({draw_calls.data(), draw_calls.size()});
             cmd->record_end_rendering();
-            cmd->record_global_barrier();
             cmd->pop_label();
             cmd->end_recording();
             rec.cmd = std::move(cmd);
             rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.visibility));
+            // Its fragments claim as the claim's pixels do, against the visibility depth, from
+            // draw arguments the culling wrote.
+            rec.declare(GpuWork::Graphics | GpuWork::Indirect,
+                        {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Graphics | GpuWork::Indirect}});
         });
     };
-    emit_one(vs.light_claim_pass, view_pass_name(other, "deferred.light_claim", "other:deferred.light_claim"),
-             "DeferredPath: light claim", pipeline, &pc, sizeof(pc), (vs.visibility_size.x + 7u) / 8u,
-             (vs.visibility_size.y + 7u) / 8u, true);
+    emit_chain(vs.light_claim_pass, view_pass_name(other, "deferred.light_claim", "other:deferred.light_claim"),
+               "DeferredPath: light claim", true,
+               {{&pipeline, &pc, sizeof(pc), (vs.visibility_size.x + 7u) / 8u, (vs.visibility_size.y + 7u) / 8u, 0u}});
     if (blended) {
         emit_blended(vs.light_claim_blended_pass,
                      view_pass_name(other, "deferred.light_claim_blended", "other:deferred.light_claim_blended"),
@@ -1719,17 +1748,16 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         uint32_t lights;
     };
     const SearchPushC search_pc{pool.word(), render_view.view_globals_base, kLightPixels, lights};
-    // Its groups past the search list's make the pieces the claim asked for.
-    emit_one(vs.light_search_pass, view_pass_name(other, "deferred.light_search", "other:deferred.light_search"),
-             "DeferredPath: light search", search_pipeline, &search_pc, sizeof(search_pc),
-             kLightSearchCapacity + kLightSplitCapacity, 1u, false);
-    // The claim again for the records and pieces the search made, so that their coarse points
-    // are traced this frame; it does nothing when the search had none.
+    // Its groups past the search list's make the pieces the claim asked for. Then the claim
+    // again for the records and pieces the search made, so that their coarse points are traced
+    // this frame; it does nothing when the search had none.
     PushC again_pc = pc;
     again_pc.again = 1u;
-    emit_one(vs.light_claim_again_pass, view_pass_name(other, "deferred.light_claim2", "other:deferred.light_claim2"),
-             "DeferredPath: light claim again", pipeline, &again_pc, sizeof(again_pc), (vs.visibility_size.x + 7u) / 8u,
-             (vs.visibility_size.y + 7u) / 8u, true);
+    emit_chain(vs.light_search_pass, view_pass_name(other, "deferred.light_search", "other:deferred.light_search"),
+               "DeferredPath: light search", true,
+               {{&search_pipeline, &search_pc, sizeof(search_pc), kLightSearchCapacity + kLightSplitCapacity, 1u, 0u},
+                {&pipeline, &again_pc, sizeof(again_pc), (vs.visibility_size.x + 7u) / 8u, (vs.visibility_size.y + 7u) / 8u,
+                 0u}});
     if (blended) {
         emit_blended(vs.light_claim_blended_again_pass,
                      view_pass_name(other, "deferred.light_claim_blended2", "other:deferred.light_claim_blended2"),
@@ -1738,16 +1766,13 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         std::memcpy(vs.light_claim_blended_recorded, blended_pc, sizeof(blended_pc));
     }
     // Then the trace: what the claims listed sizes its dispatches (a group), then the one
-    // values, a work group each, then the points, timed apart.
+    // values, a work group each, then the points.
     if (trace && arena_buffer) {
-        emit_one(vs.light_trace_args_pass, view_pass_name(other, "deferred.light_trace_args", "other:deferred.light_trace_args"),
-                 "DeferredPath: light trace sizes", args_pipeline, &trace_pc, sizeof(trace_pc), 1u, 1u, false);
-        emit_one(vs.light_trace_pass, view_pass_name(other, "deferred.light_trace", "other:deferred.light_trace"),
-                 "DeferredPath: light trace", trace_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, false,
-                 pool.word() + kLightPoolTraceArgs);
-        emit_one(vs.light_points_pass, view_pass_name(other, "deferred.light_points", "other:deferred.light_points"),
-                 "DeferredPath: light points", points_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, false,
-                 pool.word() + kLightPoolPointArgs);
+        emit_chain(vs.light_trace_pass, view_pass_name(other, "deferred.light_trace", "other:deferred.light_trace"),
+                   "DeferredPath: light trace", false,
+                   {{&args_pipeline, &trace_pc, sizeof(trace_pc), 1u, 1u, 0u},
+                    {&trace_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolTraceArgs},
+                    {&points_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolPointArgs}});
     }
 }
 
@@ -1857,38 +1882,23 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         std::memcpy(tc.root_constants, &trace_pc, sizeof(trace_pc));
         cmd->begin_recording();
         cmd->push_label("DeferredPath: light probes");
-        cmd->record_global_barrier();
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
+        // The trace takes the list and its size the decide wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
         cmd->record_dispatch_indirect(tc, arena_buffer, uint64_t(list_word + 1u) * sizeof(uint32_t));
-        cmd->record_global_barrier();
-        cmd->pop_label();
-        cmd->end_recording();
-        rec.cmd = std::move(cmd);
-        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
-        rec.held.push_back(pipeline);
-    });
-
-    bool filter_dirty = true;
-    emit_cached_view_pass(vs.light_probes_filter_pass, filter_dirty,
-                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.light_probes_filter",
-                                         "other:deferred.light_probes_filter"),
-                          graph, [&](CachedPassRecording& rec) {
-        auto cmd = ctx.backend->create_command_buffer();
-        if (!cmd) return;
-        // A thread a probe.
-        DispatchCall dc{};
-        dc.pipeline = filter_pipeline.get();
-        dc.groups_x = (across * down + 63u) / 64u;
-        dc.groups_y = 1;
-        dc.groups_z = 1;
-        dc.root_constants_size = sizeof(filter_pc);
-        std::memcpy(dc.root_constants, &filter_pc, sizeof(filter_pc));
-        cmd->begin_recording();
-        cmd->push_label("DeferredPath: light probes filter");
-        cmd->record_global_barrier();
-        cmd->record_dispatch(dc);
-        // A thread a cell slot.
+        // The filter: a thread a probe, over what the trace wrote. It empties the list the trace
+        // took its size from.
+        cmd->record_barrier(GpuWork::Compute | GpuWork::Indirect, GpuWork::Compute);
+        DispatchCall filter{};
+        filter.pipeline = filter_pipeline.get();
+        filter.groups_x = (across * down + 63u) / 64u;
+        filter.groups_y = 1;
+        filter.groups_z = 1;
+        filter.root_constants_size = sizeof(filter_pc);
+        std::memcpy(filter.root_constants, &filter_pc, sizeof(filter_pc));
+        cmd->record_dispatch(filter);
+        // A thread a cell slot. It reads and writes only the cells, which the filter does not
+        // touch, so it needs no barrier after it.
         if (cells_word != kLightNone) {
             DispatchCall age{};
             age.pipeline = filter_pipeline.get();
@@ -1899,11 +1909,15 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
             std::memcpy(age.root_constants, &age_pc, sizeof(age_pc));
             cmd->record_dispatch(age);
         }
-        cmd->record_global_barrier();
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
+        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
+        rec.held.push_back(pipeline);
         rec.held.push_back(filter_pipeline);
+        // What the culling, the resolve and the light trace wrote.
+        rec.declare(GpuWork::Compute | GpuWork::Indirect,
+                    {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
     });
 }
 
@@ -2016,8 +2030,8 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
     const uint32_t groups_across = ((width + 1u) / 2u + 7u) / 8u;
     const uint32_t groups_down = ((height + 1u) / 2u + 3u) / 4u;
     bool dirty = true;
-    emit_cached_view_pass(vs.reflect_trace_pass, dirty,
-                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.reflect_trace", "other:deferred.reflect_trace"),
+    emit_cached_view_pass(vs.reflect_pass, dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.reflect", "other:deferred.reflect"),
                           graph, [&](CachedPassRecording& rec) {
         auto cmd = ctx.backend->create_command_buffer();
         if (!cmd) return;
@@ -2028,45 +2042,31 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
         dc.groups_z = 1;
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
+        DispatchCall resolve{};
+        resolve.pipeline = resolve_pipeline.get();
+        resolve.groups_x = (width + 7u) / 8u;
+        resolve.groups_y = (height + 7u) / 8u;
+        resolve.groups_z = 1;
+        resolve.root_constants_size = sizeof(resolve_pc);
+        std::memcpy(resolve.root_constants, &resolve_pc, sizeof(resolve_pc));
         cmd->begin_recording();
-        cmd->push_label("DeferredPath: reflection trace");
-        cmd->record_global_barrier();
+        cmd->push_label("DeferredPath: reflections");
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
+        // The resolve reads the samples the trace wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
+        cmd->record_dispatch(resolve);
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         if (screen) rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.deferred_output));
-        rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.reflect_samples));
-        rec.held.push_back(pipeline);
-    });
-    bool resolve_dirty = true;
-    emit_cached_view_pass(vs.reflect_resolve_pass, resolve_dirty,
-                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.reflect_resolve", "other:deferred.reflect_resolve"),
-                          graph, [&](CachedPassRecording& rec) {
-        auto cmd = ctx.backend->create_command_buffer();
-        if (!cmd) return;
-        DispatchCall dc{};
-        dc.pipeline = resolve_pipeline.get();
-        dc.groups_x = (width + 7u) / 8u;
-        dc.groups_y = (height + 7u) / 8u;
-        dc.groups_z = 1;
-        dc.root_constants_size = sizeof(resolve_pc);
-        std::memcpy(dc.root_constants, &resolve_pc, sizeof(resolve_pc));
-        cmd->begin_recording();
-        cmd->push_label("DeferredPath: reflection resolve");
-        cmd->record_global_barrier();
-        cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
-        cmd->pop_label();
-        cmd->end_recording();
-        rec.cmd = std::move(cmd);
-        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
-        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.reflect_samples));
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(previous));
+        rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.reflect_samples));
         rec.writes.push_back(interface_pointer_cast<IGpuResource>(current));
+        rec.held.push_back(pipeline);
         rec.held.push_back(resolve_pipeline);
+        // What the culling, the resolve of the visibility buffer and the probes wrote.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
     });
 }
 
@@ -2115,9 +2115,8 @@ void DeferredPath::emit_visibility_debug_pass(ViewState& vs, const RenderView& r
 
         cmd->begin_recording();
         cmd->push_label("DeferredPath: visibility debug");
-        cmd->record_global_barrier();
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
         if (src_tex && dst_tex) {
             cmd->record_blit_to_texture(*src_tex, *dst_tex, render_view.viewport);
         }
@@ -2182,7 +2181,6 @@ void DeferredPath::emit_partition_bounds_pass(ViewState& vs, const RenderView& r
         };
         cmd->begin_recording();
         cmd->push_label("DeferredPath: partition bounds");
-        cmd->record_global_barrier();
         struct TreePushC
         {
             uint32_t output_id, width, height, view_globals, cut_word, level, top_word;
@@ -2232,7 +2230,7 @@ void DeferredPath::emit_partition_bounds_pass(ViewState& vs, const RenderView& r
         if (top_dispatch.pipeline) {
             cmd->record_dispatch(top_dispatch);
         }
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
         if (src_tex && dst_tex) {
             cmd->record_blit_to_texture(*src_tex, *dst_tex, render_view.viewport);
         }
@@ -2292,9 +2290,8 @@ void DeferredPath::emit_chooser_frustum_pass(ViewState& vs, const RenderView& re
 
         cmd->begin_recording();
         cmd->push_label("DeferredPath: chooser frustum");
-        cmd->record_global_barrier();
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
         if (src_tex && dst_tex) {
             cmd->record_blit_to_texture(*src_tex, *dst_tex, render_view.viewport);
         }
@@ -2462,11 +2459,10 @@ void DeferredPath::emit_test_diagnostics_pass(ViewState& vs, const RenderView& r
         std::memcpy(measure.root_constants, &pc, sizeof(pc));
 
         cmd->begin_recording();
-        cmd->record_global_barrier();
         cmd->record_dispatch(clear);
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
         cmd->record_dispatch(measure);
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
         if (view_tex && view_dst) {
             cmd->record_blit_to_texture(*view_tex, *view_dst, render_view.viewport);
         }
@@ -2567,56 +2563,43 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd.record_dispatch(dc);
-        cmd.record_global_barrier();
     };
     // The arena's buffer after the allocation above, which may have replaced it.
     IGpuBuffer* arena_buffer = arena->buffer();
     if (!arena_buffer) return;
-    bool packed = false;
-    bool softened = false;
+    bool recorded = false;
     bool dirty = true;
-    emit_cached_view_pass(vs.shadow_pack_pass, dirty,
-                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.shadow_pack", "other:deferred.shadow_pack"), graph,
+    emit_cached_view_pass(vs.shadow_pass, dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.shadow", "other:deferred.shadow"), graph,
                           [&](CachedPassRecording& rec) {
         auto cmd = ctx.backend->create_command_buffer();
         if (!cmd) return;
         cmd->begin_recording();
-        cmd->push_label("DeferredPath: soft shadows' lights and tiles");
-        cmd->record_global_barrier();
+        cmd->push_label("DeferredPath: soft shadows");
         dispatch(*cmd, pack_pipeline, tiles_x, tiles_y);
+        // The tiles read the lights the packing wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
         dispatch(*cmd, tiles_pipeline, (tiles_x + 7u) / 8u, (tiles_y + 7u) / 8u);
+        // The softening takes its size and its tiles from what the tiles wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
+        DispatchCall dc{};
+        dc.pipeline = soften_pipeline.get();
+        dc.root_constants_size = sizeof(pc);
+        std::memcpy(dc.root_constants, &pc, sizeof(pc));
+        cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(base + kShadowArgs) * sizeof(uint32_t));
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         rec.held.push_back(pack_pipeline);
         rec.held.push_back(tiles_pipeline);
-        packed = true;
-    });
-    dirty = true;
-    emit_cached_view_pass(vs.shadow_soften_pass, dirty,
-                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.shadow_soften", "other:deferred.shadow_soften"), graph,
-                          [&](CachedPassRecording& rec) {
-        auto cmd = ctx.backend->create_command_buffer();
-        if (!cmd) return;
-        cmd->begin_recording();
-        cmd->push_label("DeferredPath: soft shadows' softening");
-        cmd->record_global_barrier();
-        DispatchCall dc{};
-        dc.pipeline = soften_pipeline.get();
-        dc.root_constants_size = sizeof(pc);
-        std::memcpy(dc.root_constants, &pc, sizeof(pc));
-        cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(base + kShadowArgs) * sizeof(uint32_t));
-        cmd->record_global_barrier();
-        cmd->pop_label();
-        cmd->end_recording();
-        rec.cmd = std::move(cmd);
-        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         rec.held.push_back(soften_pipeline);
-        softened = true;
+        // What the culling, the resolve and the light trace wrote.
+        rec.declare(GpuWork::Compute | GpuWork::Indirect, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
+        recorded = true;
     });
-    // The lighting reads the softened shadows only if both passes were recorded; else the cache's.
-    if (packed && softened) vs.shadow_soft_word = base;
+    // The lighting reads the softened shadows only if the pass was recorded; else the cache's.
+    if (recorded) vs.shadow_soft_word = base;
 }
 
 void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
@@ -2747,12 +2730,17 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
                 cmd->push_label("DeferredPath: lighting");
                 cmd->record_dispatch(dc);
                 if (src_tex && dst_tex) {
+                    cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
                     cmd->record_blit_to_texture(*src_tex, *dst_tex, render_view.viewport);
                 }
                 cmd->pop_label();
                 cmd->end_recording();
                 rec.cmd = std::move(cmd);
             }
+            // It reads everything the frame wrote for the view: the G-buffer, the light, the
+            // probes, the reflections, the soft shadows.
+            rec.declare(GpuWork::Compute | GpuWork::Transfer,
+                        {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Transfer}});
             rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
             if (reflections) rec.reads.push_back(interface_pointer_cast<IGpuResource>(reflections));
             rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.deferred_output));

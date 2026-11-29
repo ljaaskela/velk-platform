@@ -11,6 +11,8 @@
 #include <velk-render/interface/intf_render_graph.h>
 #include <velk-render/interface/intf_render_pass.h>
 
+#include <initializer_list>
+
 namespace velk {
 
 /**
@@ -27,6 +29,20 @@ struct CachedPassRecording
     vector<IGpuPipeline::Ptr> held;
     vector<IGpuResource::Ptr> reads;
     vector<IGpuResource::Ptr> writes;
+    /// The kinds of work the pass runs and what it waits for (IRenderPass::declare). Left
+    /// undeclared, the pass waits for all earlier work.
+    bool declared = false;
+    GpuWork work = GpuWork::None;
+    vector<GpuWait> waits;
+
+    /// Declares the pass's work and waits.
+    void declare(GpuWork w, std::initializer_list<GpuWait> ws)
+    {
+        declared = true;
+        work = w;
+        waits.clear();
+        for (const GpuWait& x : ws) waits.push_back(x);
+    }
 };
 
 /**
@@ -82,6 +98,9 @@ inline void emit_cached_view_pass(IRenderPass::Ptr& pass, bool& dirty,
     }
     for (auto& w : rec.writes) {
         pass->add_write(w);
+    }
+    if (rec.declared) {
+        pass->declare(rec.work, {rec.waits.data(), rec.waits.size()});
     }
     pass->set_held_pipelines(std::move(rec.held));
     dirty = false;

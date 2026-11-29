@@ -167,6 +167,8 @@ void Tonemap::emit(::velk::IViewEntry& view,
             rec.held.push_back(std::move(pipeline));
             rec.reads.push_back(interface_pointer_cast<::velk::IGpuResource>(input));
             rec.writes.push_back(interface_pointer_cast<::velk::IGpuResource>(output));
+            rec.declare(::velk::GpuWork::Compute,
+                        {{::velk::GpuWork::Compute | ::velk::GpuWork::Graphics | ::velk::GpuWork::Transfer, ::velk::GpuWork::Compute}});
         });
 
     vs.snapshot_valid = true;

@@ -669,14 +669,13 @@ void SceneBvh::emit_instance_motion(FrameContext& ctx, IRenderGraph& graph)
 
             cmd->begin_recording();
             cmd->push_label("Instance motion");
-            // Earlier frames may still be reading what this writes.
-            cmd->record_global_barrier();
             cmd->record_dispatch(dc);
-            cmd->record_global_barrier();
             cmd->pop_label();
             cmd->end_recording();
             rec.cmd = std::move(cmd);
             rec.held.push_back(std::move(pipeline));
+            // Earlier work, this frame's or the last, may still be reading what this writes.
+            rec.declare(GpuWork::Compute, {{GpuWork::All, GpuWork::Compute}});
         });
     }
 }
@@ -782,13 +781,12 @@ void SceneBvh::emit_quad_trees(FrameContext& ctx, IRenderGraph& graph)
         std::memcpy(dc.root_constants, &jobs_word, sizeof(jobs_word));
         cmd->begin_recording();
         cmd->push_label("Quad trees");
-        cmd->record_global_barrier();
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.held.push_back(std::move(pipeline));
+        rec.declare(GpuWork::Compute, {{GpuWork::All, GpuWork::Compute}});
     });
 }
 

@@ -839,22 +839,22 @@ void Renderer::emit_gpu_deforms(FrameContext& ctx, IRenderGraph& graph)
         }
         cmd->begin_recording();
         cmd->push_label("Mesh deform");
-        // Earlier frames may still be reading what this writes.
-        cmd->record_global_barrier();
         for (auto& mesh : ready) {
             mesh->record_gpu_clears(*cmd, culling_buffer);
         }
         for (auto& mesh : ready) {
             mesh->record_gpu_vertices(*cmd, rec.held);
         }
-        cmd->record_global_barrier();
+        // The refits read the new vertices and the cleared counters.
+        cmd->record_barrier(GpuWork::Compute | GpuWork::Transfer, GpuWork::Compute);
         for (auto& mesh : ready) {
             mesh->record_gpu_refits(*cmd, rec.held);
         }
-        cmd->record_global_barrier();
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
+        // Earlier work, this frame's or the last, may still be reading what this writes.
+        rec.declare(GpuWork::Compute | GpuWork::Transfer, {{GpuWork::All, GpuWork::Compute | GpuWork::Transfer}});
     });
     gpu_deform_pass_meshes_ = ready;
     gpu_deforms_recorded_ = std::move(ready);

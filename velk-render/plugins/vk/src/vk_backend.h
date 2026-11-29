@@ -125,7 +125,7 @@ public:
     /// a producer drops its Ptr, since the GPU may still be running
     /// commands from the last submission that referenced it.
     void defer_free_persistent_secondary(::VkCommandBuffer cb);
-    void barrier(PipelineStage src, PipelineStage dst) override;
+    void barrier(GpuWork before, GpuWork after) override;
     void queue_buffer_write(const IGpuBuffer::Ptr& dst, uint64_t offset,
                             const void* data, uint64_t size) override;
     void retarget_buffer_writes(const IGpuBuffer* from, const IGpuBuffer::Ptr& to) override;
@@ -149,6 +149,8 @@ public:
     /// pointer. No-op when the extension isn't available.
     /// @{
     static void cmd_push_label(::VkCommandBuffer cb, const char* name);
+    /// Records a barrier making @p after work wait for @p before work (IGpuCommandBuffer::record_barrier).
+    static void cmd_barrier(::VkCommandBuffer cb, GpuWork before, GpuWork after);
     static void cmd_pop_label(::VkCommandBuffer cb);
     /// @}
 

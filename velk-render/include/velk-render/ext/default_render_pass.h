@@ -30,10 +30,14 @@ public:
 
     array_view<const IGpuResource::Ptr> reads() const override;
     array_view<const IGpuResource::Ptr> writes() const override;
+    array_view<const GpuWait> waits() const override { return {waits_.data(), waits_.size()}; }
+    GpuWork work() const override { return work_; }
+    bool declared() const override { return declared_; }
     IGpuCommandBuffer::Ptr command_buffer() const override { return command_buffer_; }
 
     void add_read(IGpuResource::Ptr resource) override;
     void add_write(IGpuResource::Ptr resource) override;
+    void declare(GpuWork work, array_view<const GpuWait> waits) override;
     void set_command_buffer(IGpuCommandBuffer::Ptr cmd) override
     {
         command_buffer_ = std::move(cmd);
@@ -47,6 +51,9 @@ public:
 private:
     vector<IGpuResource::Ptr> reads_;
     vector<IGpuResource::Ptr> writes_;
+    vector<GpuWait> waits_;
+    GpuWork work_ = GpuWork::None;
+    bool declared_ = false;
     const char* name_ = "";
     IGpuCommandBuffer::Ptr command_buffer_;
     /// Strong refs to the pipelines this pass's command buffer binds;

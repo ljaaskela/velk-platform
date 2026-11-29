@@ -19,10 +19,10 @@ namespace velk {
  * @brief One pass added to the render graph.
  *
  * Carries a pre-recorded GPU command buffer (or a surface_blit seam)
- * + explicit read/write resource declarations + the per-pass
- * FrameGlobals address. The graph's compile step inspects the seams
- * + reads/writes to classify the pass and insert pipeline barriers
- * before consumers of prior writes.
+ * + explicit read/write resource declarations + the kinds of work it
+ * runs and waits for (`declare`). The graph's compile step places a
+ * barrier before a pass from what it waits for and what earlier passes
+ * ran; a pass that declares nothing waits for everything before it.
  *
  * Ptr-based so the velk hive pools allocations and producer pipelines
  * can cache per-frame Ptr identity for persistent-pass work.
@@ -55,6 +55,20 @@ public:
     /// Resources written by this pass.
     virtual array_view<const IGpuResource::Ptr> writes() const = 0;
 
+    /// What the pass's work waits for: each entry makes its `after` work wait for the `before`
+    /// work of earlier passes. The graph places one barrier before the pass covering the
+    /// entries that earlier work has not been ordered for yet.
+    virtual array_view<const GpuWait> waits() const = 0;
+
+    /// The kinds of work the pass runs, reading or writing: Indirect when it reads indirect
+    /// arguments, so that a later pass overwriting them waits for that read. Later passes that
+    /// wait for these kinds wait for it.
+    virtual GpuWork work() const = 0;
+
+    /// Whether the pass declared its waits and work. A pass that did not waits for all
+    /// earlier work and counts as running every kind, so the graph orders it safely.
+    virtual bool declared() const = 0;
+
     /// @name Producer mutators
     /// @{
 
@@ -67,7 +81,11 @@ public:
     /// scan.
     virtual void add_write(IGpuResource::Ptr resource) = 0;
 
-    /// Clear reads, writes, command buffer, target seams, and the
+    /// Declares the kinds of work the pass runs and what it waits for (see `waits`, `work`).
+    /// Replaces an earlier declaration.
+    virtual void declare(GpuWork work, array_view<const GpuWait> waits) = 0;
+
+    /// Clear reads, writes, the declared work and waits, command buffer, target seams, and the
     /// surface-blit seam. Producers that cache an
     /// `IRenderPass::Ptr` across frames call this at the top of each
     /// rebuild so the same Ptr identity carries fresh contents — the

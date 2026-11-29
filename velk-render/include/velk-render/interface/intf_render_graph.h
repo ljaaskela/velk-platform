@@ -23,8 +23,13 @@ namespace velk {
  * - Pipelines / paths call `add_pass` to enqueue work. Insertion
  *   order is preserved (no topo reorder in Tier 1; the existing emit
  *   order is correct).
- * - `compile()` walks the pass list and inserts barriers based on a
- *   per-resource state machine.
+ * - `compile()` walks the pass list and places at most one barrier
+ *   before each pass, from the work it waits for and the work earlier
+ *   passes ran (`IRenderPass::declare`). A pass that declares nothing
+ *   waits for all earlier work. Barriers within a pass are its own
+ *   (`IGpuCommandBuffer::record_barrier`). The frame's first pass waits
+ *   for all of the previous frame's work, so passes declare only what
+ *   they wait for within the frame.
  * - `execute(IRenderBackend&)` walks the compiled list and dispatches
  *   each pass to the backend, replacing the per-PassKind switch +
  *   `had_texture_pass` heuristic that lived in `Renderer::present()`.
@@ -58,8 +63,8 @@ public:
     virtual void add_pass(IRenderPass::Ptr pass) = 0;
 
     /**
-     * @brief Tier 1 compile: assigns barriers based on per-resource
-     *        state transitions. Insertion order is execution order.
+     * @brief Places the barriers between passes from what each declares (see the class
+     *        comment). Insertion order is execution order.
      */
     virtual void compile() = 0;
 

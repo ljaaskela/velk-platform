@@ -312,9 +312,8 @@ void Bloom::emit(::velk::IViewEntry& view,
 
     vs.passes.clear();
 
-    // Helper: record one compute dispatch as a cached render-graph pass. The
-    // graph orders passes from the declared reads/writes, inserting the
-    // barriers between dependent bloom stages (no per-dispatch barrier API).
+    // Helper: record one compute dispatch as a cached render-graph pass. Each
+    // reads what the stage before wrote, so the graph places a barrier before it.
     auto emit_pass = [&](const char* label, ::velk::IGpuPipeline::Ptr pipe,
                          ::velk::uvec2 groups_dims,
                          const void* pc, size_t pc_size,
@@ -345,6 +344,9 @@ void Bloom::emit(::velk::IViewEntry& view,
             gp->add_read(interface_pointer_cast<::velk::IGpuResource>(r));
         }
         gp->add_write(interface_pointer_cast<::velk::IGpuResource>(write));
+        const ::velk::GpuWait wait{::velk::GpuWork::Compute | ::velk::GpuWork::Graphics | ::velk::GpuWork::Transfer,
+                                   ::velk::GpuWork::Compute};
+        gp->declare(::velk::GpuWork::Compute, {&wait, 1});
         ::velk::vector<::velk::IGpuPipeline::Ptr> held;
         held.push_back(std::move(pipe));
         gp->set_held_pipelines(std::move(held));
@@ -376,6 +378,9 @@ void Bloom::emit(::velk::IViewEntry& view,
         }
         gp->add_read(interface_pointer_cast<::velk::IGpuResource>(input));
         gp->add_write(interface_pointer_cast<::velk::IGpuResource>(output));
+        const ::velk::GpuWait wait{::velk::GpuWork::Compute | ::velk::GpuWork::Graphics | ::velk::GpuWork::Transfer,
+                                   ::velk::GpuWork::Transfer};
+        gp->declare(::velk::GpuWork::Transfer, {&wait, 1});
         vs.passes.push_back(gp);
         graph.add_pass(gp);
     };

@@ -396,7 +396,6 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
         if (!cmd) return;
         cmd->begin_recording();
         cmd->push_label("DeferredPath: light cull");
-        cmd->record_global_barrier();
         DispatchCall dc{};
         dc.pipeline = pipeline.get();
         dc.groups_x = partitions;
@@ -405,11 +404,12 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, pc, sizeof(pc));
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);
         rec.held.push_back(pipeline);
+        // It reads what the culling chose and wrote.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Transfer, GpuWork::Compute}});
     });
     vs.light_cull_ran = vs.light_cull_pass != nullptr;
 }
@@ -524,9 +524,10 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         DepthAttachment depth{};
         depth.texture = vs.light_atlas->depth_attachment();
         depth.clear = true;
+        // Only the draws themselves test against it.
+        depth.store = false;
         cmd->begin_recording();
         cmd->push_label("DeferredPath: light maps");
-        cmd->record_global_barrier();
         cmd->record_begin_rendering(array_view<const ColorAttachment>(&color, 1), depth.texture ? &depth : nullptr);
         for (const Face& face : faces) {
             const float x = static_cast<float>(light_map_tile_x(face.slot, face.face) * kLightMapTilePixels);
@@ -551,6 +552,9 @@ void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_
         rec.cmd = std::move(cmd);
         rec.held.push_back(pipeline);
         rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.light_atlas));
+        // It draws the casters the light lists name, from arguments compute wrote.
+        rec.declare(GpuWork::Graphics | GpuWork::Indirect,
+                    {{GpuWork::Compute | GpuWork::Transfer, GpuWork::Graphics | GpuWork::Indirect}});
     });
 }
 

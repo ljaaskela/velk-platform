@@ -139,9 +139,8 @@ public:
         /// What the view's culling left for draws, which the visibility pass was recorded with.
         CutDrawWords cut_draw_words;
         IRenderPass::Ptr light_claim_pass;
+        /// The search, then the claim again for the records and pieces it made (light_claim_src).
         IRenderPass::Ptr light_search_pass;
-        /// The claim again after the search, for the records and pieces it made (light_claim_src).
-        IRenderPass::Ptr light_claim_again_pass;
         /// The claim over blended surfaces' fragments (light_claim_blended_src), before the search
         /// and again after it: rebuilt with the transparent pass, or when the depth it tests
         /// against or what it pushes changes.
@@ -150,9 +149,7 @@ public:
         uint32_t light_claim_blended_recorded[3] = {};
         IGpuTexture* last_claim_blended_depth = nullptr;
         /// The light trace: its dispatches' sizes, then the one values, then the points.
-        IRenderPass::Ptr light_trace_args_pass;
         IRenderPass::Ptr light_trace_pass;
-        IRenderPass::Ptr light_points_pass;
         /// What changed this frame for the light (kLightChangeWords a change), and the lights as
         /// each was when last listed as changed. See light_changes_main_src.
         ArenaRegion light_changes;
@@ -227,9 +224,8 @@ public:
         ArenaRegion light_probe_rays;
         uint32_t light_probe_count = 0;
         uint32_t light_probe_parity = 0;
+        /// The probes' gather, then their filter (light_probes_filter_src).
         IRenderPass::Ptr light_probes_pass;
-        /// The probes' filter, after their gather (light_probes_filter_src).
-        IRenderPass::Ptr light_probes_filter_pass;
         /// Reflections: this frame's sample of each 2 by 2 block, and the resolved result, two that swap
         /// each frame (light_probes_main_src with VELK_REFLECT, reflect_resolve_src). The
         /// result the lighting reads is reflect_result[reflect_parity]; `reflect_fresh` while the
@@ -245,8 +241,8 @@ public:
         uint32_t reflect_still = 0;
         mat4 reflect_view{};
         vec3 reflect_cam{};
-        IRenderPass::Ptr reflect_trace_pass;
-        IRenderPass::Ptr reflect_resolve_pass;
+        /// The reflections' trace, then their resolve.
+        IRenderPass::Ptr reflect_pass;
         uint32_t lighting_shadow_word = 0;  ///< The soft shadows' word the lighting pass was recorded with.
         /// The soft shadows from the points of light (emit_shadow_soft_passes): their words in the
         /// culling arena (VELK_SHADOW_SOFT_GLSL), for a G-buffer of `shadow_soft_size`, and
@@ -255,8 +251,8 @@ public:
         ArenaRegion shadow_soft;
         uvec2 shadow_soft_size{};
         uint32_t shadow_soft_word = 0xFFFFFFFFu;
-        IRenderPass::Ptr shadow_pack_pass;
-        IRenderPass::Ptr shadow_soften_pass;
+        /// The soft shadows' lights and tiles, then their softening.
+        IRenderPass::Ptr shadow_pass;
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
         IRenderPass::Ptr partition_bounds_pass;

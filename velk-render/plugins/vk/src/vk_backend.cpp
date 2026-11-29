@@ -2874,44 +2874,60 @@ void VkBackend::blit_to_texture(IGpuTexture& source, IGpuTexture& dest, rect dst
 }
 
 
-static VkPipelineStageFlags to_vk_stage(PipelineStage stage)
+namespace {
+
+/// The stages and accesses of one kind of work: its stages, what it writes (as the work a
+/// barrier waits for) and what it reads and writes (as the work that waits).
+struct WorkSync
 {
-    switch (stage) {
-    case PipelineStage::ColorOutput:    return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    case PipelineStage::FragmentShader: return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    case PipelineStage::ComputeShader:  return VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    case PipelineStage::Transfer:       return VK_PIPELINE_STAGE_TRANSFER_BIT;
+    GpuWork work;
+    VkPipelineStageFlags stages;
+    VkAccessFlags writes;
+    VkAccessFlags uses;
+};
+
+constexpr WorkSync kWorkSync[] = {
+    {GpuWork::Compute, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT},
+    {GpuWork::Graphics,
+     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+         | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+         | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+     VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_INDEX_READ_BIT
+         | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+         | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+         | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT},
+    {GpuWork::Indirect, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, VK_ACCESS_INDIRECT_COMMAND_READ_BIT},
+    {GpuWork::Transfer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+     VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT},
+};
+
+} // namespace
+
+void VkBackend::cmd_barrier(::VkCommandBuffer cb, GpuWork before, GpuWork after)
+{
+    VkPipelineStageFlags src_stages = 0;
+    VkPipelineStageFlags dst_stages = 0;
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    for (const WorkSync& w : kWorkSync) {
+        if (any(before & w.work)) {
+            src_stages |= w.stages;
+            mb.srcAccessMask |= w.writes;
+        }
+        if (any(after & w.work)) {
+            dst_stages |= w.stages;
+            mb.dstAccessMask |= w.uses;
+        }
     }
-    return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    if (src_stages == 0 || dst_stages == 0) return;
+    vkCmdPipelineBarrier(cb, src_stages, dst_stages, 0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
-static VkAccessFlags to_vk_access(PipelineStage stage)
+void VkBackend::barrier(GpuWork before, GpuWork after)
 {
-    switch (stage) {
-    case PipelineStage::ColorOutput:    return VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    case PipelineStage::FragmentShader: return VK_ACCESS_SHADER_READ_BIT;
-    case PipelineStage::ComputeShader:  return VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    case PipelineStage::Transfer:       return VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    }
-    return VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-}
-
-void VkBackend::barrier(PipelineStage src, PipelineStage dst)
-{
-    auto& sync = frame_sync_[recording_slot_];
-
-    VkMemoryBarrier mem_barrier{};
-    mem_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mem_barrier.srcAccessMask = to_vk_access(src);
-    mem_barrier.dstAccessMask = to_vk_access(dst);
-
-    vkCmdPipelineBarrier(
-        sync.command_buffer,
-        to_vk_stage(src), to_vk_stage(dst),
-        0,
-        1, &mem_barrier,
-        0, nullptr,
-        0, nullptr);
+    cmd_barrier(frame_sync_[recording_slot_].command_buffer, before, after);
 }
 
 ::velk::IGpuCommandBuffer::Ptr VkBackend::create_command_buffer()

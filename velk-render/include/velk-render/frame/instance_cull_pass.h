@@ -6,29 +6,19 @@
 
 namespace velk {
 
-/// The culling's passes, as the GPU timer names them: which partitions keep their records;
-/// for those that do not, counting their records (with the copies for those that do), placing
-/// them and writing them; the partitions' trees for rays, built binary then collapsed into wide
-/// nodes, and the top tree over them; the light pages kept, and the draw lists.
-inline constexpr uint32_t kCullStages = 9;
-inline constexpr const char* kCullStageNames[kCullStages] = {
-    "instance.decide", "instance.count", "instance.place", "instance.write", "instance.trees",
-    "instance.collapse", "instance.top", "instance.light_marks", "instance.draws"};
-/// The same for a view chosen as another camera.
-inline constexpr const char* kCullOtherStageNames[kCullStages] = {
-    "other:instance.decide", "other:instance.count", "other:instance.place", "other:instance.write", "other:instance.trees",
-    "other:instance.collapse", "other:instance.top", "other:instance.light_marks", "other:instance.draws"};
-
 /**
  * @brief One view's GPU culling passes, kept by the render path. Set @c dirty when the
  *        view's batches change.
  */
 struct InstanceCullPass
 {
-    /// The culling, as passes timed apart, in order: kCullStageNames.
-    IRenderPass::Ptr passes[kCullStages];
+    /// The culling, in one pass: which partitions keep their records; for those that do not,
+    /// counting their records (with the copies for those that do), placing them and writing
+    /// them; the partitions' trees for rays, built binary then collapsed into wide nodes, and the
+    /// top tree over them; the light pages kept, and the draw lists.
+    IRenderPass::Ptr pass;
     bool dirty = true;
-    /// The view is chosen as another camera: its passes are timed under kCullOtherStageNames.
+    /// The view is chosen as another camera: its passes are timed under "other:" names.
     bool chosen_by_other = false;
     /// The GPU time the light trace aims for a frame (ICamera::light_trace_ms); 0 for no limit.
     float light_trace_ms = 4.f;
@@ -188,7 +178,8 @@ struct InstanceCullPass
 inline constexpr uint32_t kBatchTableWords = kTableEnd;
 
 /**
- * Lays out the runs of draws by cluster and fills them, after a phase of culling.
+ * Lays out the runs of draws by cluster and fills them, after a phase of culling. The work after
+ * it orders itself after the fill.
  */
 template <class Command>
 inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPipeline* runs_pipeline,
@@ -219,7 +210,8 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
     };
     const uint32_t phase = second_phase ? 1u : 0u;
     record_runs({0u, together_entries_word, state.together_entries, together_word, phase}, (state.together_entries + 63u) / 64u);
-    cmd.record_global_barrier();
+    // The fill takes its groups and runs from what the runs wrote.
+    cmd.record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
     struct FillPushC
     {
         uint32_t chosen_word;
@@ -236,7 +228,6 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         cmd.record_dispatch_indirect(dc, arena_buffer, uint64_t(pc.chosen_word + kChosenListGroups) * sizeof(uint32_t));
     };
     record_fill({together_word, state.together_chosen});
-    cmd.record_global_barrier();
 }
 
 /// What the kept cut of a view's plain objects is found by, among the visuals' (InstanceCullPass::Cut::key).
@@ -1936,11 +1927,10 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
         arena->update_at(uint64_t(word + 7u) * sizeof(uint32_t), &zero, sizeof(zero));
     }
 
-    // All the stages are recorded together, each into its own pass.
-    for (const auto& pass : state.passes) record = record || !pass;
-    CachedPassRecording stage_recs[kCullStages];
+    record = record || !state.pass;
+    CachedPassRecording cull_rec;
     const auto record_all = [&]() {
-        CachedPassRecording& rec = stage_recs[kCullStages - 1u];
+        CachedPassRecording& rec = cull_rec;
         const auto pipeline_for = [&](string_view src, uint64_t key) {
             auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
             return found ? found : ctx.render_ctx->pipelines().compile_compute(src, key);
@@ -1971,31 +1961,17 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                  && sweep_pipeline && pieces_pipeline
                                  && rename_pipeline
                                  && items_pipeline && stale_pipeline;
-        IGpuCommandBuffer::Ptr stage_cmds[kCullStages];
-        for (auto& stage_cmd : stage_cmds) {
-            stage_cmd = have_pipelines ? ctx.backend->create_command_buffer() : nullptr;
-            if (!stage_cmd) {
-                return;
-            }
+        IGpuCommandBuffer::Ptr cull_cmd = have_pipelines ? ctx.backend->create_command_buffer() : nullptr;
+        if (!cull_cmd) {
+            return;
         }
-        // The stage being recorded; next_stage ends it and begins the next.
-        uint32_t stage = 0;
-        IGpuCommandBuffer* cmd = stage_cmds[0].get();
-        const auto begin_stage = [&]() {
-            cmd = stage_cmds[stage].get();
-            cmd->begin_recording();
-            cmd->push_label(kCullStageNames[stage]);
-            // Earlier frames may still be drawing from these lists, and the stage before
-            // wrote what this one reads.
-            cmd->record_global_barrier();
-        };
-        const auto next_stage = [&]() {
-            cmd->pop_label();
-            cmd->end_recording();
-            ++stage;
-            begin_stage();
-        };
-        begin_stage();
+        IGpuCommandBuffer* cmd = cull_cmd.get();
+        cmd->begin_recording();
+        cmd->push_label("Instance culling");
+        // What the work before read, wrote and took arguments from, before the work after. All of
+        // the culling's work is compute, clears and copies, and indirect dispatches.
+        constexpr GpuWork kCullWork = GpuWork::Compute | GpuWork::Transfer | GpuWork::Indirect;
+        const auto order = [&]() { cmd->record_barrier(kCullWork, kCullWork); };
 
         const bool together = state.together_items != 0;
         const auto together_word = together ? static_cast<uint32_t>(state.together.offset() / sizeof(uint32_t)) : 0u;
@@ -2025,7 +2001,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
             cmd->record_clear_buffer(arena_buffer, uint64_t(quads_word + kQuadListCount) * sizeof(uint32_t), sizeof(uint32_t));
             cmd->record_clear_buffer(arena_buffer, uint64_t(quads_word + kQuadListInCuts) * sizeof(uint32_t), sizeof(uint32_t));
         }
-        cmd->record_global_barrier();
+        order();
 
         const auto dispatch =[&](IGpuPipeline* used, const void* pc, uint32_t pc_size, uint32_t groups,
                                   uint32_t args_word = kCullNoSlot) {
@@ -2050,7 +2026,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                           state.item_descriptor_count, together_items_word, state.instanced_first_item,
                                           state.instanced_items, objects_word, objects_word + state.together_items};
             dispatch(items_pipeline.get(), items_pc, sizeof(items_pc), (state.instanced_items + 63u) / 64u);
-            cmd->record_global_barrier();
+            order();
         }
 
         // The kept cut: the scene's objects', by item.
@@ -2088,7 +2064,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
         for (const CutJob& job : jobs) {
             dispatch(begin_pipeline.get(), &job.cut, sizeof(job.cut), 1u);
         }
-        cmd->record_global_barrier();
+        order();
 
         // Records named in batches made again this frame, before anything reads them.
         if (!state.renames.empty()) {
@@ -2102,7 +2078,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     dispatch(rename_pipeline.get(), pc, sizeof(pc), (c.capacity + 63u) / 64u);
                 }
             }
-            cmd->record_global_barrier();
+            order();
             // Partitions with records that did not carry over choose again.
             for (const auto& rename : state.renames) {
                 for (const auto& c : state.cuts) {
@@ -2111,7 +2087,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     dispatch(stale_pipeline.get(), &cut_pc, sizeof(cut_pc), c.partitions);
                 }
             }
-            cmd->record_global_barrier();
+            order();
         }
 
         // Partitions next: whether they keep their records.
@@ -2127,7 +2103,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
             const PartitionPushC pc{job.partition_table, job.partition_count, view_globals_base, job.cut, kCutRefresh};
             dispatch(partition_pipeline.get(), &pc, sizeof(pc), (job.partition_count + 63u) / 64u);
         }
-        next_stage();
+        order();
 
         // The kept cuts: records counted for the partitions that choose again, placed, written,
         // then drawn from; those that keep theirs keep their pages.
@@ -2167,15 +2143,15 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
             for (const CutJob& job : jobs) {
                 choose(job, 0u);
             }
-            next_stage();
+            order();
             for (const CutJob& job : jobs) {
                 dispatch(place_pipeline.get(), &job.cut, sizeof(job.cut), (job.partition_count + 63u) / 64u);
             }
-            next_stage();
+            order();
             for (const CutJob& job : jobs) {
                 choose(job, 1u);
             }
-            next_stage();
+            order();
             // Then the trees for rays over the partitions that chose again: those with records past
             // kRaySortMax that the cut's queue of long lists has room for are queued for it, which
             // starts each frame empty, and scanned, sorted and built after it.
@@ -2199,7 +2175,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     any_large = true;
                 }
             }
-            if (any_large) cmd->record_global_barrier();
+            if (any_large) order();
             const auto tree = [&](const CutJob& job, uint32_t mode, uint32_t args_word) {
                 const TreePushC pc{job.cut, job.instances_base, job.items_word, job.pad, view_globals_base,
                                    kLodMaxErrorPixels * kLightPixels / kLodElementPixels, mode};
@@ -2208,7 +2184,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
             for (const CutJob& job : jobs) {
                 tree(job, 0u, kCullNoSlot);
             }
-            cmd->record_global_barrier();
+            order();
             // The long lists' sort, its passes sized from its queue, then their trees.
             struct LargePushC
             {
@@ -2227,7 +2203,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     const LargePushC pc{job.cut, job.instances_base, job.items_word, job.pad, mode, shift, source};
                     dispatch(large_pipeline.get(), &pc, sizeof(pc), 1u, args == kCullNoSlot ? kCullNoSlot : large + args);
                 }
-                cmd->record_global_barrier();
+                order();
             };
             // The queued partitions' scan: each block's records, each list's sums, the entries.
             struct ScanPushC
@@ -2248,14 +2224,14 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                        kLodMaxErrorPixels * kLightPixels / kLodElementPixels, mode};
                     dispatch(scan_pipeline.get(), &pc, sizeof(pc), 1u, large + args);
                 }
-                cmd->record_global_barrier();
+                order();
             };
             // The queued lists' trees made by instance_cut_tree_src, a group a list.
             const auto tree_lists = [&](uint32_t mode) {
                 for (const CutJob& job : jobs) {
                     if (job.large_word != kCullNoSlot) tree(job, mode, job.large_word + kCutLargeListGroups);
                 }
-                cmd->record_global_barrier();
+                order();
             };
             if (any_large) {
                 large_pass(0u, 0u, 0u, kCullNoSlot);
@@ -2291,13 +2267,13 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     }
                 }
             }
-            next_stage();
+            order();
 
             // Each tree built this frame, collapsed into wide nodes (VELK_CUT_WIDE).
             for (const CutJob& job : jobs) {
                 tree(job, 2u, kCullNoSlot);
             }
-            next_stage();
+            order();
 
             // And the top tree over them all, its cuts and leaves written into the region
             // reserve_instance_cull made when they changed (instance_ray_top_layout).
@@ -2340,7 +2316,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 const uint32_t top_word = instance_ray_top_word(state);
                 dispatch(top_pipeline.get(), &top_word, sizeof(top_word), 1u);
             }
-            next_stage();
+            order();
 
             // The pages no page table names are free again, for the next frame's choosing, and
             // the passes over the pools' records go up to the last page in use.
@@ -2352,7 +2328,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 const uint32_t mark_pc[2] = {job.cut, 0u};
                 dispatch(pages_pipeline.get(), mark_pc, sizeof(mark_pc), (pool_pages + 63u) / 64u + 1u);
             }
-            cmd->record_global_barrier();
+            order();
             for (const CutJob& job : jobs) {
                 uint32_t pool_pages = 0;
                 for (const auto& c : state.cuts) {
@@ -2361,37 +2337,35 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 const uint32_t sweep_pc[2] = {job.cut, 1u};
                 dispatch(pages_pipeline.get(), sweep_pc, sizeof(sweep_pc), (pool_pages / 32u + 1u + 63u) / 64u);
             }
-            cmd->record_global_barrier();
+            order();
 
             // The records are what they are this frame: the light pages none of them names are
             // free again.
             if (light_pool_word != kCullNoSlot) {
                 const uint32_t begin_pc[2] = {light_pool_word, 1u};
                 dispatch(sweep_pipeline.get(), begin_pc, sizeof(begin_pc), 1u);
-                cmd->record_global_barrier();
+                order();
                 for (const CutJob& job : jobs) {
                     const uint32_t mark_pc[5] = {job.cut, light_pool_word, job.instances_base, job.items_word, view_globals_base};
                     dispatch(mark_pipeline.get(), mark_pc, sizeof(mark_pc), 1u, job.cut + kCutDrawGroups);
                 }
-                cmd->record_global_barrier();
+                order();
                 // The pieces: what no pixel reads unlinked, then those still linked marked.
                 const uint32_t piece_groups = (state.light_pool.pages() + 63u) / 64u;
                 const uint32_t unlink_pc[2] = {light_pool_word, 0u};
                 dispatch(pieces_pipeline.get(), unlink_pc, sizeof(unlink_pc), piece_groups);
-                cmd->record_global_barrier();
+                order();
                 const uint32_t keep_pc[2] = {light_pool_word, 1u};
                 dispatch(pieces_pipeline.get(), keep_pc, sizeof(keep_pc), piece_groups);
-                cmd->record_global_barrier();
+                order();
                 const uint32_t sweep_pc[2] = {light_pool_word, 0u};
                 dispatch(sweep_pipeline.get(), sweep_pc, sizeof(sweep_pc), (state.light_pool.pages() / 32u + 63u) / 64u);
             }
-            next_stage();
+            order();
         } else {
             state.ray_top = {};
             state.ray_top_layout = 0;
             state.ray_top_cuts.clear();
-            // No kept cuts: their stages are empty.
-            while (stage + 1u < kCullStages) next_stage();
         }
 
         struct PushC
@@ -2442,7 +2416,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
             const uint32_t visible_pc[4] = {job.cut, view_globals_base, whole_cut ? 1u : 0u, quads_word};
             dispatch(visible_pipeline.get(), visible_pc, sizeof(visible_pc), (job.partition_count + 63u) / 64u);
         }
-        if (!jobs.empty()) cmd->record_global_barrier();
+        if (!jobs.empty()) order();
         for (const CutJob& job : jobs) {
             const DrawPushC pc{job.cut, job.instances_base, job.table_word, view_globals_base, job.max_distance,
                                kLodMaxErrorPixels, job.chosen_word, job.chosen_capacity,
@@ -2459,11 +2433,12 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                            state.tiny_word, state.tiny_capacity, state.tiny_pixels};
             dispatch(pipeline.get(), &pc, sizeof(pc), (state.together_items + 63u) / 64u);
         }
-        cmd->record_global_barrier();
+        order();
 
         // Draws by cluster: lay out each one's runs, then fill them.
         record_cluster_layout(*cmd, state, runs_pipeline.get(), fill_pipeline.get(), arena_buffer, together_word,
                               together_entries_word, false);
+        order();
 
         // Each other batch's indirect args take the count of its list.
         constexpr uint64_t kInstanceCountOffset = BatchBufferLayout::kArgsOffset + sizeof(uint32_t);
@@ -2479,12 +2454,12 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                         kInstanceCountOffset, sizeof(uint32_t));
             }
         }
-        cmd->record_global_barrier();
 
         cmd->pop_label();
         cmd->end_recording();
-        for (uint32_t k = 0; k < kCullStages; ++k) stage_recs[k].cmd = std::move(stage_cmds[k]);
-        // The last stage holds the pipelines for all of them.
+        rec.cmd = std::move(cull_cmd);
+        // Earlier views' draws may still read the lists and arguments it writes.
+        rec.declare(kCullWork, {{GpuWork::All, kCullWork}});
         rec.held.push_back(std::move(pipeline));
         rec.held.push_back(std::move(partition_pipeline));
         rec.held.push_back(std::move(runs_pipeline));
@@ -2507,12 +2482,9 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
         rec.held.push_back(std::move(stale_pipeline));
     };
     if (record) record_all();
-    const char* const* names = state.chosen_by_other ? kCullOtherStageNames : kCullStageNames;
-    for (uint32_t k = 0; k < kCullStages; ++k) {
-        bool stage_dirty = record;
-        emit_cached_view_pass(state.passes[k], stage_dirty, names[k], graph,
-                              [&](CachedPassRecording& rec) { rec = std::move(stage_recs[k]); });
-    }
+    bool cull_dirty = record;
+    emit_cached_view_pass(state.pass, cull_dirty, state.chosen_by_other ? "other:instance" : "instance", graph,
+                          [&](CachedPassRecording& rec) { rec = std::move(cull_rec); });
 }
 
 /**
@@ -2553,11 +2525,10 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
 
         cmd->begin_recording();
         cmd->push_label("Instance retest");
-        cmd->record_global_barrier();
         if (together) {
             cmd->record_clear_buffer(arena_buffer, uint64_t(together_word) * sizeof(uint32_t), sizeof(uint32_t));
+            cmd->record_barrier(GpuWork::Transfer, GpuWork::Compute);
         }
-        cmd->record_global_barrier();
 
         struct PushC
         {
@@ -2580,10 +2551,12 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd->record_dispatch(dc);
-        cmd->record_global_barrier();
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Transfer);
 
         record_cluster_layout(*cmd, state, runs_pipeline.get(), fill_pipeline.get(), arena_buffer, together_word,
                               together_entries_word, true);
+        // The copies below take the counts the retest and the fill wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Transfer);
 
         // A plain instanced draw continues its list where the first phase stopped.
         for (const auto& batch : *batches) {
@@ -2597,7 +2570,6 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
             cmd->record_copy_buffer(arena_buffer, uint64_t(info.count_word) * word, arena_buffer,
                                     uint64_t(info.second_args_first_word) * word, sizeof(uint32_t));
         }
-        cmd->record_global_barrier();
 
         cmd->pop_label();
         cmd->end_recording();
@@ -2605,6 +2577,11 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
         rec.held.push_back(std::move(pipeline));
         rec.held.push_back(std::move(runs_pipeline));
         rec.held.push_back(std::move(fill_pipeline));
+        // It reads the pyramid built from the first phase's drawing, and writes the second
+        // phase's draw lists and arguments, which that phase's draws may still have read from
+        // the first.
+        rec.declare(GpuWork::Compute | GpuWork::Transfer | GpuWork::Indirect,
+                    {{GpuWork::All, GpuWork::Compute | GpuWork::Transfer}});
     });
 }
 

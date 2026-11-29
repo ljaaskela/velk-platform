@@ -21,6 +21,52 @@ class IGpuTexture;
 class IRenderTextureGroup;
 using TextureId = uint32_t;
 
+/// Kinds of GPU work, for ordering one kind's work after another's (`record_barrier`, and what
+/// a render pass declares).
+enum class GpuWork : uint32_t
+{
+    None = 0,
+    Compute = 1u << 0,  ///< Compute shader reads and writes of storage buffers and images.
+    Graphics = 1u << 1, ///< Vertex, index and fragment shader reads and writes, attachment loads and stores.
+    Indirect = 1u << 2, ///< Reads of indirect draw and dispatch arguments.
+    Transfer = 1u << 3, ///< Copies, clears and buffer updates.
+    All = Compute | Graphics | Indirect | Transfer,
+};
+
+constexpr GpuWork operator|(GpuWork a, GpuWork b)
+{
+    return static_cast<GpuWork>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+constexpr GpuWork operator&(GpuWork a, GpuWork b)
+{
+    return static_cast<GpuWork>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+}
+constexpr GpuWork operator~(GpuWork a)
+{
+    return static_cast<GpuWork>(~static_cast<uint32_t>(a) & static_cast<uint32_t>(GpuWork::All));
+}
+inline GpuWork& operator|=(GpuWork& a, GpuWork b)
+{
+    return a = a | b;
+}
+inline GpuWork& operator&=(GpuWork& a, GpuWork b)
+{
+    return a = a & b;
+}
+/// Whether @p w names any kind of work.
+constexpr bool any(GpuWork w)
+{
+    return w != GpuWork::None;
+}
+
+/// One dependency of a render pass on earlier work: the work of @p after kinds in the pass
+/// waits for earlier work of @p before kinds, and sees what it wrote.
+struct GpuWait
+{
+    GpuWork before = GpuWork::All;
+    GpuWork after = GpuWork::All;
+};
+
 /// One color attachment for `record_begin_rendering`.
 struct ColorAttachment
 {
@@ -36,6 +82,7 @@ struct DepthAttachment
     bool clear = true;
     float clear_depth = 0.0f;             ///< The far plane, since depth is reversed.
     uint32_t clear_stencil = 0;
+    bool store = true;                    ///< false when nothing reads the depth after the pass.
 };
 
 
@@ -146,9 +193,10 @@ public:
     /// @p args. The call's own group counts are ignored. Barriers are up to the caller.
     virtual void record_dispatch_indirect(const DispatchCall& call, IGpuBuffer* args, uint64_t offset) = 0;
 
-    /// Make all earlier work visible to all later work, for anything the graph's
-    /// barriers do not cover, such as a compute shader writing what a draw reads.
-    virtual void record_global_barrier() = 0;
+    /// Makes the work of @p after kinds recorded after this wait for the work of @p before
+    /// kinds recorded before it, and see what that work wrote. Orders work within a pass;
+    /// the graph orders passes by what they declare (IRenderPass::waits).
+    virtual void record_barrier(GpuWork before, GpuWork after) = 0;
 
     /// Copy @p size bytes between buffers.
     virtual void record_copy_buffer(IGpuBuffer* src, uint64_t src_offset, IGpuBuffer* dst, uint64_t dst_offset,

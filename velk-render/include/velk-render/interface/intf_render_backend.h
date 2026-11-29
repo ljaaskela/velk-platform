@@ -186,14 +186,6 @@ struct GpuPassTiming
     float ms = 0.f;         ///< GPU duration in milliseconds.
 };
 
-/// Pipeline stage for barrier synchronization.
-enum class PipelineStage : uint32_t
-{
-    ColorOutput,    ///< Color attachment writes.
-    FragmentShader, ///< Fragment shader reads.
-    ComputeShader,  ///< Compute shader reads/writes.
-    Transfer        ///< Transfer (copy) operations.
-};
 
 /**
  * @brief Bindless GPU rendering backend.
@@ -606,12 +598,11 @@ public:
     virtual void blit_to_texture(IGpuTexture& source, IGpuTexture& dest, rect dst_rect = {}) = 0;
 
     /**
-     * @brief Inserts a pipeline barrier between passes.
-     *
-     * Call between end_pass() and the next begin_pass() to synchronize
-     * GPU work (e.g. after rendering to a texture and before sampling it).
+     * @brief Makes the work of @p after kinds executed next wait for the work of @p before
+     *        kinds executed so far, and see what it wrote. The render graph calls it
+     *        between passes.
      */
-    virtual void barrier(PipelineStage src, PipelineStage dst) = 0;
+    virtual void barrier(GpuWork before, GpuWork after) = 0;
 
     /**
      * @brief Queues a write to a buffer that frames on the GPU may still read.

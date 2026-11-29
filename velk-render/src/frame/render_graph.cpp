@@ -28,147 +28,64 @@ void RenderGraph::init(const ::velk::IGpuResourceManager::Ptr& resources)
 
 void RenderGraph::clear()
 {
-    // Preserve `prev_passes_` and `barriers_` across clears: they
-    // capture the last *successfully compiled* frame and let the next
-    // compile short-circuit when the pass list matches. The renderer
-    // calls clear() at multiple points (slot claim, build-retry top,
-    // post-present cleanup) and a mid-frame retry's failed attempt
-    // must not clobber the prior frame's snapshot. `compile()`
-    // rebuilds `prev_passes_` itself at the end of its rebuild path.
     passes_.clear();
-    states_.clear();
     imported_.clear();
 }
 
 void RenderGraph::import(const ::velk::IGpuResource::Ptr& resource)
 {
     if (!resource) return;
-    auto* raw = resource.get();
-    imported_[raw] = true;
-    states_.emplace(raw, ResourceState::Undefined);
+    imported_[resource.get()] = true;
 }
 
 void RenderGraph::add_pass(::velk::IRenderPass::Ptr pass)
 {
     if (!pass) return;
-    for (auto& r : pass->reads()) {
-        if (r) states_.emplace(r.get(), ResourceState::Undefined);
-    }
-    for (auto& w : pass->writes()) {
-        if (w) states_.emplace(w.get(), ResourceState::Undefined);
-    }
     passes_.push_back(std::move(pass));
-}
-
-RenderGraph::PassClass RenderGraph::classify(const ::velk::IRenderPass& pass)
-{
-    // Every cmd-buffer-bearing pass is self-contained — the secondary
-    // internally calls record_begin_rendering for raster or
-    // record_dispatch / record_blit_to_texture for compute-style. The
-    // graph can't distinguish raster from compute by looking at the
-    // pass's outer state. Treat all cmd-buffer passes as Compute for
-    // pre-pass barrier purposes (consumer stage = ComputeShader, which
-    // covers both raster's vertex pulling and compute reads).
-    // Empty / barrier-only pass → Raster as a default barrier dst.
-    if (pass.command_buffer()) return PassClass::Compute;
-    return PassClass::Raster;
 }
 
 void RenderGraph::compile()
 {
     VELK_PERF_SCOPE("renderer.graph_compile");
-    // Short-circuit: when the pass Ptr list is identical to last
-    // successful compile's, the prior barriers_ (and resource state
-    // machine output it derives from) are still valid. Reuse them.
-    if (passes_.size() == prev_passes_.size()) {
-        bool match = true;
-        for (size_t i = 0; i < passes_.size(); ++i) {
-            if (passes_[i] != prev_passes_[i]) { match = false; break; }
-        }
-        if (match) return;
-    }
+    using ::velk::GpuWork;
+    using ::velk::GpuWait;
+
+    // For each kind of work that may wait, the kinds of earlier work no barrier has ordered it
+    // after yet. The frame starts with none: execute() orders it after all of the previous
+    // frame's work.
+    constexpr GpuWork kKinds[4] = {GpuWork::Compute, GpuWork::Graphics, GpuWork::Indirect, GpuWork::Transfer};
+    GpuWork pending[4] = {GpuWork::None, GpuWork::None, GpuWork::None, GpuWork::None};
+    const GpuWait kWaitAll{GpuWork::All, GpuWork::All};
 
     barriers_.assign(passes_.size(), Barrier{});
-    states_.clear();
-
-    /// Coarse per-resource state machine. For each pass that consumes
-    /// data (i.e., any work-doing pass — bindless reads aren't declared
-    /// so we conservatively assume every pass might sample any prior
-    /// writer), we scan the state map for resources still in a
-    /// writeable state, emit a single transition barrier from their
-    /// producer stage to this pass's consumer stage, and flip them to
-    /// ShaderRead. Then we transition each declared write into the
-    /// post-state implied by this pass's class.
-    auto consumer_stage = [](PassClass c) {
-        switch (c) {
-        case PassClass::Raster:  return ::velk::PipelineStage::FragmentShader;
-        case PassClass::Compute: return ::velk::PipelineStage::ComputeShader;
-        case PassClass::Blit:    return ::velk::PipelineStage::ComputeShader;
-        }
-        return ::velk::PipelineStage::FragmentShader;
-    };
-
-    auto write_state = [](PassClass c) {
-        switch (c) {
-        case PassClass::Raster:  return ResourceState::ColorWrite;
-        case PassClass::Compute: return ResourceState::Storage;
-        case PassClass::Blit:    return ResourceState::ColorWrite;
-        }
-        return ResourceState::ColorWrite;
-    };
-
-    /// Raster passes are not distinguishable from compute at the graph
-    /// level (no target_* seams). The skip_pre_barrier optimization
-    /// (used to suppress the pre-pass barrier when a raster pass
-    /// declared writes against a fresh RTT) doesn't have a clean signal
-    /// anymore. Always emit pre-pass barriers; the over-sync is one
-    /// extra memory barrier per pass per frame. Revisit if profiling
-    /// shows it matters.
-    auto skip_pre_barrier = [](const ::velk::IRenderPass&, PassClass) {
-        return false;
-    };
-
     for (size_t i = 0; i < passes_.size(); ++i) {
         const ::velk::IRenderPass& gp = *passes_[i];
-        auto& barrier = barriers_[i];
+        const bool declared = gp.declared();
+        const ::velk::array_view<const GpuWait> waits =
+            declared ? gp.waits() : ::velk::array_view<const GpuWait>(&kWaitAll, 1);
+        const GpuWork work = declared ? gp.work() : GpuWork::All;
 
-        PassClass cls = classify(gp);
-
-        if (!skip_pre_barrier(gp, cls)) {
-            ::velk::PipelineStage src_stage = ::velk::PipelineStage::ColorOutput;
-            bool need_barrier = false;
-            for (auto& [r, st] : states_) {
-                if (st == ResourceState::ColorWrite) {
-                    src_stage = ::velk::PipelineStage::ColorOutput;
-                    need_barrier = true;
-                } else if (st == ResourceState::Storage) {
-                    src_stage = ::velk::PipelineStage::ComputeShader;
-                    need_barrier = true;
-                }
+        // One barrier for all of the pass's waits: the earlier work still pending for any
+        // kind it waits with, before every kind that waits for some of it.
+        Barrier& barrier = barriers_[i];
+        for (const GpuWait& w : waits) {
+            GpuWork needed = GpuWork::None;
+            for (uint32_t k = 0; k < 4; ++k) {
+                if (any(w.after & kKinds[k])) needed |= pending[k] & w.before;
             }
-            if (need_barrier) {
-                barrier.emit = true;
-                barrier.src = src_stage;
-                barrier.dst = consumer_stage(cls);
-                for (auto& [r, st] : states_) {
-                    if (st == ResourceState::ColorWrite || st == ResourceState::Storage) {
-                        st = ResourceState::ShaderRead;
-                    }
-                }
+            if (!any(needed)) continue;
+            barrier.before |= needed;
+            barrier.after |= w.after;
+        }
+        if (any(barrier.before)) {
+            for (uint32_t k = 0; k < 4; ++k) {
+                if (any(barrier.after & kKinds[k])) pending[k] &= ~barrier.before;
             }
         }
 
-        ResourceState new_state = write_state(cls);
-        for (auto& w : gp.writes()) {
-            if (w) states_[w.get()] = new_state;
-        }
+        // What this pass runs is pending again for every kind that may wait for it.
+        for (uint32_t k = 0; k < 4; ++k) pending[k] |= work;
     }
-
-    // Snapshot the just-compiled pass list for next frame's match
-    // check. Done only on the rebuild path: short-circuit hits return
-    // early with `prev_passes_` already correctly reflecting the
-    // current `passes_` from the prior compile.
-    prev_passes_ = passes_;
 }
 
 void RenderGraph::execute(::velk::IRenderBackend& backend)
@@ -177,13 +94,17 @@ void RenderGraph::execute(::velk::IRenderBackend& backend)
 
     RENDER_LOG("graph.execute passes=%zu", passes_.size());
 
+    // The frame's work waits for the previous frame's: one barrier for every hazard across
+    // frames (reused arena words, histories, indirect arguments).
+    if (!passes_.empty()) backend.barrier(::velk::GpuWork::All, ::velk::GpuWork::All);
+
     for (size_t i = 0; i < passes_.size(); ++i) {
         const ::velk::IRenderPass& gp = *passes_[i];
         auto& barrier = barriers_[i];
 
-        if (barrier.emit) {
-            RENDER_LOG("graph.barrier src=%d dst=%d", (int)barrier.src, (int)barrier.dst);
-            backend.barrier(barrier.src, barrier.dst);
+        if (any(barrier.before)) {
+            RENDER_LOG("graph.barrier before=%u after=%u", (unsigned)barrier.before, (unsigned)barrier.after);
+            backend.barrier(barrier.before, barrier.after);
         }
 
         RENDER_LOG("graph.pass[%zu] has_cmd=%d", i, gp.command_buffer() ? 1 : 0);

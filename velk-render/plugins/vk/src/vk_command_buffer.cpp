@@ -146,19 +146,6 @@ void VkCommandBuffer::record_dispatch(const ::velk::DispatchCall& call)
     RENDER_LOG("vk.cmdbuf.record_dispatch this=%p cb=%p pipeline=%llu",
                (void*)this, (void*)cmd_, (unsigned long long)call.pipeline);
     backend_->record_dispatch_call(cmd_, call);
-
-    // Standard compute->fragment barrier so subsequent samples of the
-    // dispatch's storage-image writes see the result. Mirrors the
-    // legacy `VkBackend::dispatch` trailing barrier; baked into the
-    // secondary so cached executes carry their own sync.
-    VkMemoryBarrier mb{};
-    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd_,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
 void VkCommandBuffer::record_dispatch_indirect(const ::velk::DispatchCall& call, ::velk::IGpuBuffer* args, uint64_t offset)
@@ -170,15 +157,10 @@ void VkCommandBuffer::record_dispatch_indirect(const ::velk::DispatchCall& call,
     }
 }
 
-void VkCommandBuffer::record_global_barrier()
+void VkCommandBuffer::record_barrier(::velk::GpuWork before, ::velk::GpuWork after)
 {
     if (cmd_ == VK_NULL_HANDLE) return;
-    VkMemoryBarrier mb{};
-    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
-                         nullptr, 0, nullptr);
+    VkBackend::cmd_barrier(cmd_, before, after);
 }
 
 void VkCommandBuffer::record_copy_buffer(::velk::IGpuBuffer* src, uint64_t src_offset, ::velk::IGpuBuffer* dst,
@@ -333,7 +315,7 @@ void VkCommandBuffer::record_begin_rendering(
         auto* vk_t = interface_cast<IVkGpuTexture>(depth->texture);
         depth_info.imageView = vk_t ? vk_t->vk_view() : VK_NULL_HANDLE;
         depth_info.loadOp = depth->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        depth_info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth_info.storeOp = depth->store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth_info.clearValue.depthStencil.depth = depth->clear_depth;
         depth_info.clearValue.depthStencil.stencil = depth->clear_stencil;
     }
