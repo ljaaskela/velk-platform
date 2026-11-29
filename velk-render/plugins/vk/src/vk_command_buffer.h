@@ -47,6 +47,7 @@ void record_draws(::velk::array_view<const ::velk::DrawCall> calls) override;
     void record_dispatch(const ::velk::DispatchCall& call) override;
     void record_dispatch_indirect(const ::velk::DispatchCall& call, ::velk::IGpuBuffer* args, uint64_t offset) override;
     void record_barrier(::velk::GpuWork before, ::velk::GpuWork after) override;
+    void record_timestamp(const char* label) override;
     void record_copy_buffer(::velk::IGpuBuffer* src, uint64_t src_offset, ::velk::IGpuBuffer* dst,
                             uint64_t dst_offset, uint64_t size) override;
     void record_clear_buffer(::velk::IGpuBuffer* buffer, uint64_t offset, uint64_t size) override;
@@ -62,8 +63,18 @@ void record_draws(::velk::array_view<const ::velk::DrawCall> calls) override;
     ::VkCommandBuffer handle() const { return cmd_; }
 
 private:
+    friend class VkBackend;
+
     VkBackend* backend_ = nullptr;
     ::VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+
+    /// The marks this recording wrote (record_timestamp): its range of the backend's mark pool,
+    /// taken at its first mark and kept until it is destroyed, and how many marks the current
+    /// recording has, with their labels.
+    static constexpr uint32_t kMaxMarks = 8;
+    uint32_t mark_range_ = 0xFFFFFFFFu;
+    uint32_t mark_count_ = 0;
+    const char* mark_labels_[kMaxMarks] = {};
 
     /// Attachment textures captured between `record_begin_rendering`
     /// and `record_end_rendering` so the matching end-side layout

@@ -315,6 +315,14 @@ void VkBackend::shutdown()
         vkDestroyQueryPool(device_, timestamp_pool_, nullptr);
         timestamp_pool_ = VK_NULL_HANDLE;
     }
+    if (mark_pool_) {
+        vkDestroyQueryPool(device_, mark_pool_, nullptr);
+        mark_pool_ = VK_NULL_HANDLE;
+    }
+    for (auto& ms : mark_slots_) {
+        if (ms.readback) vmaDestroyBuffer(allocator_, ms.readback, ms.allocation);
+        ms = MarkSlot{};
+    }
     if (pass_marker_buffer_) {
         vmaDestroyBuffer(allocator_, pass_marker_buffer_, pass_marker_allocation_);
         pass_marker_buffer_ = VK_NULL_HANDLE;
@@ -859,6 +867,38 @@ bool VkBackend::create_sync_objects()
         if (vkCreateQueryPool(device_, &qpci, nullptr, &timestamp_pool_) != VK_SUCCESS) {
             timestamp_pool_ = VK_NULL_HANDLE;
             timestamp_period_ns_ = 0.f;
+        }
+    }
+
+    // The marks passes write inside their recordings, and each slot's buffer their results
+    // are copied into. Without them record_timestamp does nothing.
+    if (timestamp_pool_) {
+        VkQueryPoolCreateInfo qpci{};
+        qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qpci.queryCount = kMarkRanges * kMarksPerBuffer;
+        bool ok = vkCreateQueryPool(device_, &qpci, nullptr, &mark_pool_) == VK_SUCCESS;
+        for (uint32_t i = 0; ok && i < kFrameOverlap; ++i) {
+            VkBufferCreateInfo bci{};
+            bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bci.size = sizeof(uint64_t) * kMaxMarkedExecutes * kMarksPerBuffer;
+            bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            VmaAllocationCreateInfo aci{};
+            aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+            aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+            aci.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            VmaAllocationInfo info{};
+            MarkSlot& ms = mark_slots_[i];
+            ok = vmaCreateBuffer(allocator_, &bci, &aci, &ms.readback, &ms.allocation, &info) == VK_SUCCESS;
+            ms.mapped = ok ? static_cast<const uint64_t*>(info.pMappedData) : nullptr;
+        }
+        if (!ok) {
+            for (auto& ms : mark_slots_) {
+                if (ms.readback) vmaDestroyBuffer(allocator_, ms.readback, ms.allocation);
+                ms = MarkSlot{};
+            }
+            if (mark_pool_) vkDestroyQueryPool(device_, mark_pool_, nullptr);
+            mark_pool_ = VK_NULL_HANDLE;
         }
     }
 
@@ -2555,6 +2595,9 @@ void VkBackend::begin_frame()
     // recorded are now readable. Resolve them before the pool range is
     // reset + reused below.
     resolve_gpu_timings(recording_slot_);
+    mark_slots_[recording_slot_].count = 0;
+    for (uint32_t range : sync.deferred_mark_frees) mark_ranges_used_ &= ~(uint64_t(1) << range);
+    sync.deferred_mark_frees.clear();
 
     // Reset per-slot state captured during recording (formerly VkBackend
     // fields; moved into FrameSync so concurrent submits stay isolated).
@@ -2964,9 +3007,52 @@ void VkBackend::execute(const ::velk::IGpuCommandBuffer::Ptr& cmd)
         sync.pending_buffer_update_barrier = false;
     }
 
+    // A recording with marks: its range reset before every execute, and this execute listed
+    // for close_frame to copy its marks. Executed twice in one frame, its marks are of the last
+    // time, so its list entry follows.
+    const uint32_t marks = mark_pool_ ? impl->mark_count_ : 0u;
+    if (marks != 0u) {
+        vkCmdResetQueryPool(sync.command_buffer, mark_pool_, impl->mark_range_ * kMarksPerBuffer, kMarksPerBuffer);
+    }
+
     RENDER_LOG("vk.execute primary=%p secondary=%p",
                (void*)sync.command_buffer, (void*)secondary);
     vkCmdExecuteCommands(sync.command_buffer, 1, &secondary);
+
+    if (marks != 0u) {
+        MarkSlot& ms = mark_slots_[recording_slot_];
+        MarkedExecute* e = nullptr;
+        for (uint32_t i = 0; i < ms.count; ++i) {
+            if (ms.executes[i].range == impl->mark_range_) e = &ms.executes[i];
+        }
+        if (!e && ms.count < kMaxMarkedExecutes) e = &ms.executes[ms.count++];
+        if (e) {
+            e->range = impl->mark_range_;
+            e->count = marks;
+            e->region = timer_region_open_ ? timer_slots_[recording_slot_].count : kMaxTimedPasses;
+            for (uint32_t i = 0; i < marks; ++i) e->labels[i] = impl->mark_labels_[i];
+        }
+    }
+}
+
+uint32_t VkBackend::take_mark_range()
+{
+    for (uint32_t r = 0; r < kMarkRanges; ++r) {
+        const uint64_t bit = uint64_t(1) << r;
+        if ((mark_ranges_used_ & bit) == 0) {
+            mark_ranges_used_ |= bit;
+            return r;
+        }
+    }
+    return kNoMarkRange;
+}
+
+void VkBackend::defer_free_mark_range(uint32_t range)
+{
+    if (range >= kMarkRanges) return;
+    // As defer_free_persistent_secondary: drained once every frame that may write it is done.
+    const uint32_t target_slot = (recording_slot_ + kFrameOverlap - 1) % kFrameOverlap;
+    frame_sync_[target_slot].deferred_mark_frees.push_back(range);
 }
 
 void VkBackend::begin_gpu_timer(const char* label)
@@ -3039,9 +3125,46 @@ void VkBackend::resolve_gpu_timings(uint32_t slot)
         const char* lbl = ts.labels[i] ? ts.labels[i] : "";
         bool merged = false;
         for (auto& t : last_timings_) {
-            if (std::strcmp(t.label, lbl) == 0) { t.ms += ms; merged = true; break; }
+            if (!t.parent && std::strcmp(t.label, lbl) == 0) { t.ms += ms; merged = true; break; }
         }
-        if (!merged) last_timings_.push_back({lbl, ms});
+        if (!merged) last_timings_.push_back({lbl, ms, nullptr});
+    }
+
+    // The regions passes marked inside themselves: each from the mark before it, the first
+    // from the start of the pass it ran in, under that pass's label.
+    const MarkSlot& marks = mark_slots_[slot];
+    if (!mark_pool_ || !marks.mapped) return;
+    for (uint32_t i = 0; i < marks.count; ++i) {
+        const MarkedExecute& e = marks.executes[i];
+        if (e.region >= n) continue;
+        const char* parent = ts.labels[e.region] ? ts.labels[e.region] : "";
+        uint64_t before = stamps[2 * e.region];
+        for (uint32_t k = 0; k < e.count && k < kMarksPerBuffer; ++k) {
+            const uint64_t at = marks.mapped[kMarksPerBuffer * i + k];
+            const float ms = at > before ? static_cast<float>(static_cast<double>(at - before) * timestamp_period_ns_ * 1e-6) : 0.f;
+            before = at > before ? at : before;
+            const char* lbl = e.labels[k] ? e.labels[k] : "";
+            bool merged = false;
+            for (auto& t : last_timings_) {
+                if (t.parent && std::strcmp(t.parent, parent) == 0 && std::strcmp(t.label, lbl) == 0) {
+                    t.ms += ms;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                // After its pass and the regions of it listed already, so that they read in order.
+                size_t at_index = last_timings_.size();
+                for (size_t j = 0; j < last_timings_.size(); ++j) {
+                    if (!last_timings_[j].parent && std::strcmp(last_timings_[j].label, parent) == 0) {
+                        at_index = j + 1;
+                        while (at_index < last_timings_.size() && last_timings_[at_index].parent) ++at_index;
+                        break;
+                    }
+                }
+                last_timings_.insert(last_timings_.data() + at_index, GpuPassTiming{lbl, ms, parent});
+            }
+        }
     }
 }
 
@@ -3343,6 +3466,23 @@ void VkBackend::close_frame()
         // so the render thread never writes the shared composite state.
         surf_tex->set_vk_current_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         break;
+    }
+
+    // The marks this frame's recordings wrote, copied out once all of its work is done.
+    MarkSlot& ms = mark_slots_[recording_slot_];
+    if (mark_pool_ && ms.count != 0u) {
+        for (uint32_t i = 0; i < ms.count; ++i) {
+            const MarkedExecute& e = ms.executes[i];
+            vkCmdCopyQueryPoolResults(sync.command_buffer, mark_pool_, e.range * kMarksPerBuffer, e.count, ms.readback,
+                                      sizeof(uint64_t) * kMarksPerBuffer * i, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        }
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(sync.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
     }
 
     // Primary is left open; submit_frame appends the present blit then ends it.

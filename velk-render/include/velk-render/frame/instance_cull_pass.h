@@ -1422,15 +1422,12 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
     // not there. Its pages are swept every frame, so a new segment's are free on the next.
     if (!state.cuts.empty() && ensure_light_pool(state.light_pool, *arena, ctx.backend->device_memory_bytes(), ctx.backend->compute_fill_threads())) {
         LightPool& pool = state.light_pool;
-        // Its budget in rays, by what the view's trace took: its passes' GPU time, the one values'
-        // and the points'.
-        const char* trace_passes[2] = {state.chosen_by_other ? "other:deferred.light_trace" : "deferred.light_trace",
-                                       state.chosen_by_other ? "other:deferred.light_points" : "deferred.light_points"};
+        // Its budget in rays, by what the view's trace took: the GPU time of its pass, which traces
+        // the one values and the points.
+        const char* trace_pass = state.chosen_by_other ? "other:deferred.light_trace" : "deferred.light_trace";
         float trace_ms = 0.f;
         for (const auto& t : ctx.backend->last_gpu_timings()) {
-            if (std::strcmp(t.label, trace_passes[0]) == 0 || std::strcmp(t.label, trace_passes[1]) == 0) {
-                trace_ms += t.ms;
-            }
+            if (!t.parent && std::strcmp(t.label, trace_pass) == 0) trace_ms += t.ms;
         }
         adjust_light_rays(pool, *arena, trace_ms, state.light_trace_ms);
         if (pool.segments.empty()) {
@@ -1972,6 +1969,8 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
         // the culling's work is compute, clears and copies, and indirect dispatches.
         constexpr GpuWork kCullWork = GpuWork::Compute | GpuWork::Transfer | GpuWork::Indirect;
         const auto order = [&]() { cmd->record_barrier(kCullWork, kCullWork); };
+        // With partitions to choose, the pass times its choosing, its trees for rays and the rest.
+        bool timed = false;
 
         const bool together = state.together_items != 0;
         const auto together_word = together ? static_cast<uint32_t>(state.together.offset() / sizeof(uint32_t)) : 0u;
@@ -2152,6 +2151,8 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 choose(job, 1u);
             }
             order();
+            cmd->record_timestamp("choose");
+            timed = true;
             // Then the trees for rays over the partitions that chose again: those with records past
             // kRaySortMax that the cut's queue of long lists has room for are queued for it, which
             // starts each frame empty, and scanned, sorted and built after it.
@@ -2317,6 +2318,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                 dispatch(top_pipeline.get(), &top_word, sizeof(top_word), 1u);
             }
             order();
+            cmd->record_timestamp("trees");
 
             // The pages no page table names are free again, for the next frame's choosing, and
             // the passes over the pools' records go up to the last page in use.
@@ -2454,6 +2456,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                         kInstanceCountOffset, sizeof(uint32_t));
             }
         }
+        if (timed) cmd->record_timestamp("draws");
 
         cmd->pop_label();
         cmd->end_recording();

@@ -184,6 +184,9 @@ struct GpuPassTiming
 {
     const char* label = ""; ///< Pass name (static literal, never freed).
     float ms = 0.f;         ///< GPU duration in milliseconds.
+    /// For a region a pass timed inside itself (IGpuCommandBuffer::record_timestamp), the
+    /// pass's label; its time is part of the pass's, so totals add only entries without one.
+    const char* parent = nullptr;
 };
 
 

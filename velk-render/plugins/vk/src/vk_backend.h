@@ -240,6 +240,8 @@ private:
         /// fence has fired — guarantees kFrameOverlap frames of
         /// in-flight grace before vkFreeCommandBuffers runs.
         ::velk::vector<::VkCommandBuffer> deferred_persistent_frees;
+        /// Mark ranges (mark_pool_) freed with their recordings, released the same way.
+        ::velk::vector<uint32_t> deferred_mark_frees;
         /// Source of this frame's queued buffer writes. Per-slot because the
         /// GPU reads it until the slot's fence fires.
         ::velk::IGpuBuffer::Ptr write_staging;
@@ -494,6 +496,40 @@ private:
         const char* labels[kMaxTimedPasses] = {};
     };
     TimerSlot timer_slots_[kFrameOverlap];
+
+    /// Timestamps passes write inside their own command buffers (record_timestamp). A
+    /// recording that marks takes a range of kMarksPerBuffer queries in `mark_pool_` and keeps
+    /// it until it is destroyed; a recording replays every frame, so every execute resets its
+    /// range first, and close_frame copies the frame's marks into the slot's readback buffer.
+    /// One bit a range in `mark_ranges_used_`.
+    static constexpr uint32_t kMarksPerBuffer = 8;
+    static constexpr uint32_t kMarkRanges = 64;
+    static constexpr uint32_t kMaxMarkedExecutes = 16; ///< Executes with marks a frame.
+    static constexpr uint32_t kNoMarkRange = 0xFFFFFFFFu;
+    VkQueryPool mark_pool_ = VK_NULL_HANDLE;
+    uint64_t mark_ranges_used_ = 0;
+    /// An execute of a recording with marks: its range, how many it marked, their labels, and
+    /// the timed region it ran in (kMaxTimedPasses for none).
+    struct MarkedExecute
+    {
+        uint32_t range = 0;
+        uint32_t count = 0;
+        uint32_t region = 0;
+        const char* labels[kMarksPerBuffer] = {};
+    };
+    struct MarkSlot
+    {
+        uint32_t count = 0;
+        MarkedExecute executes[kMaxMarkedExecutes];
+        VkBuffer readback = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        const uint64_t* mapped = nullptr;
+    };
+    MarkSlot mark_slots_[kFrameOverlap];
+    /// A free range, marked used; kNoMarkRange when all are taken.
+    uint32_t take_mark_range();
+    /// Frees @p range once every frame that may still write it has completed.
+    void defer_free_mark_range(uint32_t range);
 
     /// Last fully-resolved frame's per-pass durations, aggregated by
     /// label. Written at `begin_frame`, read by the overlay. Main thread.

@@ -507,6 +507,7 @@ void Application::tick_overlays(double cpu_time, double frame_time,
     constexpr long kAutoGpuStatsSkipFrames = 60;
     if (auto_gpu_stats_ && presented_frames_ > kAutoGpuStatsSkipFrames) {
         for (const auto& timing : gpu_timings) {
+            if (timing.parent) continue;
             const string_view label(timing.label, std::strlen(timing.label));
             AutoGpuPass* found = nullptr;
             for (auto& pass : auto_gpu_samples_) {
@@ -534,9 +535,12 @@ void Application::tick_overlays(double cpu_time, double frame_time,
             double avg_cpu_ms = ov.cpu_time_accum / static_cast<double>(ov.frame_count) * 1000.0;
             double avg_frame_ms = ov.frame_time_accum / static_cast<double>(ov.frame_count) * 1000.0;
 
-            // Real GPU total = sum of the measured per-pass durations.
+            // Real GPU total = sum of the measured per-pass durations; a pass's own regions are
+            // part of its time.
             float gpu_total = 0.f;
-            for (const auto& t : gpu_timings) gpu_total += t.ms;
+            for (const auto& t : gpu_timings) {
+                if (!t.parent) gpu_total += t.ms;
+            }
 
             // Formats into `buf` and appends what fits to `text`.
             string text;
@@ -547,7 +551,7 @@ void Application::tick_overlays(double cpu_time, double frame_time,
             add(std::snprintf(buf, sizeof(buf), "%.0f fps\nframe %.3f ms\ncpu %.3f ms\ngpu %.3f ms",
                               fps, avg_frame_ms, avg_cpu_ms, static_cast<double>(gpu_total)));
             for (const auto& t : gpu_timings) {
-                text.append("\n  ");
+                text.append(t.parent ? "\n      " : "\n  ");
                 text.append(t.label);
                 add(std::snprintf(buf, sizeof(buf), " %.2f", static_cast<double>(t.ms)));
             }

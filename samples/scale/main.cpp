@@ -818,6 +818,7 @@ struct PassSamples
 void record_gpu_timings(velk::vector<PassSamples>& passes, velk::array_view<const velk::GpuPassTiming> timings)
 {
     for (const auto& timing : timings) {
+        if (timing.parent) continue;
         PassSamples* found = nullptr;
         for (auto& pass : passes) {
             if (std::strcmp(pass.label, timing.label) == 0) {

@@ -198,6 +198,12 @@ public:
     /// the graph orders passes by what they declare (IRenderPass::waits).
     virtual void record_barrier(GpuWork before, GpuWork after) = 0;
 
+    /// Ends a timed region of the pass, from the previous call (or the pass's start) to the
+    /// work recorded so far, labeled @p label: it shows in the backend's GPU timings under the
+    /// pass's own. Adds no barrier. @p label must outlive the recording (a static literal).
+    /// Only a few marks a pass are kept; ones past that are ignored.
+    virtual void record_timestamp(const char* label) = 0;
+
     /// Copy @p size bytes between buffers.
     virtual void record_copy_buffer(IGpuBuffer* src, uint64_t src_offset, IGpuBuffer* dst, uint64_t dst_offset,
                                     uint64_t size) = 0;

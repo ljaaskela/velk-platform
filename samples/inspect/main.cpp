@@ -245,7 +245,9 @@ constexpr const char* kTimingsPath = INSPECT_REFERENCE_DIR "/timings.tsv";
 double frame_ms(velk::IRenderBackend& backend)
 {
     double ms = 0.0;
-    for (const auto& t : backend.last_gpu_timings()) ms += t.ms;
+    for (const auto& t : backend.last_gpu_timings()) {
+        if (!t.parent) ms += t.ms;
+    }
     return ms;
 }
 
@@ -532,8 +534,15 @@ int main(int argc, char* argv[])
             // The last frame's passes added to `into`, and `into` as averages over `frames`.
             const auto add_passes = [&](velk::vector<inspect::PassTime>& into) {
                 for (const auto& t : backend->last_gpu_timings()) {
-                    auto found = std::find_if(into.begin(), into.end(), [&](const inspect::PassTime& p) { return p.name == t.label; });
-                    if (found == into.end()) into.push_back({velk::string(t.label), double(t.ms)});
+                    // A pass's own regions by the pass's name and theirs.
+                    velk::string name;
+                    if (t.parent) {
+                        name.append(t.parent);
+                        name.append("/");
+                    }
+                    name.append(t.label);
+                    auto found = std::find_if(into.begin(), into.end(), [&](const inspect::PassTime& p) { return p.name == name; });
+                    if (found == into.end()) into.push_back({name, double(t.ms)});
                     else found->ms += t.ms;
                 }
             };
@@ -1401,7 +1410,9 @@ int main(int argc, char* argv[])
                 };
                 velk::vector<Pass> passes;
                 if (frame_backend) {
-                    for (const auto& t : frame_backend->last_gpu_timings()) passes.push_back({t.label, double(t.ms)});
+                    for (const auto& t : frame_backend->last_gpu_timings()) {
+                        if (!t.parent) passes.push_back({t.label, double(t.ms)});
+                    }
                 }
                 std::sort(passes.begin(), passes.end(), [](const Pass& a, const Pass& b) { return a.ms > b.ms; });
                 char top[256] = "";

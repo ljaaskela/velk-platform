@@ -1626,6 +1626,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     // One dispatch of a chain: of groups_x by groups_y groups, or with args_word one whose size
     // the culling arena holds at that word. Each after the first reads what the one before wrote.
+    // With a mark, the pass's time up to the end of this step shows under that label.
     struct Step
     {
         const IGpuPipeline::Ptr* used;
@@ -1634,6 +1635,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         uint32_t groups_x;
         uint32_t groups_y;
         uint32_t args_word;
+        const char* mark = nullptr;
     };
     // The chain as one pass: the claim; the search and the claim again; the trace.
     const auto emit_chain = [&](IRenderPass::Ptr& pass, const char* name, const char* label, bool reads_pixels,
@@ -1662,6 +1664,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
                 } else {
                     cmd->record_dispatch(dc);
                 }
+                if (s.mark) cmd->record_timestamp(s.mark);
                 rec.held.push_back(*s.used);
             }
             cmd->pop_label();
@@ -1771,8 +1774,8 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         emit_chain(vs.light_trace_pass, view_pass_name(other, "deferred.light_trace", "other:deferred.light_trace"),
                    "DeferredPath: light trace", false,
                    {{&args_pipeline, &trace_pc, sizeof(trace_pc), 1u, 1u, 0u},
-                    {&trace_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolTraceArgs},
-                    {&points_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolPointArgs}});
+                    {&trace_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolTraceArgs, "one values"},
+                    {&points_pipeline, &trace_pc, sizeof(trace_pc), 0u, 0u, pool.word() + kLightPoolPointArgs, "points"}});
     }
 }
 
@@ -2582,11 +2585,13 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         dispatch(*cmd, tiles_pipeline, (tiles_x + 7u) / 8u, (tiles_y + 7u) / 8u);
         // The softening takes its size and its tiles from what the tiles wrote.
         cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
+        cmd->record_timestamp("lights and tiles");
         DispatchCall dc{};
         dc.pipeline = soften_pipeline.get();
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(base + kShadowArgs) * sizeof(uint32_t));
+        cmd->record_timestamp("softening");
         cmd->pop_label();
         cmd->end_recording();
         rec.cmd = std::move(cmd);

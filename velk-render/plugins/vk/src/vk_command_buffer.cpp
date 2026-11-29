@@ -30,6 +30,10 @@ VkCommandBuffer::~VkCommandBuffer()
         backend_->defer_free_persistent_secondary(cmd_);
         cmd_ = VK_NULL_HANDLE;
     }
+    if (mark_range_ != VkBackend::kNoMarkRange && backend_ != nullptr) {
+        backend_->defer_free_mark_range(mark_range_);
+        mark_range_ = VkBackend::kNoMarkRange;
+    }
 }
 
 void VkCommandBuffer::init(VkBackend* backend)
@@ -52,6 +56,7 @@ void VkCommandBuffer::begin_recording()
         }
     }
     RENDER_LOG("vk.cmdbuf.begin_recording this=%p cb=%p", (void*)this, (void*)cmd_);
+    mark_count_ = 0;
 
     // Pool created with RESET_COMMAND_BUFFER_BIT, so vkBeginCommandBuffer
     // implicitly resets the buffer on a re-begin.
@@ -161,6 +166,19 @@ void VkCommandBuffer::record_barrier(::velk::GpuWork before, ::velk::GpuWork aft
 {
     if (cmd_ == VK_NULL_HANDLE) return;
     VkBackend::cmd_barrier(cmd_, before, after);
+}
+
+void VkCommandBuffer::record_timestamp(const char* label)
+{
+    static_assert(kMaxMarks == VkBackend::kMarksPerBuffer, "a recording's marks fill its range");
+    if (cmd_ == VK_NULL_HANDLE || !backend_ || !backend_->mark_pool_ || mark_count_ >= kMaxMarks) return;
+    if (mark_range_ == VkBackend::kNoMarkRange) {
+        mark_range_ = backend_->take_mark_range();
+        if (mark_range_ == VkBackend::kNoMarkRange) return;
+    }
+    vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, backend_->mark_pool_,
+                        mark_range_ * kMaxMarks + mark_count_);
+    mark_labels_[mark_count_++] = label ? label : "";
 }
 
 void VkCommandBuffer::record_copy_buffer(::velk::IGpuBuffer* src, uint64_t src_offset, ::velk::IGpuBuffer* dst,
