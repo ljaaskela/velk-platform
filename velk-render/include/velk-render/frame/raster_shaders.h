@@ -82,7 +82,6 @@ VELK_VISIBILITY_OUT
 )" VELK_TRACE_FRAGMENT_GLSL R"(
 void main()
 {
-    velk_fragment_check(root.draw_base);
     velk_trace_fragment(root.draw_base, 2u);
     VELK_WRITE_VISIBILITY(root);
 }
@@ -103,7 +102,6 @@ void velk_visual_discard();
 
 void main()
 {
-    velk_fragment_check(root.draw_base);
     velk_trace_fragment(root.draw_base, 0u);
     velk_visual_discard();
     velk_trace_fragment(root.draw_base, 2u);
@@ -124,7 +122,6 @@ void velk_visual_discard();
 
 void main()
 {
-    velk_fragment_check(root.draw_base);
     GlobalData globals = velk_global_data(root);
     velk_trace_fragment(root.draw_base, 0u);
     velk_visual_discard();

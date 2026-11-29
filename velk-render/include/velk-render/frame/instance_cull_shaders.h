@@ -13,10 +13,6 @@ namespace velk {
 // The trace's shader side (kTraceNone and the rest above). The shader declares cull_words.
 #include <velk-render/glsl/trace.inc>
 
-// The GPU check's compute side (kGpuCheckWords, the sites in velk.glsl). The shader declares
-// cull_words and sets g_check.
-#include <velk-render/glsl/gpu_check.inc>
-
 // Where a cut's parts are. The shader declares cull_words.
 #include <velk-render/glsl/cut.inc>
 

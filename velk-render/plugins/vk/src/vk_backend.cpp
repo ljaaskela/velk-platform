@@ -666,9 +666,6 @@ bool VkBackend::create_device()
     // light they read.
     fragment_stores_supported_ = available.fragmentStoresAndAtomics == VK_TRUE;
     features2.features.fragmentStoresAndAtomics = fragment_stores_supported_ ? VK_TRUE : VK_FALSE;
-    // Likewise vertex shaders, for the GPU check of what they read (VELK_GPU_CHECK=1).
-    vertex_stores_supported_ = available.vertexPipelineStoresAndAtomics == VK_TRUE;
-    features2.features.vertexPipelineStoresAndAtomics = vertex_stores_supported_ ? VK_TRUE : VK_FALSE;
     // VELK_ROBUST_BUFFER_ACCESS=1 keeps shaders' accesses through descriptors within their
     // buffers (robustBufferAccess), where the device has it also for descriptors updated after
     // binding, as these are: out of range, an access cannot reach other memory. For telling an
@@ -1777,15 +1774,6 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
     } else {
         bindless_index = next_bindless_index_++;
     }
-    {
-        std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
-        if (bindless_index < kMaxBindlessTextures) {
-            bindless_live_[bindless_index / 32u] |= 1u << (bindless_index % 32u);
-        } else if (!bindless_overflow_logged_) {
-            bindless_overflow_logged_ = true;
-            VELK_LOG(E, "VkBackend: bindless texture slot %u past the %u there are", bindless_index, kMaxBindlessTextures);
-        }
-    }
 
     // An integer format cannot be filtered: its sampler takes the nearest texel.
     SamplerDesc sampler = desc.sampler;
@@ -2459,9 +2447,6 @@ void VkBackend::defer_destroy_gpu_texture(IGpuTexture* texture,
         completion_marker,
     };
     std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
-    if (entry.bindless_index < kMaxBindlessTextures) {
-        bindless_live_[entry.bindless_index / 32u] &= ~(1u << (entry.bindless_index % 32u));
-    }
     deferred_gpu_textures_.push_back(entry);
 }
 
@@ -2529,14 +2514,6 @@ IGpuTexture::Ptr VkBackend::create_depth_attachment_texture(
                        /*format=*/PixelFormat::RGBA8 /*placeholder*/,
                        SamplerDesc{});
     return tex;
-}
-
-void VkBackend::get_bindless_live(uint32_t* words, uint32_t count)
-{
-    std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
-    for (uint32_t i = 0; i < count; ++i) {
-        words[i] = i < kMaxBindlessTextures / 32u ? bindless_live_[i] : 0u;
-    }
 }
 
 void VkBackend::drain_deferred_textures()

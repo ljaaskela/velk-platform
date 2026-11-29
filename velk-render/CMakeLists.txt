@@ -200,7 +200,6 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/deferred_push_constants.glsl
     shaders/depth_pyramid_compute.glsl
     shaders/fragment_triangle.glsl
-    shaders/gpu_check.glsl
     shaders/instance_cluster_fill.glsl
     shaders/instance_cluster_runs.glsl
     shaders/instance_cull_compute.glsl

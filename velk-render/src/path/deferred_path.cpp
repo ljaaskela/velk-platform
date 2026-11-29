@@ -62,20 +62,6 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     if (vsrc.empty()) {
         vsrc = ext::element_vertex_src;
     }
-    // The GPU check of what the vertex shader reads (VELK_VERTEX_CHECK in velk.glsl), where
-    // vertex shaders can write buffers: said after the #version line.
-    auto backend = ctx.backend();
-    string checked_vsrc;
-    if (gpu_check_from_env() && backend && backend->supports_vertex_stores()) {
-        const size_t version = vsrc.find(string_view("#version"));
-        const size_t line_end = version != string_view::npos ? vsrc.find('\n', version) : string_view::npos;
-        if (line_end != string_view::npos) {
-            checked_vsrc.append(string_view(vsrc.data(), line_end + 1));
-            checked_vsrc.append(string_view("#define VELK_VERTEX_CHECK 1\n"));
-            checked_vsrc.append(string_view(vsrc.data() + line_end + 1, vsrc.size() - line_end - 1));
-            vsrc = string_view(checked_vsrc);
-        }
-    }
     const string_view discard_src =
         shader_source_ptr ? shader_source_ptr->get_source(shader_role::kDiscard) : string_view{};
     const float threshold = !eval_src.empty() && !eval_fn.empty() ? mat->get_discard_threshold() : 0.f;
@@ -111,8 +97,8 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
         composed.append(discard_src);
     }
     // The culling's trace notes fragments where fragment shaders can write buffers
-    // (VELK_TRACE_FRAGMENT_GLSL), and the GPU check what they read (VELK_FRAGMENT_CHECK): said
-    // after the #version line.
+    // (VELK_TRACE_FRAGMENT_GLSL): said after the #version line.
+    auto backend = ctx.backend();
     if (backend && backend->supports_fragment_stores()) {
         const size_t version = composed.find(string_view("#version"));
         const size_t line_end = version != string::npos ? composed.find('\n', version) : string::npos;
@@ -120,9 +106,6 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
             string with;
             with.append(string_view(composed.data(), line_end + 1));
             with.append(string_view("#define VELK_FRAGMENT_STORES 1\n"));
-            if (gpu_check_from_env()) {
-                with.append(string_view("#define VELK_FRAGMENT_CHECK 1\n"));
-            }
             with.append(string_view(composed.data() + line_end + 1, composed.size() - line_end - 1));
             composed = std::move(with);
         }
@@ -954,7 +937,6 @@ void DeferredPath::build_passes(IViewEntry& entry,
     CutDrawWords cut_draw_words = instance_cut_draw_words(vs.instance_cull);
     if (cut_draw_words.quads_word != vs.cut_draw_words.quads_word
         || cut_draw_words.quad_capacity != vs.cut_draw_words.quad_capacity
-        || cut_draw_words.check_word != vs.cut_draw_words.check_word
         || cut_draw_words.own_records.size() != vs.cut_draw_words.own_records.size()
         || !std::equal(cut_draw_words.own_records.begin(), cut_draw_words.own_records.end(),
                        vs.cut_draw_words.own_records.begin())
