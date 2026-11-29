@@ -1787,8 +1787,15 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
         }
     }
 
+    // An integer format cannot be filtered: its sampler takes the nearest texel.
+    SamplerDesc sampler = desc.sampler;
+    if (desc.format == PixelFormat::RG32UI) {
+        sampler.mag_filter = SamplerFilter::Nearest;
+        sampler.min_filter = SamplerFilter::Nearest;
+        sampler.mipmap_mode = SamplerMipmapMode::Nearest;
+    }
     VkDescriptorImageInfo sampler_info{};
-    sampler_info.sampler = get_or_create_sampler(desc.sampler);
+    sampler_info.sampler = get_or_create_sampler(sampler);
     sampler_info.imageView = view;
     sampler_info.imageLayout = initial_layout;
 

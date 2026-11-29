@@ -30,15 +30,12 @@ Light velk_light_at(uint index)
 vec3 env_miss_color_lod(vec3 rd, float lod)
 {
     if (pc.env_texture_id == 0u) return vec3(0.0);
-    const float PI = 3.14159265358979323846;
     vec2 params = pc.env_params;
     float c = cos(params.y);
     float s = sin(params.y);
     vec3 dir = vec3(c * rd.x + s * rd.z, rd.y, -s * rd.x + c * rd.z);
-    float u = atan(dir.z, dir.x) / (2.0 * PI) + 0.5;
-    float v = asin(clamp(dir.y, -1.0, 1.0)) / PI + 0.5;
     return textureLod(velk_textures[nonuniformEXT(pc.env_texture_id)],
-                      vec2(u, v), lod).rgb * params.x;
+                      velk_equirect_uv(dir), lod).rgb * params.x;
 }
 
 vec3 env_miss_color(vec3 rd) { return env_miss_color_lod(rd, 0.0); }

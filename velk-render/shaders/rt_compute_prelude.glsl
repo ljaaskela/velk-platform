@@ -201,11 +201,8 @@ float velk_eval_shadow(uint tech_id, uint light_idx, vec3 world_pos, vec3 world_
 // y = rotation_rad) ride the push constant inline (pc.env_params).
 vec3 env_miss_color(vec3 rd) {
     if (pc.env.x == 0u) return vec3(0.0);
-    const float PI = 3.14159265358979323846;
     float c = cos(pc.env_params.y);
     float s = sin(pc.env_params.y);
     vec3 dir = vec3(c * rd.x + s * rd.z, rd.y, -s * rd.x + c * rd.z);
-    float u = atan(dir.z, dir.x) / (2.0 * PI) + 0.5;
-    float v = asin(clamp(dir.y, -1.0, 1.0)) / PI + 0.5;
-    return velk_texture(pc.env.y, vec2(u, v)).rgb * pc.env_params.x;
+    return velk_texture(pc.env.y, velk_equirect_uv(dir)).rgb * pc.env_params.x;
 }

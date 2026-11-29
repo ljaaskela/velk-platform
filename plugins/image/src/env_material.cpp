@@ -74,9 +74,7 @@ MaterialEval velk_eval_env(EvalContext ctx)
                     ctx.ray_dir.y,
                     -s * ctx.ray_dir.x + c * ctx.ray_dir.z);
 
-    float u = atan(dir.z, dir.x) / (2.0 * PI) + 0.5;
-    float v = asin(clamp(dir.y, -1.0, 1.0)) / PI + 0.5;
-    vec3 rgb = velk_texture(ctx.texture_id, vec2(u, v)).rgb;
+    vec3 rgb = velk_texture(ctx.texture_id, velk_equirect_uv(dir)).rgb;
 
     MaterialEval e = velk_default_material_eval();
     e.color = vec4(rgb * d.params.x, 1.0);

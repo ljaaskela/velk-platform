@@ -213,6 +213,16 @@ mat4 velk_sized_world(mat4 world, vec3 offset, vec3 size)
 }
 
 )"
+R"(
+// Where unit direction `dir` is in an equirectangular image: u around the vertical axis, v up
+// it. Straight up or down, where the angle around has no value, u is 0.5.
+vec2 velk_equirect_uv(vec3 dir)
+{
+    float around = dir.x == 0.0 && dir.z == 0.0 ? 0.0 : atan(dir.z, dir.x);
+    return vec2(around / 6.28318531 + 0.5, asin(clamp(dir.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+}
+
+)"
 // Frame-invariant per-view globals, bound at set = 1 slot 2 and read by index
 // in every stage (graphics via velk_global_data(root), compute via the
 // per-source VELK_GLOBALS macro). Declared once here: set = 1 is visible to
