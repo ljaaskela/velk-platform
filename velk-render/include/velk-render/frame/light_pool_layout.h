@@ -319,7 +319,15 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
     X(SumWalkReflect, SUM_WALK_REFLECT, 210)     /* likewise the reflection trace's: six words */                    \
     X(SumReflectScreen, SUM_REFLECT_SCREEN, 216) /* summed: the reflection trace's rays the screen answered */       \
     X(WalkDropped, WALK_DROPPED, 217)           /* entries the walks of the trace, probes and reflections dropped for a full stack, until the log */ \
-    X(HeaderEnd, HEADER_END, 218)
+    X(Replay, REPLAY, 218)                      /* pixels the claim listed to claim again after the search this frame, \
+                                                    past its room too: past it the claim again covers the screen */ \
+    X(ReplayBlended, REPLAY_BLENDED, 219)       /* and blended fragments, past their room too */                    \
+    X(ReplayArgs, REPLAY_ARGS, 220)             /* the claim again's dispatch arguments: three words */             \
+    X(ReplayWord, REPLAY_WORD, 223)             /* the word of the pixels' list (kLightReplayCapacity words) */     \
+    X(ReplayBlendedWord, REPLAY_BLENDED_WORD, 224) /* the word of the fragments' (kLightReplayBlendedWords a fragment) */ \
+    X(SumReplay, SUM_REPLAY, 225)               /* summed for the log: pixels and fragments claimed again, frames that \
+                                                    covered the screen, fragments past their room: four words */     \
+    X(HeaderEnd, HEADER_END, 229)
 
 /// The debug block, a region of its own made only while VELK_LIGHT_READ names pixels (its word in
 /// the pool's DEBUG): each word's name in C++ (kLightDebug, then the first name) and in the shaders
@@ -372,6 +380,13 @@ inline constexpr uint32_t kLightTraceWords = kTraceEntryWords;
 /// of rays they wait for a later frame.
 inline constexpr uint32_t kLightPointCapacity = 65536;  ///< Mirrors VELK_LIGHT_POINT_CAPACITY.
 inline constexpr uint32_t kLightPointLists = 3;         ///< Mirrors VELK_LIGHT_LISTS.
+/// Pixels the claim lists a frame to claim again after the search, a word each: those whose record
+/// or piece the search lays out or makes. Past it the claim again covers the screen.
+inline constexpr uint32_t kLightReplayCapacity = 131072;  ///< Mirrors VELK_LIGHT_REPLAY_CAPACITY.
+/// Blended fragments it lists likewise, and their words a fragment; past it they claim again on
+/// the next frame.
+inline constexpr uint32_t kLightReplayBlendedCapacity = 32768;  ///< Mirrors VELK_LIGHT_REPLAY_BLENDED_CAPACITY.
+inline constexpr uint32_t kLightReplayBlendedWords = 7;         ///< Mirrors VELK_LIGHT_REPLAY_BLENDED_WORDS.
 inline constexpr uint32_t kLightPointWords = kPointEntryWords;
 /// The light trace's budget in rays a frame to start with, which all of the frame's light work
 /// shares by priority (velk_points_trace_point); what does not fit waits for a later frame.

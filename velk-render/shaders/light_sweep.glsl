@@ -81,6 +81,8 @@ void main()
             light_words.data[pool + VELK_POOL_RECORDS_ONE_VALUE] = 0u;
             light_words.data[pool + VELK_POOL_PAGES_TAKEN] = 0u;
             light_words.data[pool + VELK_POOL_SEARCHED] = 0u;
+            light_words.data[pool + VELK_POOL_REPLAY] = 0u;
+            light_words.data[pool + VELK_POOL_REPLAY_BLENDED] = 0u;
         }
         return;
     }

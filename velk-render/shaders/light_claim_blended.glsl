@@ -13,7 +13,6 @@ layout(push_constant, std430) uniform VelkPC {
     uint pool_word;
     float light_pixels;
     uint lights;
-    uint again;
 } pc;
 
 #define VELK_LIGHT_WORDS light_words
@@ -45,13 +44,37 @@ mat4 velk_claim_world(VelkDrawData d, uvec2 ids)
     ElementInstance inst = velk_draw_instance(d, velk_ids_slot(d, ids));
     return velk_sized_world(inst.world_matrix, inst.offset.xyz, inst.size.xyz);
 }
+// A fragment is never claimed again in its own pass: the light claim's dispatch after the search
+// claims those it lists (light_claim_src).
+bool g_light_replay = false;
+bool g_replay_listed = false;
+void velk_light_replay_later();
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_LIST_GLSL
 #velk_include VELK_LIGHT_CLAIM_GLSL
+
+// Lists the fragment to be claimed again after the search, once, with what its claim read of
+// itself: its ids, weights, triangle's longest edge and distance. Past the list's room it claims
+// again on the next frame.
+void velk_light_replay_later()
+{
+    if (g_replay_listed) return;
+    g_replay_listed = true;
+    uint index = atomicAdd(light_words.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED], 1u);
+    if (index >= VELK_LIGHT_REPLAY_BLENDED_CAPACITY) return;
+    uint at = light_words.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED_WORD] + index * VELK_LIGHT_REPLAY_BLENDED_WORDS;
+    light_words.data[at] = g_ids.x;
+    light_words.data[at + 1u] = g_ids.y;
+    light_words.data[at + 2u] = floatBitsToUint(g_weights.x);
+    light_words.data[at + 3u] = floatBitsToUint(g_weights.y);
+    light_words.data[at + 4u] = floatBitsToUint(g_weights.z);
+    light_words.data[at + 5u] = floatBitsToUint(g_longest);
+    light_words.data[at + 6u] = floatBitsToUint(length(v_rel_pos));
+}
 void main()
 {
     // A helper invocation's atomics give nothing back to go by.
-    if (gl_HelperInvocation || velk_light_claim_idle()) return;
+    if (gl_HelperInvocation) return;
     VelkDrawData d = velk_draw_data.data[pc.draw_base];
     g_ids = uvec2(pc.draw_base + 1u, (v_instance << d.triangle_bits) | uint(gl_PrimitiveID));
     uint record = velk_ids_record(d, g_ids);

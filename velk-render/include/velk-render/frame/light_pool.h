@@ -71,7 +71,9 @@ inline bool ensure_light_pool(LightPool& pool, IGpuArena& arena, uint64_t device
     const uint64_t trace_word = split_word + uint64_t(kLightSplitCapacity) * kLightSplitWords;
     const uint64_t points_word = trace_word + uint64_t(kLightTraceCapacity) * kLightTraceWords;
     const uint64_t point_list_words = uint64_t(kLightPointCapacity) * kLightPointWords;
-    const uint64_t words = points_word + kLightPointLists * point_list_words;
+    const uint64_t replay_word = points_word + kLightPointLists * point_list_words;
+    const uint64_t replay_blended_word = replay_word + kLightReplayCapacity;
+    const uint64_t words = replay_blended_word + uint64_t(kLightReplayBlendedCapacity) * kLightReplayBlendedWords;
     pool.header = arena.alloc(words * sizeof(uint32_t));
     if (!pool.header.valid()) {
         return false;
@@ -90,6 +92,8 @@ inline bool ensure_light_pool(LightPool& pool, IGpuArena& arena, uint64_t device
     initial[kLightPoolUntracedPointsWord] = base + static_cast<uint32_t>(points_word);
     initial[kLightPoolCoarsePointsWord] = base + static_cast<uint32_t>(points_word + point_list_words);
     initial[kLightPoolFinePointsWord] = base + static_cast<uint32_t>(points_word + 2u * point_list_words);
+    initial[kLightPoolReplayWord] = base + static_cast<uint32_t>(replay_word);
+    initial[kLightPoolReplayBlendedWord] = base + static_cast<uint32_t>(replay_blended_word);
     // A development aid: VELK_LIGHT_READ=x,y;x,y;... names up to kLightReadPixels pixels whose
     // lighting terms the lighting writes and the log prints, in a debug block of its own made only
     // then (kLightPoolDebug).

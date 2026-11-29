@@ -1713,6 +1713,13 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                      h[kLightPoolSumPiecesFreed], h[kLightPoolSumPiecesUnread], h[kLightPoolSumPiecesMerged],
                      h[kLightPoolSumSplitsRefused]);
             clear(kLightPoolSumPiecesUnread, 2u);
+            // Claimed again after the search since the last log: the pixels and blended fragments
+            // whose record or piece it laid out or made, the frames whose pixels were past the
+            // list's room (the screen claimed again), and fragments past theirs (claimed a frame on).
+            VELK_LOG(I, "light claimed again: %u pixels, %u blended fragments; %u frames covered the screen, %u fragments "
+                        "past their room",
+                     h[kLightPoolSumReplay], h[kLightPoolSumReplay + 1u], h[kLightPoolSumReplay + 2u], h[kLightPoolSumReplay + 3u]);
+            clear(kLightPoolSumReplay, 4u);
             // What the culling arena holds: in use of its buffer, and this view's part of it.
             uint64_t cut_bytes = 0;
             for (const auto& c : state.cuts) cut_bytes += c.region.size();

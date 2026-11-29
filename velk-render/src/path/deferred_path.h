@@ -139,13 +139,13 @@ public:
         /// What the view's culling left for draws, which the visibility pass was recorded with.
         CutDrawWords cut_draw_words;
         IRenderPass::Ptr light_claim_pass;
-        /// The search, then the claim again for the records and pieces it made (light_claim_src).
+        /// The search: lays out the records the claim put on its list and makes the pieces it
+        /// asked for (light_search_src).
         IRenderPass::Ptr light_search_pass;
-        /// The claim over blended surfaces' fragments (light_claim_blended_src), before the search
-        /// and again after it: rebuilt with the transparent pass, or when the depth it tests
-        /// against or what it pushes changes.
+        /// The claim over blended surfaces' fragments (light_claim_blended_src), before the
+        /// search: rebuilt with the transparent pass, or when the depth it tests against or what
+        /// it pushes changes.
         IRenderPass::Ptr light_claim_blended_pass;
-        IRenderPass::Ptr light_claim_blended_again_pass;
         uint32_t light_claim_blended_recorded[3] = {};
         IGpuTexture* last_claim_blended_depth = nullptr;
         /// The light trace: its dispatches' sizes, then the one values, then the points.

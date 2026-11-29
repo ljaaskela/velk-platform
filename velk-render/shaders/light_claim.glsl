@@ -119,11 +119,16 @@ void velk_light_list_way(uint first, uvec3 corners, VelkLightRoot r, vec3 b, flo
         }
     }
 
-    if (pc.again != 0u) return;
+    // Claimed again after the search: what it made is listed above, and nothing more is asked for.
+    if (g_light_replay) return;
     if (way.spacing <= pc.light_pixels) return;
-    // Nothing under it yet: a piece without children, or the vertex points without a root.
+    // Nothing under it yet: a piece without children, or the vertex points without a root. A root
+    // another pixel asked for this frame is made by the search, whose points it then claims.
     if (on_piece && (way.depth >= VELK_PIECE_DEEPEST || light_words.data[piece_first + VELK_PIECE_CHILDREN] < pages)) return;
-    if (!on_piece && (root != VELK_LIGHT_NONE || tri_px <= 2.0 * pc.light_pixels)) return;
+    if (!on_piece && (root != VELK_LIGHT_NONE || tri_px <= 2.0 * pc.light_pixels)) {
+        if (root == VELK_LIGHT_PENDING) velk_light_replay_later();
+        return;
+    }
     uint level = on_piece ? way.root_level : velk_piece_root_level(tri_px, pc.light_pixels);
     uint next = on_piece ? way.depth + 1u : 0u;
     bool edge = velk_piece_spacing(next, level, root_px) < VELK_LIGHT_COARSE_PIECES * pc.light_pixels;
@@ -146,6 +151,9 @@ void velk_light_list_way(uint first, uvec3 corners, VelkLightRoot r, vec3 b, flo
     for (uint k = 0u; k + 1u < VELK_PIECE_LEVELS_AT_ONCE; ++k) path |= velk_piece_step(l) << (2u * k);
     path <<= VELK_SPLIT_PATH_SHIFT;
     if (edge) path |= VELK_LIGHT_SPLIT_EDGE;
+    // Whichever pixel's ask the split list takes, the pieces are made by the search, whose points
+    // this pixel claims after it.
+    velk_light_replay_later();
     if (on_piece) {
         uint before = atomicOr(light_words.data[piece_first + VELK_PIECE_READ], VELK_PIECE_ASKED);
         if ((before & VELK_PIECE_ASKED) == 0u) velk_light_split(way.piece, (depth << 8u) | path);
@@ -205,13 +213,6 @@ void velk_light_list_one(uint at, uint kind, uint target, uint instance, uint ta
     velk_light_trace(kind, target, instance, table, max(pc.lights, 1u));
 }
 
-// After the search, the claim again only when it laid records out or made pieces this frame.
-bool velk_light_claim_idle()
-{
-    return pc.again != 0u && light_words.data[pc.pool_word + VELK_POOL_SEARCHED] == 0u
-        && light_words.data[pc.pool_word + VELK_POOL_SPLITS] == 0u;
-}
-
 // Gives the record `record` that the pixel with ids `ids`, of draw `d`, shows its light, and
 // lists the points it reads.
 void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
@@ -234,13 +235,19 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
     }
 
     uint was = light_words.data[record + VELK_RECORD_LIGHT];
-    if (was == VELK_LIGHT_PENDING) return;
+    // On the search list from another pixel: laid out by the search, then claimed again.
+    if (was == VELK_LIGHT_PENDING) {
+        velk_light_replay_later();
+        return;
+    }
     uint instance = d.instances_base + velk_ids_slot(d, ids);
     // A whole mesh or a shape drawn by its own pass: one value, traced from the mesh's sphere, or
     // a shape without one from its instance's box.
     if (entry == 0xFFFFFFFFu) {
         if (was == VELK_LIGHT_NONE) {
+            // Its one value is listed when it is claimed again.
             atomicCompSwap(light_words.data[record + VELK_RECORD_LIGHT], VELK_LIGHT_NONE, VELK_LIGHT_ONE_VALUE);
+            velk_light_replay_later();
         } else {
             velk_light_list_one(record + VELK_RECORD_LIGHT, VELK_LIGHT_TRACE_MESH, record, instance,
                                 light_words.data[record + VELK_RECORD_MESH_TABLE], frame);
@@ -263,7 +270,10 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
     // Finer detail where a record of coarser detail had points (kLightInherit): its own laid out
     // from those (light_search_src), or a one value when it is small.
     if (velk_light_inherits(was)) {
-        if (pc.again != 0u) return;
+        if (g_light_replay) return;
+        // Whichever pixel takes it, its light is laid out by the search or is a one value, and
+        // this pixel claims it after the search.
+        velk_light_replay_later();
         if (atomicCompSwap(light_words.data[record + VELK_RECORD_LIGHT], was, VELK_LIGHT_PENDING) != was) return;
         if (vertices == 0u || across < pc.light_pixels) {
             light_words.data[record + VELK_RECORD_LIGHT] = VELK_LIGHT_ONE_VALUE;
@@ -282,9 +292,12 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
         return;
     }
 
-    // After the search, nothing more goes on the search list: those wait for the next frame.
+    // A first time: on the search list, which lays its points out after the claim; its pixels claim
+    // again after the search and list them, the coarse light it gets at once showing until they
+    // are traced.
     if (was == VELK_LIGHT_NONE) {
-        if (pc.again != 0u) return;
+        if (g_light_replay) return;
+        velk_light_replay_later();
         if (atomicCompSwap(light_words.data[record + VELK_RECORD_LIGHT], VELK_LIGHT_NONE, VELK_LIGHT_PENDING) != VELK_LIGHT_NONE) return;
         if (vertices == 0u || across < pc.light_pixels) {
             light_words.data[record + VELK_RECORD_LIGHT] = VELK_LIGHT_ONE_VALUE;
@@ -294,10 +307,12 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
         return;
     }
     // One value, grown to twice the light spacing: points. Else traced from its cluster's sphere.
-    if (pc.again != 0u || vertices == 0u || across < 2.0 * pc.light_pixels) {
+    // Claimed again after the search, nothing more goes on the search list: it waits for the next frame.
+    if (g_light_replay || vertices == 0u || across < 2.0 * pc.light_pixels) {
         velk_light_list_one(record + VELK_RECORD_LIGHT, VELK_LIGHT_TRACE_CLUSTER, record, instance, cluster, frame);
         return;
     }
+    velk_light_replay_later();
     if (atomicCompSwap(light_words.data[record + VELK_RECORD_LIGHT], was, VELK_LIGHT_PENDING) != was) return;
     velk_light_search(record, was, instance);
 }

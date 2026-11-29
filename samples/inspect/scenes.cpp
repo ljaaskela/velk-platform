@@ -653,6 +653,22 @@ void build_soft(SceneBuilder& b)
         {add_mesh(b, build_box(raw(b), {60.f, 60.f, 60.f}, 8, standard(0.75f, 0.75f, 0.75f)), from), from, {150.f, 0.f, 40.f}});
 }
 
+/// A rock of see-through glass, turned, stretched and set off to one side, on a ground under a
+/// point light and a dim sky: a blended mesh whose clusters rays see, claiming its light from its
+/// first frame.
+void build_blended(SceneBuilder& b)
+{
+    set_sky(b, "blended", 0.05f, 0.06f, 0.08f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    const velk::IMaterial::Ptr glass = velk::material::create_standard(velk::color{0.3f, 0.6f, 0.9f, 0.55f}, 0.f, 0.4f);
+    velk::Material options(interface_pointer_cast<velk::IObject>(glass));
+    options.options().set_alpha_mode(velk::AlphaMode::Blend);
+    velk::Trs rock = add_mesh(b, build_rock(raw(b), 70.f, 48, 24, glass), {60.f, 0.f, -40.f});
+    rock.set_rotation({20.f, 35.f, -15.f});
+    rock.set_scale({1.6f, 0.8f, 1.2f});
+    add_point(b, {-40.f, -180.f, 80.f}, velk::color{1.f, 0.96f, 0.88f, 1.f}, 1.f, 800.f);
+}
+
 /// A fence of thin boards under one sized point light and a dim sky, and a thin board moving
 /// across before the fence, then standing still: penumbras of thin blockers under a local light,
 /// following a thin mover.
@@ -1428,6 +1444,9 @@ const velk::vector<SceneSpec>& scenes()
         {"rank_swap", "posts lit by two equal sized point lights, one moving, and a weaker third, a box jumping across: lights changing rank",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_rank_swap, nullptr, false},
+        {"blended", "a turned, stretched rock of see-through glass under a point light: a blended mesh's clusters claiming their light from the first frame",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_blended, nullptr, false},
         {"soft", "a row of posts and a box moving through their shadows under a wide sun: soft shadows following a mover",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_soft},

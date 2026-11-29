@@ -1585,8 +1585,8 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         uint32_t ids_word, width, height, pool_word;
         float light_pixels;
         uint32_t lights;
-        uint32_t again;
         uint32_t position_id;
+        uint32_t mode;  // 0 the screen's pixels; after the search, 1 the dispatch of 2, which claims again
     };
     // What a first trace casts a ray a point to: the scene's lit lights, as many as a point has
     // slots. A dark light takes no slot (velk_light_slots_at), so no ray either.
@@ -1597,8 +1597,12 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         if (bright > 0.f) ++lit;
     }
     const uint32_t lights = std::min(lit, kLightSlots);
-    const PushC pc{pixel_ids_word(vs), vs.visibility_size.x, vs.visibility_size.y, pool.word(), kLightPixels, lights, 0u,
-                   vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos))};
+    const PushC pc{pixel_ids_word(vs), vs.visibility_size.x, vs.visibility_size.y, pool.word(), kLightPixels, lights,
+                   vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos)), 0u};
+    PushC replay_args_pc = pc;
+    replay_args_pc.mode = 1u;
+    PushC replay_pc = pc;
+    replay_pc.mode = 2u;
     static_assert(sizeof(PushC) == sizeof(vs.light_claim_recorded), "What the claim was recorded with");
     DeferredComputePushC trace_pc{};
     trace_pc.globals_base = render_view.view_globals_base;
@@ -1637,7 +1641,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         uint32_t args_word;
         const char* mark = nullptr;
     };
-    // The chain as one pass: the claim; the search and the claim again; the trace.
+    // A chain as one pass: the claim; the search; the trace.
     const auto emit_chain = [&](IRenderPass::Ptr& pass, const char* name, const char* label, bool reads_pixels,
                                 std::initializer_list<Step> steps) {
         bool dirty = true;
@@ -1690,12 +1694,14 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     std::memcpy(&blended_pc[1], &kLightPixels, sizeof(float));
     const bool blended_changed = vs.transparent_dirty || blended_depth != vs.last_claim_blended_depth
                               || std::memcmp(blended_pc, vs.light_claim_blended_recorded, sizeof(blended_pc)) != 0;
-    const auto emit_blended = [&](IRenderPass::Ptr& pass, const char* name, const char* label, uint32_t again) {
+    const auto emit_blended = [&](IRenderPass::Ptr& pass, const char* name, const char* label) {
         bool dirty = blended_changed;
         emit_cached_view_pass(pass, dirty, name, graph, [&](CachedPassRecording& rec) {
             const auto& own = vs.cut_draw_words.own_clusters;
             auto resolve = [&](const IBatch& b) -> IGpuPipeline* {
-                if (std::find(own.begin(), own.end(), &b) == own.end()) return nullptr;
+                // Only clusters of meshes: the quads' instances are not where the claim again
+                // finds a fragment's instance (light_claim_src reads the instance list).
+                if (b.draws_quads() || std::find(own.begin(), own.end(), &b) == own.end()) return nullptr;
                 auto p = resolve_or_compile_blended_claim(*ctx.render_ctx, b);
                 if (!p) return nullptr;
                 IGpuPipeline* raw = p.get();
@@ -1709,7 +1715,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
                             render_view.has_frustum ? &render_view.frustum : nullptr, ctx.snippets, &resolve_ctx,
                             false, &vs.cut_draw_words);
             if (draw_calls.empty()) return;
-            const uint32_t constants[4] = {blended_pc[0], blended_pc[1], blended_pc[2], again};
+            const uint32_t constants[3] = {blended_pc[0], blended_pc[1], blended_pc[2]};
             for (DrawCall& call : draw_calls) {
                 std::memcpy(call.root_constants + sizeof(uint32_t), constants, sizeof(constants));
                 call.root_constants_size = sizeof(uint32_t) + sizeof(constants);
@@ -1741,7 +1747,9 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     if (blended) {
         emit_blended(vs.light_claim_blended_pass,
                      view_pass_name(other, "deferred.light_claim_blended", "other:deferred.light_claim_blended"),
-                     "DeferredPath: light claim blended", 0u);
+                     "DeferredPath: light claim blended");
+        vs.last_claim_blended_depth = blended_depth;
+        std::memcpy(vs.light_claim_blended_recorded, blended_pc, sizeof(blended_pc));
     }
     // Then the records it put on the search list, a work group each.
     struct SearchPushC
@@ -1751,23 +1759,16 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         uint32_t lights;
     };
     const SearchPushC search_pc{pool.word(), render_view.view_globals_base, kLightPixels, lights};
-    // Its groups past the search list's make the pieces the claim asked for. Then the claim
-    // again for the records and pieces the search made, so that their coarse points are traced
-    // this frame; it does nothing when the search had none.
-    PushC again_pc = pc;
-    again_pc.again = 1u;
+    // Its groups past the search list's make the pieces the claim asked for. The records it lays
+    // out list their coarse light now. Then the claim again, over only the pixels and blended
+    // fragments the claim listed for it (those whose record or piece the search laid out or made):
+    // their points listed this frame, the coarser light showing until they are traced. Its size
+    // comes from what was listed, so a frame that listed none claims nothing again.
     emit_chain(vs.light_search_pass, view_pass_name(other, "deferred.light_search", "other:deferred.light_search"),
                "DeferredPath: light search", true,
                {{&search_pipeline, &search_pc, sizeof(search_pc), kLightSearchCapacity + kLightSplitCapacity, 1u, 0u},
-                {&pipeline, &again_pc, sizeof(again_pc), (vs.visibility_size.x + 7u) / 8u, (vs.visibility_size.y + 7u) / 8u,
-                 0u}});
-    if (blended) {
-        emit_blended(vs.light_claim_blended_again_pass,
-                     view_pass_name(other, "deferred.light_claim_blended2", "other:deferred.light_claim_blended2"),
-                     "DeferredPath: light claim blended again", 1u);
-        vs.last_claim_blended_depth = blended_depth;
-        std::memcpy(vs.light_claim_blended_recorded, blended_pc, sizeof(blended_pc));
-    }
+                {&pipeline, &replay_args_pc, sizeof(replay_args_pc), 1u, 1u, 0u},
+                {&pipeline, &replay_pc, sizeof(replay_pc), 0u, 0u, pool.word() + kLightPoolReplayArgs}});
     // Then the trace: what the claims listed sizes its dispatches (a group), then the one
     // values, a work group each, then the points.
     if (trace && arena_buffer) {

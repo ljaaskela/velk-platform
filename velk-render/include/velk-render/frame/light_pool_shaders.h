@@ -197,15 +197,17 @@ inline constexpr string_view light_probes_filter_src = VELK_LIGHT_PROBES_FILTER_
  * split list for its children, or for the triangle's root under its vertex points. A thread per
  * pixel. `light_pixels` is kLightPixels.
  *
- * Run again after the search with `again` set when the search had records or asks for pieces: it
- * lists the points of the records and pieces just made, so that their coarse points are traced
- * this frame, and puts nothing on the search or split list, which the next frame's search would
- * not see.
+ * Once a frame over the screen, before the search, listing (`mode` 0) each pixel whose record or
+ * piece the search lays out or makes; and the blended claim lists such fragments. After the search,
+ * one dispatch sized from those (`mode` 1) claims only them again (`mode` 2), or the screen when the
+ * pixels were past their list's room: the points of what the search made are listed this frame,
+ * and nothing more goes on the search or split list. Fragments past their room claim again on the
+ * next frame.
  */
 // The claim's own code, shared by its pass over the visibility buffer's pixels (light_claim_src)
 // and its pass over blended surfaces' fragments (light_claim_blended_src). Who includes it has
 // `light_words` writable as VELK_LIGHT_WORDS, push constants `pc` with pool_word, light_pixels,
-// lights and again, and says before it where the pixel is in its triangle (velk_claim_weights),
+// and lights, and says before it where the pixel is in its triangle (velk_claim_weights),
 // how long its triangle's longest edge is on screen (velk_claim_tri_px) and its instance's world
 // (velk_claim_world).
 #include <velk-render/glsl/light_claim.inc>
@@ -221,7 +223,8 @@ inline constexpr string_view light_claim_src = VELK_LIGHT_CLAIM_MAIN_GLSL;
 /**
  * The claim (light_claim_src) for the fragments of blended surfaces, which the visibility buffer
  * does not hold: a raster pass over their clusters' draws against the visibility buffer's depth,
- * with no colour, whose fragment shader this is, before the claim's search and again after it.
+ * with no colour, whose fragment shader this is, before the claim's search; the fragments it lists
+ * are claimed again after the search by the light claim's dispatch.
  * A fragment's ids are those the visibility pass would write (VELK_WRITE_VISIBILITY); where it is
  * in its triangle comes from its triangle's corners. Its push constants are the draw's, then the
  * claim's.

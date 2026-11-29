@@ -55,6 +55,11 @@ bool velk_light_inherits(uint value)
 #define VELK_LIGHT_SPLIT_CAPACITY 2048u
 #define VELK_LIGHT_TRACE_CAPACITY 8192u
 #define VELK_LIGHT_TRACE_WORDS VELK_TRACE_ENTRY_WORDS
+// kLightReplayCapacity, kLightReplayBlendedCapacity, kLightReplayBlendedWords: a fragment's ids
+// (two words), its weights (three), its triangle's longest edge and its distance.
+#define VELK_LIGHT_REPLAY_CAPACITY 131072u
+#define VELK_LIGHT_REPLAY_BLENDED_CAPACITY 32768u
+#define VELK_LIGHT_REPLAY_BLENDED_WORDS 7u
 // kLightPointCapacity, kLightPointWords.
 #define VELK_LIGHT_POINT_CAPACITY 65536u
 #define VELK_LIGHT_POINT_WORDS VELK_POINT_ENTRY_WORDS
