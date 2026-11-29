@@ -19,12 +19,14 @@ const uint kSteps = 32u;
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
-    uint node_index = index / (24u * kSteps);
-    uint side = (index / (12u * kSteps)) % 2u;
+    bool top = pc.top_word != 0xFFFFFFFFu;
+    // A node's children: two in the top tree, four in a partition's (VELK_CUT_WIDE).
+    uint sides = top ? 2u : 4u;
+    uint node_index = index / (sides * 12u * kSteps);
+    uint side = (index / (12u * kSteps)) % sides;
     uint edge = (index / kSteps) % 12u;
     float t = float(index % kSteps) / float(kSteps - 1u);
 
-    bool top = pc.top_word != 0xFFFFFFFFu;
     uint node;
     if (top) {
         uint cuts = velk_culling.data[pc.top_word + VELK_RAY_TOP_CUTS];
@@ -45,18 +47,37 @@ void main()
         uint rays = velk_culling.data[state + VELK_PART_RAY_COUNT];
         uint tree_nodes = rays == 0u ? 0u : max((rays + 3u) / 4u, 2u) - 1u;
         if (velk_culling.data[header + VELK_CUT_PAGE_PLACE] * VELK_CUT_PAGE_NODES + node_index % VELK_CUT_PAGE_NODES >= tree_nodes) return;
-        node = velk_culling.data[cut + VELK_CUT_NODE_POOL] + node_index * VELK_CUT_NODE_WORDS;
+        node = velk_culling.data[cut + VELK_CUT_NODE_POOL] + node_index * VELK_CUT_WIDE_WORDS;
     }
-    uint level = velk_culling.data[node + VELK_CUT_NODE_LEVEL];
-    bool root = velk_culling.data[node + VELK_CUT_NODE_ROOT] != 0u;
+    uint level;
+    bool root;
+    vec3 lo;
+    vec3 hi;
+    if (top) {
+        level = velk_culling.data[node + VELK_CUT_NODE_LEVEL];
+        root = velk_culling.data[node + VELK_CUT_NODE_ROOT] != 0u;
+        if (velk_culling.data[node + VELK_CUT_NODE_LEFT_REF + side] == 0xFFFFFFFFu) return;
+        uint box = node + VELK_CUT_NODE_LEFT_MIN + side * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN);
+        lo = vec3(uintBitsToFloat(velk_culling.data[box]), uintBitsToFloat(velk_culling.data[box + 1u]),
+                  uintBitsToFloat(velk_culling.data[box + 2u]));
+        hi = vec3(uintBitsToFloat(velk_culling.data[box + 3u]), uintBitsToFloat(velk_culling.data[box + 4u]),
+                  uintBitsToFloat(velk_culling.data[box + 5u]));
+    } else {
+        // A slot that is not a wide node has height 0. A tree shorter than the level shown shows
+        // nothing.
+        level = velk_culling.data[node + VELK_CUT_WIDE_HEIGHT];
+        if (level == 0u) return;
+        root = false;
+        if (velk_culling.data[node + VELK_CUT_WIDE_REFS + side] == 0xFFFFFFFFu) return;
+        lo = vec3(uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MIN_X + side]),
+                  uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MIN_Y + side]),
+                  uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MIN_Z + side]));
+        hi = vec3(uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MAX_X + side]),
+                  uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MAX_Y + side]),
+                  uintBitsToFloat(velk_culling.data[node + VELK_CUT_WIDE_MAX_Z + side]));
+    }
     // A node's children are a level below it; a short tree shows its root's.
     if (level != pc.level + 1u && !(root && level < pc.level + 1u)) return;
-    if (velk_culling.data[node + VELK_CUT_NODE_LEFT_REF + side] == 0xFFFFFFFFu) return;
-    uint box = node + VELK_CUT_NODE_LEFT_MIN + side * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN);
-    vec3 lo = vec3(uintBitsToFloat(velk_culling.data[box]), uintBitsToFloat(velk_culling.data[box + 1u]),
-                   uintBitsToFloat(velk_culling.data[box + 2u]));
-    vec3 hi = vec3(uintBitsToFloat(velk_culling.data[box + 3u]), uintBitsToFloat(velk_culling.data[box + 4u]),
-                   uintBitsToFloat(velk_culling.data[box + 5u]));
     if (any(greaterThan(lo, hi))) return;
 
     // Edges 0..3 along x, 4..7 along y, 8..11 along z, at the four corners of the other two.

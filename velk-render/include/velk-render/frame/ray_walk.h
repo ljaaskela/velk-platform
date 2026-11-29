@@ -85,8 +85,10 @@ uint velk_ray_top_nodes = 0u;
 uint velk_ray_partition_nodes = 0u;
 uint velk_ray_mesh_nodes = 0u;
 uint velk_ray_partitions = 0u;
-// The deepest this thread's walks' stack got, against VELK_TRACE_STACK_SIZE.
+// The deepest this thread's walks' stack got, against VELK_TRACE_STACK_SIZE, and the entries its
+// walks dropped for want of room in it, which loses what they would have found.
 int velk_ray_deepest = 0;
+uint velk_ray_dropped = 0u;
 // How far along a shadow ray what stopped it was, or the nearest patch that kept part of its
 // light. For the shader to clear before tracing and read after.
 float velk_ray_blocker_t = 0.0;
@@ -145,6 +147,30 @@ vec3 velk_ray_vec3(uint at)
     return vec3(uintBitsToFloat(velk_culling.data[at]), uintBitsToFloat(velk_culling.data[at + 1u]),
                 uintBitsToFloat(velk_culling.data[at + 2u]));
 }
+
+vec4 velk_ray_vec4(uint at)
+{
+    return uintBitsToFloat(uvec4(velk_culling.data[at], velk_culling.data[at + 1u], velk_culling.data[at + 2u],
+                                 velk_culling.data[at + 3u]));
+}
+
+// Pushes `v` on the walk's stack (velk_walk's sp, kStack, kStackRow and stack_lane), or counts it
+// dropped when the stack is full.
+#define VELK_WALK_PUSH(v)                                                     \
+    {                                                                         \
+        if (sp < kStack) {                                                    \
+            s_walk_stack[uint(sp++) * kStackRow + stack_lane] = (v);          \
+        } else {                                                              \
+            ++velk_ray_dropped;                                               \
+        }                                                                     \
+    }
+
+// Sorts (t a, r a) and (t b, r b) by t.
+#define VELK_WALK_ORDER(a, b)                                                 \
+    if (t##b < t##a) {                                                        \
+        float t_swap = t##a; t##a = t##b; t##b = t_swap;                      \
+        uint r_swap = r##a; r##a = r##b; r##b = r_swap;                       \
+    }
 
 // `ray` in an instance's own space. For a mesh, where its vertices are, (local - offset) /
 // size. Its direction is of unit length there; `scale` is how far it goes there per unit of
@@ -409,8 +435,8 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
             bool left_first = h_l && (!h_r || t_l <= t_r);
             uint near_ref = left_first ? node.refs.x : node.refs.y;
             uint far_ref = left_first ? node.refs.y : node.refs.x;
-            if (h_l && h_r && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = far_ref;
-            if ((h_l || h_r) && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = near_ref;
+            if (h_l && h_r) VELK_WALK_PUSH(far_ref)
+            if (h_l || h_r) VELK_WALK_PUSH(near_ref)
         } else if (records_left > 0u) {
             ++velk_ray_records;
             uint ray_entry = record_at;
@@ -534,7 +560,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                     word_base = velk_cluster_words.data[header + 14u];
                     level = kMesh;
                     mesh_scope = sp;
-                    if (sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = root;
+                    VELK_WALK_PUSH(root)
                 } else {
                     // Without a tree, such as a deforming mesh's whose tree was built again, its
                     // triangles are tested as they are drawn.
@@ -569,7 +595,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                 word_base = st.cluster_word_base;
                 level = kMesh;
                 mesh_scope = sp;
-                if (sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = st.blas_root;
+                VELK_WALK_PUSH(st.blas_root)
             } else {
                 // An analytic shape, over the instance's extent.
                 float scale;
@@ -611,17 +637,43 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                 continue;
             }
             ++velk_ray_partition_nodes;
-            uint node = nodes + ref * VELK_CUT_NODE_WORDS;
-            float t_l, t_r;
-            bool h_l = ray_aabb(ray.origin, inv_dir, velk_ray_vec3(node + VELK_CUT_NODE_LEFT_MIN) - cam,
-                                velk_ray_vec3(node + VELK_CUT_NODE_LEFT_MAX) - cam, best_t * 1.00001, t_l);
-            bool h_r = ray_aabb(ray.origin, inv_dir, velk_ray_vec3(node + VELK_CUT_NODE_RIGHT_MIN) - cam,
-                                velk_ray_vec3(node + VELK_CUT_NODE_RIGHT_MAX) - cam, best_t * 1.00001, t_r);
-            bool left_first = h_l && (!h_r || t_l <= t_r);
-            uint near_ref = velk_culling.data[node + (left_first ? VELK_CUT_NODE_LEFT_REF : VELK_CUT_NODE_RIGHT_REF)];
-            uint far_ref = velk_culling.data[node + (left_first ? VELK_CUT_NODE_RIGHT_REF : VELK_CUT_NODE_LEFT_REF)];
-            if (h_l && h_r && far_ref != VELK_RAY_NONE && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = far_ref;
-            if ((h_l || h_r) && near_ref != VELK_RAY_NONE && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = near_ref;
+            // A wide node (VELK_CUT_WIDE): its four children's boxes tested at once, a component
+            // across the four at a time, relative to the camera as the ray is.
+            uint node = nodes + ref * VELK_CUT_WIDE_WORDS;
+            vec4 t0x = (velk_ray_vec4(node + VELK_CUT_WIDE_MIN_X) - cam.x - ray.origin.x) * inv_dir.x;
+            vec4 t1x = (velk_ray_vec4(node + VELK_CUT_WIDE_MAX_X) - cam.x - ray.origin.x) * inv_dir.x;
+            vec4 t0y = (velk_ray_vec4(node + VELK_CUT_WIDE_MIN_Y) - cam.y - ray.origin.y) * inv_dir.y;
+            vec4 t1y = (velk_ray_vec4(node + VELK_CUT_WIDE_MAX_Y) - cam.y - ray.origin.y) * inv_dir.y;
+            vec4 t0z = (velk_ray_vec4(node + VELK_CUT_WIDE_MIN_Z) - cam.z - ray.origin.z) * inv_dir.z;
+            vec4 t1z = (velk_ray_vec4(node + VELK_CUT_WIDE_MAX_Z) - cam.z - ray.origin.z) * inv_dir.z;
+            vec4 t_near = max(max(min(t0x, t1x), min(t0y, t1y)), min(t0z, t1z));
+            vec4 t_far = min(min(max(t0x, t1x), max(t0y, t1y)), max(t0z, t1z));
+            uvec4 refs = uvec4(velk_culling.data[node + VELK_CUT_WIDE_REFS], velk_culling.data[node + VELK_CUT_WIDE_REFS + 1u],
+                               velk_culling.data[node + VELK_CUT_WIDE_REFS + 2u], velk_culling.data[node + VELK_CUT_WIDE_REFS + 3u]);
+            // A slot with none has an inverted box, which the slab test can still take for a hit:
+            // its reference decides.
+            bvec4 hits = bvec4(uvec4(greaterThanEqual(t_far, max(t_near, vec4(0.0))))
+                               & uvec4(lessThanEqual(t_near, vec4(best_t * 1.00001)))
+                               & uvec4(notEqual(refs, uvec4(VELK_RAY_NONE))));
+            vec4 t = mix(vec4(3.4e38), max(t_near, vec4(0.0)), hits);
+            float t0 = t.x;
+            float t1 = t.y;
+            float t2 = t.z;
+            float t3 = t.w;
+            uint r0 = hits.x ? refs.x : VELK_RAY_NONE;
+            uint r1 = hits.y ? refs.y : VELK_RAY_NONE;
+            uint r2 = hits.z ? refs.z : VELK_RAY_NONE;
+            uint r3 = hits.w ? refs.w : VELK_RAY_NONE;
+            // Nearest first, misses last, then pushed far to near so the nearest comes off first.
+            VELK_WALK_ORDER(0, 1)
+            VELK_WALK_ORDER(2, 3)
+            VELK_WALK_ORDER(0, 2)
+            VELK_WALK_ORDER(1, 3)
+            VELK_WALK_ORDER(1, 2)
+            if (r3 != VELK_RAY_NONE) VELK_WALK_PUSH(r3)
+            if (r2 != VELK_RAY_NONE) VELK_WALK_PUSH(r2)
+            if (r1 != VELK_RAY_NONE) VELK_WALK_PUSH(r1)
+            if (r0 != VELK_RAY_NONE) VELK_WALK_PUSH(r0)
         } else {
             if (sp == 0) break;
             uint ref = s_walk_stack[uint(--sp) * kStackRow + stack_lane];
@@ -645,7 +697,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                 if (velk_culling.data[cut_entry + VELK_RAY_TOP_CUT_MOVES] != 0u) velk_ray_met_motion = true;
                 level = kPartition;
                 partition_scope = sp;
-                if (sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = velk_culling.data[state + VELK_PART_ROOT];
+                VELK_WALK_PUSH(velk_culling.data[state + VELK_PART_ROOT])
                 continue;
             }
             ++velk_ray_top_nodes;
@@ -658,8 +710,8 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
             bool left_first = h_l && (!h_r || t_l <= t_r);
             uint near_ref = velk_culling.data[node + (left_first ? VELK_CUT_NODE_LEFT_REF : VELK_CUT_NODE_RIGHT_REF)];
             uint far_ref = velk_culling.data[node + (left_first ? VELK_CUT_NODE_RIGHT_REF : VELK_CUT_NODE_LEFT_REF)];
-            if (h_l && h_r && far_ref != VELK_RAY_NONE && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = far_ref;
-            if ((h_l || h_r) && near_ref != VELK_RAY_NONE && sp < kStack) s_walk_stack[uint(sp++) * kStackRow + stack_lane] = near_ref;
+            if (h_l && h_r && far_ref != VELK_RAY_NONE) VELK_WALK_PUSH(far_ref)
+            if ((h_l || h_r) && near_ref != VELK_RAY_NONE) VELK_WALK_PUSH(near_ref)
         }
     }
 

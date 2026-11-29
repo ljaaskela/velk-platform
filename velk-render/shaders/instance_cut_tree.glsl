@@ -231,7 +231,7 @@ float g_sort_extent = 0.0;
 // Word `w` of the radix sort's scratch, in the partition's node pages.
 uint velk_sort_scratch(uint w)
 {
-    return velk_lbvh_node_word(w / VELK_CUT_NODE_WORDS) + w % VELK_CUT_NODE_WORDS;
+    return velk_lbvh_node_word(w / VELK_CUT_WIDE_WORDS) + w % VELK_CUT_WIDE_WORDS;
 }
 
 // The radix sort's code of the entry at word `at`: as velk_sort_ray_list's, all 30 bits of its
@@ -344,6 +344,7 @@ void velk_build_tree(uint state, uint count, uint leaf_records, bool sorted, uin
     if (lane == 0u) {
         cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(node_count - 1u);
         cull_words.data[state + VELK_PART_BALANCED] = sorted && g_lbvh_balanced ? max(g_lbvh_tried_height, 1u) : 0u;
+        cull_words.data[state + VELK_PART_WIDE] = 0u;
     }
 }
 
@@ -403,6 +404,18 @@ void main()
 {
     uint cut = pc.cut_word;
     uint lane = gl_LocalInvocationIndex;
+    // 2: a group a partition: its tree, built binary this frame, collapsed into wide nodes.
+    if (pc.mode == 2u) {
+        if (gl_WorkGroupID.x >= cull_words.data[cut + VELK_CUT_PARTITIONS]) return;
+        uint state = velk_cut_state(cut, gl_WorkGroupID.x);
+        // The same for the whole group.
+        uint count = cull_words.data[state + VELK_PART_RAY_COUNT];
+        if (count == 0u || cull_words.data[state + VELK_PART_WIDE] != 0u) return;
+        g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+        velk_lbvh_collapse(velk_cut_tree_nodes(count), lane, 64u);
+        if (lane == 0u) cull_words.data[state + VELK_PART_WIDE] = 1u;
+        return;
+    }
     // 1: a group a queued list: one its scan left kRaySortMax entries or fewer, sorted and built
     // as a partition's own group builds such a list.
     if (pc.mode == 1u) {

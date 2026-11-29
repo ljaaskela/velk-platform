@@ -120,6 +120,21 @@ namespace velk {
     X(cp, gp, Root, ROOT, 15)                   /* 1 for the root */                           \
     X(cp, gp, Words, WORDS, 16)
 
+/// A node of a partition's tree for rays (kCutWide, VELK_CUT_WIDE): up to four children, their
+/// boxes in world space a component at a time across the four (each a vec4), then a reference to
+/// each. A child slot with none holds an inverted box (min above max) and kCullNoSlot. The tree
+/// is built binary (VELK_CUT_NODE) in the same slots, then collapsed into these.
+#define VELK_CUT_WIDE(X, cp, gp)                                                                   \
+    X(cp, gp, MinX, MIN_X, 0)                   /* four floats each */                         \
+    X(cp, gp, MaxX, MAX_X, 4)                                                                  \
+    X(cp, gp, MinY, MIN_Y, 8)                                                                  \
+    X(cp, gp, MaxY, MAX_Y, 12)                                                                 \
+    X(cp, gp, MinZ, MIN_Z, 16)                                                                 \
+    X(cp, gp, MaxZ, MAX_Z, 20)                                                                 \
+    X(cp, gp, Refs, REFS, 24)                   /* four references */                          \
+    X(cp, gp, Height, HEIGHT, 28)               /* 1 over leaves only; 0 for a slot that is not a node */ \
+    X(cp, gp, Words, WORDS, 32)
+
 /// An entry of a partition's ray list (kCutRay, VELK_CUT_RAY): a record rays trace and its box in
 /// world space, which a ray is tested against before the record's instance is read; min above max
 /// for a record without one.
@@ -332,7 +347,8 @@ namespace velk {
     X(cp, gp, Chose, CHOSE, 31)                 /* the frame it last chose in, plus one: a cluster of its records whose errors changed later has it choose again */ \
     X(cp, gp, MovedOnly, MOVED_ONLY, 32)        /* 1 when it chose again only for the camera moving or turning */ \
     X(cp, gp, Differ, DIFFER, 33)               /* its records chosen that differ from its old ones in order, or that rays take differently than its tree took them (VELK_CUT_IN_RAYS_WORD); while choosing again */ \
-    X(cp, gp, End, END, 34)
+    X(cp, gp, Wide, WIDE, 34)                   /* 1 once its tree is collapsed into wide nodes (VELK_CUT_WIDE); a build sets it 0 */ \
+    X(cp, gp, End, END, 35)
 
 /// The scan and sort of a kept cut's partitions with more than kRaySortMax records (kCutLarge,
 /// VELK_CUT_LARGE), at the cut's LARGE_WORD: a partition takes blocks of kCutLargeBlockEntries
@@ -460,6 +476,7 @@ VELK_PLAIN_ITEM(VELK_LAYOUT_CPP_WORD, PlainItem, PLAIN_ITEM)
 VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_CPP_WORD, ItemDescriptor, ITEM_DESCRIPTOR)
 VELK_ITEM_MESH(VELK_LAYOUT_CPP_WORD, ItemMesh, ITEM_MESH)
 VELK_CUT_NODE(VELK_LAYOUT_CPP_WORD, CutNode, CUT_NODE)
+VELK_CUT_WIDE(VELK_LAYOUT_CPP_WORD, CutWide, CUT_WIDE)
 VELK_CUT_RAY(VELK_LAYOUT_CPP_WORD, CutRay, CUT_RAY)
 VELK_RAY_TOP(VELK_LAYOUT_CPP_WORD, RayTop, RAY_TOP)
 VELK_RAY_TOP_CUT(VELK_LAYOUT_CPP_WORD, RayTopCut, RAY_TOP_CUT)
@@ -499,6 +516,7 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_GLSL_WORD, ItemDescriptor, ITEM_DESCRIPTOR)                   \
     VELK_ITEM_MESH(VELK_LAYOUT_GLSL_WORD, ItemMesh, ITEM_MESH)                                     \
     VELK_CUT_NODE(VELK_LAYOUT_GLSL_WORD, CutNode, CUT_NODE)                                        \
+    VELK_CUT_WIDE(VELK_LAYOUT_GLSL_WORD, CutWide, CUT_WIDE)                                        \
     VELK_CUT_RAY(VELK_LAYOUT_GLSL_WORD, CutRay, CUT_RAY)                                           \
     VELK_RAY_TOP(VELK_LAYOUT_GLSL_WORD, RayTop, RAY_TOP)                                           \
     VELK_RAY_TOP_CUT(VELK_LAYOUT_GLSL_WORD, RayTopCut, RAY_TOP_CUT)                                \

@@ -8,15 +8,16 @@ namespace velk {
 
 /// The culling's passes, as the GPU timer names them: which partitions keep their records;
 /// for those that do not, counting their records (with the copies for those that do), placing
-/// them and writing them; the trees for rays, the light pages kept, and the draw lists.
-inline constexpr uint32_t kCullStages = 7;
+/// them and writing them; the partitions' trees for rays, built binary then collapsed into wide
+/// nodes, and the top tree over them; the light pages kept, and the draw lists.
+inline constexpr uint32_t kCullStages = 9;
 inline constexpr const char* kCullStageNames[kCullStages] = {
-    "instance.decide", "instance.count", "instance.place", "instance.write",
-    "instance.trees", "instance.light_marks", "instance.draws"};
+    "instance.decide", "instance.count", "instance.place", "instance.write", "instance.trees",
+    "instance.collapse", "instance.top", "instance.light_marks", "instance.draws"};
 /// The same for a view chosen as another camera.
 inline constexpr const char* kCullOtherStageNames[kCullStages] = {
-    "other:instance.decide", "other:instance.count", "other:instance.place", "other:instance.write",
-    "other:instance.trees", "other:instance.light_marks", "other:instance.draws"};
+    "other:instance.decide", "other:instance.count", "other:instance.place", "other:instance.write", "other:instance.trees",
+    "other:instance.collapse", "other:instance.top", "other:instance.light_marks", "other:instance.draws"};
 
 /**
  * @brief One view's GPU culling passes, kept by the render path. Set @c dirty when the
@@ -1022,15 +1023,14 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             const uint32_t stack_word = headers_word + pages * kCutPageWords;
             const uint32_t page_marks_word = stack_word + pages;
             const uint32_t tables_word = page_marks_word + pages / 32u + 1u;
-            // The pool's records, ray list entries and tree nodes.
+            // The pool's records and ray list entries; its tree nodes come last.
             const uint32_t record_pool = tables_word + pages * 2u;
             const uint32_t ray_pool = record_pool + cut.capacity * kCutRecordWords;
-            const uint32_t node_pool = ray_pool + cut.capacity * kCutRayWords;
             // The takeover table: two entries a record (by what it is, and by the group it was made
             // from), at least two slots each, so that lookups stay short.
             uint32_t takeover_slots = 1;
             while (takeover_slots < cut.capacity * 4u) takeover_slots <<= 1;
-            const uint32_t takeover_word = node_pool + cut.node_capacity * kCutNodeWords;
+            const uint32_t takeover_word = ray_pool + cut.capacity * kCutRayWords;
             // The ray marks, a bit a record of the pool.
             const uint32_t marks_word = takeover_word + takeover_slots * kCutTakeoverWords;
             // Which records rays took, a bit a record of the pool, as each tree for rays listed them.
@@ -1041,13 +1041,17 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             const bool has_large = cut_has_large_lists(cut.capacity);
             const uint32_t large_room = has_large ? cut_large_room(cut.capacity) : 0u;
             const uint32_t large_word = visible_word + cut_visible_runs(cut.capacity, info.partitions) * 2u;
-            const size_t words = size_t(large_word) + (has_large ? size_t(cut_large_words(info.partitions, large_room)) : 0u);
+            // The tree nodes last, kCutWideWords a slot from a word the slot size divides, so that
+            // a node takes as few cache lines as it can.
+            const uint32_t node_area = large_word + (has_large ? cut_large_words(info.partitions, large_room) : 0u);
+            const size_t words = size_t(node_area) + kCutWideWords - 1u + size_t(cut.node_capacity) * kCutWideWords;
             cut.region = arena->alloc(words * sizeof(uint32_t));
             if (!cut.region.valid()) {
                 VELK_LOG(E, "instance culling: no room for a kept cut of %u records", cut.capacity);
                 continue;
             }
             const auto base = static_cast<uint32_t>(cut.region.offset() / sizeof(uint32_t));
+            const uint32_t node_pool = (base + node_area + kCutWideWords - 1u) / kCutWideWords * kCutWideWords - base;
             vector<uint32_t> initial;
             initial.resize(tables_word, 0u);
             for (uint32_t args : {kCutChooseGroups, kCutDrawGroups, kCutVisibleGroups}) {
@@ -1758,8 +1762,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                      balanced != 0u ? limit_least : 0u);
             // The deepest the walk's stack got since the last log, in the trace and the probes.
             clear(kLightPoolDeepestTrace, 2u);
-            VELK_LOG(I, "walk stack: deepest %u in the light trace, %u in the probes", h[kLightPoolDeepestTrace],
-                     h[kLightPoolDeepestProbes]);
+            clear(kLightPoolWalkDropped, 1u);
+            VELK_LOG(I, "walk stack: deepest %u in the light trace, %u in the probes; %u entries dropped for a full stack",
+                     h[kLightPoolDeepestTrace], h[kLightPoolDeepestProbes], h[kLightPoolWalkDropped]);
             // What the reflection trace did since the last log.
             clear(kLightPoolSumReflect, 6u);
             clear(kLightPoolSumReflectScreen, 1u);
@@ -2275,6 +2280,13 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                     }
                 }
             }
+            next_stage();
+
+            // Each tree built this frame, collapsed into wide nodes (VELK_CUT_WIDE).
+            for (const CutJob& job : jobs) {
+                tree(job, 2u, kCullNoSlot);
+            }
+            next_stage();
 
             // And the top tree over them all, its cuts and leaves written into the region
             // reserve_instance_cull made when they changed (instance_ray_top_layout).

@@ -2216,7 +2216,8 @@ void DeferredPath::emit_partition_bounds_pass(ViewState& vs, const RenderView& r
             if (trees) {
                 const TreePushC pc{output_id, vs.visibility_size.x, vs.visibility_size.y, render_view.view_globals_base,
                                    visual.cut_word, tree_level, kCullNoSlot};
-                dc.groups_x = static_cast<uint32_t>((uint64_t(visual.node_capacity) * 24u * kRayTreeEdgeSteps + 63u) / 64u);
+                // Four children a node (VELK_CUT_WIDE), twelve edges a box.
+                dc.groups_x = static_cast<uint32_t>((uint64_t(visual.node_capacity) * 48u * kRayTreeEdgeSteps + 63u) / 64u);
                 dc.root_constants_size = sizeof(pc);
                 std::memcpy(dc.root_constants, &pc, sizeof(pc));
             } else {

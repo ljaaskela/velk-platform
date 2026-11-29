@@ -93,14 +93,17 @@ inline constexpr float kCutRefresh = 1.f / 16.f;
 /// ray hits of it, carries the word of the record (velk_ids_record, RayHit::record), which holds
 /// for that frame.
 ///
-/// Each partition has a tree over its records for rays, kCutNodeWords a node: the boxes of
-/// its two children (left min, left max, right min, right max, in world space), then a
-/// reference to each, its height (1 over leaves only) and 1 for the root. Its node i is node
-/// i % kCutPageNodes of page table[i / kCutPageNodes]. A reference with kCutLeaf is up to four
-/// of its ray list's entries, which never cross a page: the first one's place in the pool times
-/// four plus how many less one; without, a node's place in the pool; kCullNoSlot for none. The
-/// tree is a radix tree over its leaves in Morton order (VELK_LBVH_GLSL), the root (ROOT) its
-/// last node. See instance_cut_tree_src.
+/// Each partition has a tree over its records for rays, in slots of kCutWideWords from a word
+/// that number divides. It is built binary, kCutNodeWords a node: the boxes of its two children
+/// (left min, left max, right min, right max, in world space), then a reference to each, its
+/// height (1 over leaves only) and 1 for the root; then collapsed into nodes of up to four
+/// children (VELK_CUT_WIDE, cull_layout.h) in the same slots, which rays walk. Its node i is
+/// node i % kCutPageNodes of page table[i / kCutPageNodes]. A reference with kCutLeaf is up to
+/// four of its ray list's entries, which never cross a page: the first one's place in the pool
+/// times four plus how many less one; without, a node's place in the pool; kCullNoSlot for
+/// none. The tree is a radix tree over its leaves in Morton order (VELK_LBVH_GLSL), or for a
+/// long list made by clustering, the root (VELK_PART_ROOT) its last node. See
+/// instance_cut_tree_src.
 inline constexpr uint32_t kCutHeaderWords = kCutEnd;
 inline constexpr uint32_t kCutPartitionWords = kPartEnd;
 /// Records, and ray list entries, a page of a kept cut's pool holds. Mirrors VELK_CUT_PAGE_RECORDS.

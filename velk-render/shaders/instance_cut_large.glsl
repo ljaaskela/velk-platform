@@ -231,7 +231,7 @@ uint velk_large_entry_word(uint table, uint i)
 // the list) pairs, as velk_sort_ray_list_large has them.
 uint velk_large_scratch(uint table, uint w)
 {
-    return velk_cut_node_word(pc.cut_word, velk_cut_node_place(table, w / VELK_CUT_NODE_WORDS)) + w % VELK_CUT_NODE_WORDS;
+    return velk_cut_node_word(pc.cut_word, velk_cut_node_place(table, w / VELK_CUT_WIDE_WORDS)) + w % VELK_CUT_WIDE_WORDS;
 }
 
 // The tree of a queued list, built once it is sorted, the same tree velk_lbvh_build_bounded
@@ -295,6 +295,7 @@ void main()
             cull_words.data[root + VELK_CUT_NODE_ROOT] = 1u;
             cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
             cull_words.data[state + VELK_PART_BALANCED] = 0u;
+            cull_words.data[state + VELK_PART_WIDE] = 0u;
             return;
         }
         if (pc.source != 0u && !g_lbvh_balanced) return;
@@ -312,6 +313,7 @@ void main()
         cull_words.data[root + VELK_CUT_NODE_ROOT] = 1u;
         cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
         cull_words.data[state + VELK_PART_BALANCED] = g_lbvh_balanced ? max(cull_words.data[list + VELK_CUT_LARGE_LIST_TRIED], 1u) : 0u;
+        cull_words.data[state + VELK_PART_WIDE] = 0u;
         return;
     }
     // 12: a group a block, each a chunk of VELK_CHUNK_LEAVES of the list's sorted leaves: clustered
@@ -405,6 +407,7 @@ void main()
             if (!balanced) cull_words.data[velk_lbvh_node_word(g_node_count - 1u) + VELK_CUT_NODE_ROOT] = 1u;
             cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
             cull_words.data[state + VELK_PART_BALANCED] = balanced ? max(height, 1u) : 0u;
+            cull_words.data[state + VELK_PART_WIDE] = 0u;
         }
         return;
     }

@@ -81,6 +81,7 @@ void velk_points_count(uint pool)
     if (g_rays != 0u) atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_RAYS], g_rays);
     if (velk_ray_steps != 0u) atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_STEPS], (velk_ray_steps + 15u) / 16u);
     if (velk_ray_deepest > 0) atomicMax(VELK_LIGHT_WORDS.data[pool + VELK_POOL_DEEPEST_TRACE], uint(velk_ray_deepest));
+    if (velk_ray_dropped != 0u) atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
     // Where the walks' steps went: top tree nodes, partition tree nodes, mesh tree nodes (in
     // sixteens) and partitions entered.
     if (velk_ray_top_nodes != 0u) atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_TOP_NODES], (velk_ray_top_nodes + 15u) / 16u);

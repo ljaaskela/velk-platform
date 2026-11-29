@@ -48,9 +48,17 @@ bool velk_leaf_box(uint top, uint leaf_word, uint leaf, out vec3 lo, out vec3 hi
                                + VELK_RAY_TOP_CUT_CUT];
     uint state = velk_cut_state(cut, cull_words.data[at + VELK_RAY_TOP_LEAF_PARTITION]);
     if (cull_words.data[state + VELK_PART_RAY_COUNT] == 0u) return false;
+    // Around its root's children (VELK_CUT_WIDE); a slot with none has an inverted box, which
+    // leaves the rest as they are.
     uint root = velk_cut_node_word(cut, cull_words.data[state + VELK_PART_ROOT]);
-    lo = min(velk_load_vec3(root), velk_load_vec3(root + 6u));
-    hi = max(velk_load_vec3(root + 3u), velk_load_vec3(root + 9u));
+    for (uint k = 0u; k < 4u; ++k) {
+        lo = min(lo, vec3(uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_X + k]),
+                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_Y + k]),
+                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_Z + k])));
+        hi = max(hi, vec3(uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_X + k]),
+                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_Y + k]),
+                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_Z + k])));
+    }
     return true;
 }
 

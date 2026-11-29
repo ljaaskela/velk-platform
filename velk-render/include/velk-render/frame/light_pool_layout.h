@@ -318,7 +318,8 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
                                                     six words */                                                     \
     X(SumWalkReflect, SUM_WALK_REFLECT, 210)     /* likewise the reflection trace's: six words */                    \
     X(SumReflectScreen, SUM_REFLECT_SCREEN, 216) /* summed: the reflection trace's rays the screen answered */       \
-    X(HeaderEnd, HEADER_END, 217)
+    X(WalkDropped, WALK_DROPPED, 217)           /* entries the walks of the trace, probes and reflections dropped for a full stack, until the log */ \
+    X(HeaderEnd, HEADER_END, 218)
 
 /// The debug block, a region of its own made only while VELK_LIGHT_READ names pixels (its word in
 /// the pool's DEBUG): each word's name in C++ (kLightDebug, then the first name) and in the shaders

@@ -1198,6 +1198,83 @@ void build_street(SceneBuilder& b)
     b.out.night_to = 400;
 }
 
+/// Two streets crossing, lined with building fronts, thousands of props along them, wet paving and
+/// awnings that run past many fronts, and strings of small lights by night. For walks of the trees
+/// for rays: enough objects for several partitions (kPartitionRecords each), wide ones overlapping
+/// them, and surfaces smooth enough to reflect.
+void build_town(SceneBuilder& b)
+{
+    set_sky(b, "town", 0.2f, 0.25f, 0.33f);
+    constexpr float kLength = 1500.f;  // each street runs from -kLength to kLength
+    constexpr float kHalfWidth = 150.f;
+    constexpr float kCrossing = 200.f; // no fronts within this of the crossing
+    // The wet ground, and paving slabs along both streets, each running past many fronts.
+    add_mesh(b, build_ground(raw(b), 2.f * kLength + 600.f, 96, standard(0.3f, 0.3f, 0.32f, 0.2f)), {});
+    auto paving = standard(0.25f, 0.24f, 0.24f, 0.12f);
+    for (long i = 0; i < 4; ++i) {
+        const float along = (static_cast<float>(i % 2) - 0.5f) * kLength;
+        const auto slab = build_box(raw(b), {2.f * kHalfWidth, 2.f, kLength}, 24, paving);
+        if (i < 2) {
+            add_mesh(b, slab, {0.f, 0.f, along});
+        } else {
+            add_mesh(b, build_box(raw(b), {kLength, 2.f, 2.f * kHalfWidth}, 24, paving), {along, 0.f, 0.f});
+        }
+    }
+    // The fronts: a few shapes, along both sides of both streets.
+    velk::vector<velk::IMesh::Ptr> fronts;
+    for (long k = 0; k < 6; ++k) {
+        const float shade = 0.55f + 0.3f * jitter(k, 6.1f);
+        fronts.push_back(build_box(raw(b), {100.f + 20.f * jitter(k, 2.3f), 220.f + 80.f * jitter(k, 4.7f), 100.f}, 48,
+                                   standard(shade, shade * 0.9f, shade * 0.8f)));
+    }
+    auto awning = standard(0.5f, 0.15f, 0.12f, 0.6f);
+    long front = 0;
+    for (long street = 0; street < 2; ++street) {
+        for (long side = 0; side < 2; ++side) {
+            const float out = (side == 0 ? -1.f : 1.f) * (kHalfWidth + 50.f);
+            for (float along = -kLength + 60.f; along < kLength - 60.f; along += 120.f, ++front) {
+                if (std::abs(along) < kCrossing) continue;
+                const velk::vec3 at = street == 0 ? velk::vec3{out, 0.f, along} : velk::vec3{along, 0.f, out};
+                add_mesh(b, fronts[static_cast<size_t>(front % 6)], at);
+            }
+            // An awning along each half of the side, past several fronts.
+            for (long half = 0; half < 2; ++half) {
+                const float mid = (half == 0 ? -1.f : 1.f) * (kCrossing + kLength) * 0.5f;
+                const float run = kLength - kCrossing;
+                const float lift = (side == 0 ? -1.f : 1.f) * (kHalfWidth - 15.f);
+                const auto mesh = street == 0 ? build_box(raw(b), {30.f, 3.f, run}, 16, awning)
+                                              : build_box(raw(b), {run, 3.f, 30.f}, 16, awning);
+                const velk::vec3 at = street == 0 ? velk::vec3{lift, -90.f, mid} : velk::vec3{mid, -90.f, lift};
+                add_mesh(b, mesh, at);
+            }
+        }
+    }
+    // The props: posts, crates, benches and planters along the pavements of both streets.
+    const velk::IMesh::Ptr props[4] = {
+        build_box(raw(b), {4.f, 40.f, 4.f}, 10, standard(0.2f, 0.2f, 0.22f, 0.4f)),
+        build_box(raw(b), {14.f, 14.f, 14.f}, 10, standard(0.55f, 0.4f, 0.25f)),
+        build_box(raw(b), {40.f, 10.f, 12.f}, 10, standard(0.45f, 0.3f, 0.2f, 0.7f)),
+        build_box(raw(b), {20.f, 15.f, 20.f}, 10, standard(0.35f, 0.38f, 0.3f)),
+    };
+    for (long i = 0; i < 12000; ++i) {
+        const long street = i % 2;
+        const float side = (i / 2) % 2 == 0 ? -1.f : 1.f;
+        const float along = -kLength + 2.f * kLength * (0.5f + jitter(i, 1.9f));
+        const float across = side * (40.f + 95.f * (0.5f + jitter(i, 3.1f)));
+        const velk::vec3 at = street == 0 ? velk::vec3{across, 0.f, along} : velk::vec3{along, 0.f, across};
+        add_mesh(b, props[i % 4], at);
+    }
+    add_look_light(b, {50.f, 30.f, 0.f}, true, 2.f, 0.8f, 0.f);
+    for (long i = 0; i < 48; ++i) {
+        const long street = (i / 2) % 2;
+        const float side = i % 2 == 0 ? -1.f : 1.f;
+        const float along = -kLength + 2.f * kLength * static_cast<float>(i / 4) / 12.f + 60.f;
+        const float height = -150.f + 10.f * jitter(i, 7.9f);
+        const velk::vec3 at = street == 0 ? velk::vec3{side * 110.f, height, along} : velk::vec3{along, height, side * 110.f};
+        add_look_light(b, at, false, 3.f, 0.f, 0.6f);
+    }
+}
+
 /// The large field: rocks at rising distances, pebbles, tree sized solids and tufts of blades out
 /// to where they are a pixel or two, plain rocks and a wall, under a strong sun.
 void build_field(SceneBuilder& b)
@@ -1385,6 +1462,11 @@ const velk::vector<SceneSpec>& scenes()
           {"night", {{0.f, -80.f, 380.f}, 0.f, -6.f}, {}, 0, true},
           {"again", {{0.f, -80.f, 380.f}, 0.f, -6.f}, {}, 0, false, "day"}},
          build_street, nullptr, false},
+        {"town", "two crossing streets of fronts, thousands of props, wet paving and long awnings, strings of lights by night: rays walking many overlapping partitions, with reflections",
+         {{"square", {{350.f, -70.f, 350.f}, 45.f, -6.f}, {}, 0, true},
+          {"street", {{0.f, -60.f, 1400.f}, 0.f, -4.f}, {}, 0, true},
+          {"glide", {{0.f, -60.f, 1400.f}, 0.f, -4.f}, {{350.f, -70.f, 350.f}, 45.f, -6.f}, 0, true, nullptr, 0, 180}},
+         build_town, nullptr, false},
     };
     return list;
 }

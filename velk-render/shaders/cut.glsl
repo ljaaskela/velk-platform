@@ -35,10 +35,11 @@ uint velk_cut_node_place(uint table, uint i)
     return cull_words.data[table + i / VELK_CUT_PAGE_NODES] * VELK_CUT_PAGE_NODES + i % VELK_CUT_PAGE_NODES;
 }
 
-// The word of the tree node at pool place `place`.
+// The word of the tree node slot at pool place `place` (VELK_CUT_WIDE_WORDS a slot), which holds
+// a binary node (VELK_CUT_NODE) while the tree is built and a wide one (VELK_CUT_WIDE) after.
 uint velk_cut_node_word(uint cut, uint place)
 {
-    return cull_words.data[cut + VELK_CUT_NODE_POOL] + place * VELK_CUT_NODE_WORDS;
+    return cull_words.data[cut + VELK_CUT_NODE_POOL] + place * VELK_CUT_WIDE_WORDS;
 }
 
 // The pages `records` records take.

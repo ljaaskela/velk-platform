@@ -144,6 +144,91 @@ uint velk_lbvh_build(uint node_count, uint n, uint lane, uint lanes)
     return height;
 }
 
+#ifdef VELK_CUT_WIDE_WORDS
+shared uint s_collapse_more;
+
+// Collapses the binary tree of `node_count` nodes, as built (its root last with ROOT 1, every other
+// node's ROOT 0), into nodes of up to four children (VELK_CUT_WIDE) in the same slots: each node
+// at an even depth takes its children, and in place of each child node (at an odd depth) that
+// node's children. A node writes only its own slot and reads only its own and those of nodes at
+// odd depths, which no node writes but in words past the binary node's, so no node is read
+// while it is written. Every slot that is not a wide node gets height 0 and no references. All
+// `lanes` threads of the work group call it.
+void velk_lbvh_collapse(uint node_count, uint lane, uint lanes)
+{
+    // Each node's depth plus one in its ROOT word, a round a level from the root down.
+    for (uint round = 1u; round <= 128u; ++round) {
+        if (lane == 0u) s_collapse_more = 0u;
+        memoryBarrierShared();
+        barrier();
+        for (uint i = lane; i < node_count; i += lanes) {
+            uint node = velk_lbvh_node_word(i);
+            if (cull_words.data[node + VELK_CUT_NODE_ROOT] != round) continue;
+            for (uint k = 0u; k < 2u; ++k) {
+                uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
+                if (!velk_lbvh_is_node(ref)) continue;
+                cull_words.data[velk_lbvh_ref_word(ref) + VELK_CUT_NODE_ROOT] = round + 1u;
+                s_collapse_more = 1u;
+            }
+        }
+        memoryBarrierBuffer();
+        memoryBarrierShared();
+        barrier();
+        if (s_collapse_more == 0u) break;
+    }
+    for (uint i = lane; i < node_count; i += lanes) {
+        uint node = velk_lbvh_node_word(i);
+        uint depth = cull_words.data[node + VELK_CUT_NODE_ROOT];
+        if (depth == 0u || (depth & 1u) == 0u) {
+            for (uint k = 0u; k < 4u; ++k) cull_words.data[node + VELK_CUT_WIDE_REFS + k] = 0xFFFFFFFFu;
+            cull_words.data[node + VELK_CUT_WIDE_HEIGHT] = 0u;
+            continue;
+        }
+        // Up to four children, from the binary node and the child nodes it takes in.
+        uint refs[4] = uint[4](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        vec3 los[4] = vec3[4](vec3(3.4e38), vec3(3.4e38), vec3(3.4e38), vec3(3.4e38));
+        vec3 his[4] = vec3[4](vec3(-3.4e38), vec3(-3.4e38), vec3(-3.4e38), vec3(-3.4e38));
+        uint count = 0u;
+        for (uint k = 0u; k < 2u; ++k) {
+            uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
+            if (ref == 0xFFFFFFFFu) continue;
+            uint side = k * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN);
+            if (!velk_lbvh_is_node(ref)) {
+                refs[count] = ref;
+                los[count] = velk_load_vec3(node + VELK_CUT_NODE_LEFT_MIN + side);
+                his[count] = velk_load_vec3(node + VELK_CUT_NODE_LEFT_MAX + side);
+                ++count;
+                continue;
+            }
+            uint below = velk_lbvh_ref_word(ref);
+            for (uint j = 0u; j < 2u; ++j) {
+                uint inner = cull_words.data[below + VELK_CUT_NODE_LEFT_REF + j];
+                if (inner == 0xFFFFFFFFu) continue;
+                uint inner_side = j * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN);
+                refs[count] = inner;
+                los[count] = velk_load_vec3(below + VELK_CUT_NODE_LEFT_MIN + inner_side);
+                his[count] = velk_load_vec3(below + VELK_CUT_NODE_LEFT_MAX + inner_side);
+                ++count;
+            }
+        }
+        // Its height as a wide node: a binary height of 1 or 2 is 1, of 3 or 4 is 2.
+        uint height = (cull_words.data[node + VELK_CUT_NODE_LEVEL] + 1u) / 2u;
+        for (uint k = 0u; k < 4u; ++k) {
+            cull_words.data[node + VELK_CUT_WIDE_MIN_X + k] = floatBitsToUint(los[k].x);
+            cull_words.data[node + VELK_CUT_WIDE_MAX_X + k] = floatBitsToUint(his[k].x);
+            cull_words.data[node + VELK_CUT_WIDE_MIN_Y + k] = floatBitsToUint(los[k].y);
+            cull_words.data[node + VELK_CUT_WIDE_MAX_Y + k] = floatBitsToUint(his[k].y);
+            cull_words.data[node + VELK_CUT_WIDE_MIN_Z + k] = floatBitsToUint(los[k].z);
+            cull_words.data[node + VELK_CUT_WIDE_MAX_Z + k] = floatBitsToUint(his[k].z);
+            cull_words.data[node + VELK_CUT_WIDE_REFS + k] = refs[k];
+        }
+        cull_words.data[node + VELK_CUT_WIDE_HEIGHT] = max(height, 1u);
+    }
+    memoryBarrierBuffer();
+    barrier();
+}
+#endif
+
 // Builds the radix tree over `n` leaves (velk_lbvh_build), and a balanced one instead where it
 // is deeper than a balanced one by more than 16 levels, so that the walk's stack holds
 // (VELK_TRACE_STACK_SIZE).

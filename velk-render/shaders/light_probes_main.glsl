@@ -726,6 +726,9 @@ void velk_probes_trace(uint lane)
     // The deepest the walk's stack got, for the log (light pool header 101): the group's deepest,
     // written once.
     if (velk_ray_deepest > 0) atomicMax(s_deepest, uint(velk_ray_deepest));
+    if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
+        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+    }
     memoryBarrierShared();
     barrier();
     velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_PROBES);
@@ -1067,6 +1070,9 @@ void main()
         atomicAdd(probe_words.data[pc.shapes_base + word], s_reflect[lane]);
     }
     velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_REFLECT);
+    if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
+        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+    }
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {
         velk_probes_trace(gl_LocalInvocationIndex);

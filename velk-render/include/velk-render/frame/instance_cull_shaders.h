@@ -186,7 +186,9 @@ inline constexpr string_view instance_cut_place_src = VELK_INSTANCE_CUT_PLACE_GL
  * queue of long lists has room for (kCutLargeHeaderWords) is queued instead, scanned by
  * instance_cut_scan_src and sorted and built by instance_cut_large_src. One whose scan leaves
  * kRaySortMax entries or fewer is sorted and built here, as its own group would (`mode` 1, a work
- * group a queued list).
+ * group a queued list). Every tree is built binary; once all are built, each partition's tree
+ * built this frame is collapsed into nodes of up to four children (VELK_CUT_WIDE), which rays
+ * walk (`mode` 2, a work group a partition, VELK_PART_WIDE marking it done).
  */
 #include <velk-render/glsl/instance_cut_tree.inc>
 inline constexpr string_view instance_cut_tree_src = VELK_INSTANCE_CUT_TREE_GLSL;
