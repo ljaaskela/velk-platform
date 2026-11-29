@@ -70,6 +70,8 @@ void main()
     // cleared for the next frame.
     uvec2 ids = uvec2(0u);
     uint ids_at = 0u;
+    uint trace = VELK_GLOBALS.trace;
+    bool traced = false;
     if (inside) {
         uint pixel_index = uint(coord.y) * RESOLVE_WIDTH + uint(coord.x);
         ids_at = RESOLVE_TINY + RESOLVE_WIDTH * RESOLVE_HEIGHT + pixel_index * VELK_PIXEL_RECORD_WORDS;
@@ -84,8 +86,8 @@ void main()
         }
         // The culling's trace (InstanceCullPass::trace), at its pixel: which raster's ids were
         // taken, and what they are.
-        uint trace = VELK_GLOBALS.trace;
-        if (trace != 0xFFFFFFFFu && uint(coord.x) == resolve_words.data[trace] && uint(coord.y) == resolve_words.data[trace + 1u]) {
+        traced = trace != 0xFFFFFFFFu && uint(coord.x) == resolve_words.data[trace] && uint(coord.y) == resolve_words.data[trace + 1u];
+        if (traced) {
             uint at = atomicAdd(resolve_words.data[trace + 2u], 1u);
             if (at < resolve_words.data[trace + 3u]) {
                 uint w = trace + 6u + at * 4u;
@@ -122,6 +124,25 @@ void main()
 
         uint cluster = velk_ids_cluster(d, ids);
         uvec3 corners = velk_surface_corners(d, cluster, triangle);
+        // The trace at its pixel: what the corners are found by, and where the first is read.
+        if (traced) {
+            uint at = atomicAdd(resolve_words.data[trace + 2u], 3u);
+            if (at + 2u < resolve_words.data[trace + 3u]) {
+                uint w = trace + 6u + at * 4u;
+                resolve_words.data[w] = 5u | (2u << 8u);
+                resolve_words.data[w + 1u] = cluster;
+                resolve_words.data[w + 2u] = d.index_base;
+                resolve_words.data[w + 3u] = velk_cluster_first_index(cluster);
+                resolve_words.data[w + 4u] = 5u | (3u << 8u);
+                resolve_words.data[w + 5u] = triangle;
+                resolve_words.data[w + 6u] = cluster == VELK_NO_CLUSTER ? 0xFFFFFFFFu : velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
+                resolve_words.data[w + 7u] = velk_cluster_vertex_word(d, cluster);
+                resolve_words.data[w + 8u] = 5u | (4u << 8u);
+                resolve_words.data[w + 9u] = corners.x;
+                resolve_words.data[w + 10u] = corners.y;
+                resolve_words.data[w + 11u] = corners.z;
+            }
+        }
         VelkSurfaceVertex v0 = velk_surface_vertex(d, cluster, inst, g, corners.x);
         VelkSurfaceVertex v1 = velk_surface_vertex(d, cluster, inst, g, corners.y);
         VelkSurfaceVertex v2 = velk_surface_vertex(d, cluster, inst, g, corners.z);

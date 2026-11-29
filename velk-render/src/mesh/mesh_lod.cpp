@@ -128,6 +128,10 @@ void add_cluster(MeshLod& lod, const vector<uint32_t>& indices, const vector<flo
     MeshLodCluster cluster;
     cluster.index_word = static_cast<uint32_t>(lod.indices.size());
     cluster.triangle_count = static_cast<uint32_t>(indices.size() / 3);
+    if (cluster.triangle_count > kClusterMaxTriangles) {
+        VELK_LOG(E, "mesh lod: a cluster of %u triangles at level %u, past the %u a cluster may have", cluster.triangle_count,
+                 level, kClusterMaxTriangles);
+    }
     cluster.level = level;
     cluster.error = error;
     cluster.parent_error = std::numeric_limits<float>::max();
@@ -195,18 +199,54 @@ void gather_pieces(vector<vector<uint32_t>>& lists, const vector<uint32_t>& rema
             ++triangles[find(slot(list[i]))];
         }
     }
+    // Each piece's triangles by cluster, in the clusters' order, and each cluster's size.
+    struct Share
+    {
+        uint32_t cluster;
+        uint32_t count;
+    };
+    vector<vector<Share>> shares;
+    shares.resize(sorted.size());
+    vector<uint32_t> sizes;
+    sizes.resize(lists.size(), 0u);
+    for (size_t c = 0; c < lists.size(); ++c) {
+        const auto& list = lists[c];
+        for (size_t i = 0; i + 2 < list.size(); i += 3) {
+            auto& share = shares[find(slot(list[i]))];
+            if (share.empty() || share.back().cluster != c) {
+                share.push_back({static_cast<uint32_t>(c), 0u});
+            }
+            ++share.back().count;
+            ++sizes[c];
+        }
+    }
+    // A small piece moves whole to the first cluster holding it, unless that would take the
+    // cluster past kClusterMaxTriangles, which what draws a cluster's triangles relies on;
+    // then it stays split.
     vector<uint32_t> owner;
     owner.resize(sorted.size(), kNoGroup);
+    for (size_t root = 0; root < shares.size(); ++root) {
+        const auto& share = shares[root];
+        if (share.empty() || triangles[root] > kSmallPieceTriangles) {
+            continue;
+        }
+        const uint32_t first = share.front().cluster;
+        if (sizes[first] + (triangles[root] - share.front().count) > kClusterMaxTriangles) {
+            continue;
+        }
+        for (const Share& s : share) {
+            sizes[s.cluster] -= s.count;
+        }
+        sizes[first] += triangles[root];
+        owner[root] = first;
+    }
     vector<vector<uint32_t>> gathered;
     gathered.resize(lists.size());
     for (size_t c = 0; c < lists.size(); ++c) {
         const auto& list = lists[c];
         for (size_t i = 0; i + 2 < list.size(); i += 3) {
             const uint32_t root = find(slot(list[i]));
-            if (owner[root] == kNoGroup) {
-                owner[root] = static_cast<uint32_t>(c);
-            }
-            const size_t target = triangles[root] <= kSmallPieceTriangles ? owner[root] : c;
+            const size_t target = owner[root] != kNoGroup ? owner[root] : c;
             gathered[target].push_back(list[i]);
             gathered[target].push_back(list[i + 1]);
             gathered[target].push_back(list[i + 2]);

@@ -1401,6 +1401,19 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                              triangles, s.b, opacity, s.n);
                     continue;
                 }
+                if (stage == kTraceResolve && outcome == 2u) {
+                    VELK_LOG(I, "  resolve: cluster word %u, draw's index base %u, cluster's first index %u, %u times", s.a, s.b,
+                             s.c, s.n);
+                    continue;
+                }
+                if (stage == kTraceResolve && outcome == 3u) {
+                    VELK_LOG(I, "  resolve: triangle %u of the cluster's %u, first vertex word %u, %u times", s.a, s.b, s.c, s.n);
+                    continue;
+                }
+                if (stage == kTraceResolve && outcome == 4u) {
+                    VELK_LOG(I, "  resolve: corners %u %u %u, %u times", s.a, s.b, s.c, s.n);
+                    continue;
+                }
                 if (stage == kTraceResolve) {
                     VELK_LOG(I, "  resolve: took the %s raster's ids %08x %08x (draw %d), %u times",
                              outcome == 0u ? "hardware" : "compute", s.a, s.b,
