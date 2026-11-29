@@ -29,6 +29,13 @@ float velk_ray_lift = 0.0;
 // Set when a ray is tested against instances that a motion function moves, which could stand
 // in its way at another time. For the shader to clear before tracing and read after.
 bool velk_ray_met_motion = false;
+// Set while a closest-hit ray is to pass through the triangles its draw's pipeline culls, as the
+// raster leaves them out (VELK_DRAW_CULL_CW, VELK_DRAW_CULL_CCW). For the shader to set and clear
+// around a trace; rays that only ask whether something is in the way ignore it.
+bool velk_ray_cull = false;
+// Whether the instance a ray is in mirrors its space (-1) or not (1), as velk_instance_ray last
+// entered a mesh: a mirroring transform turns which side of a triangle is its front.
+float velk_ray_mirror = 1.0;
 // The pieces of work (triangles, nodes, records) this thread's walks have done, all of them
 // added up. For the shader to read.
 uint velk_ray_steps = 0u;
@@ -164,6 +171,7 @@ Ray velk_instance_ray(Ray ray, ElementInstance inst, bool mesh, out float scale)
         vec3 size = mix(inst.size.xyz, vec3(1.0), equal(inst.size.xyz, vec3(0.0)));
         local.origin = (local.origin - inst.offset.xyz) / size;
         local.dir /= size;
+        velk_ray_mirror = determinant(to_local) * size.x * size.y * size.z < 0.0 ? -1.0 : 1.0;
     }
     scale = length(local.dir);
     local.dir /= max(scale, 1e-30);
@@ -351,6 +359,15 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
             if (v < 0.0 || u + v > 1.0) continue;
             float tt = dot(e2, q) * inv_det;
             if (tt < 1e-4 * max(length(e1), length(e2))) continue;
+            // Left out where its draw's pipeline culls the side the ray meets. In the instance's
+            // space det is above 0 where the ray meets the front its corner order winds (det is
+            // minus the ray's direction dotted with cross(e1, e2)), which is clockwise on screen; a
+            // mirroring instance turns that.
+            if (closest && velk_ray_cull && cur_draw != VELK_RAY_NONE) {
+                uint cull = velk_draw_data.data[cur_draw].flags;
+                bool front = det * velk_ray_mirror > 0.0;
+                if (((cull & VELK_DRAW_CULL_CW) != 0u && front) || ((cull & VELK_DRAW_CULL_CCW) != 0u && !front)) continue;
+            }
             float world_t = tt / mesh_scale;
             if (world_t < best_t * 0.99999 || (world_t <= best_t * 1.00001 && cur_key > best_key)) {
                 // A blended surface lets through what it does not cover: a shadow ray keeps that

@@ -61,8 +61,12 @@ vec3 reference_path(Ray ray, out vec3 first)
     vec3 carried = vec3(1.0);
     velk_shade_highlights = true;
     for (uint bounce = 0u; bounce < kBounces; ++bounce) {
+        // Through the triangles its draws cull, as the raster leaves them out (velk_ray_cull).
         RayHit hit;
-        if (!trace_closest_hit(ray, 1e30, hit)) {
+        velk_ray_cull = true;
+        bool found = trace_closest_hit(ray, 1e30, hit);
+        velk_ray_cull = false;
+        if (!found) {
             total += carried * reference_sky(ray.dir);
             if (bounce == 0u) first = total;
             break;
