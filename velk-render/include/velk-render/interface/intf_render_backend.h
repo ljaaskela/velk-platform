@@ -238,6 +238,10 @@ public:
     /// (vertexPipelineStoresAndAtomics).
     virtual bool supports_vertex_stores() const = 0;
 
+    /// Writes a bit for each of the first 32 * @p count bindless texture slots, set for a slot
+    /// that holds a texture not yet destroyed, for the GPU check (kGpuCheckLive).
+    virtual void get_bindless_live(uint32_t* words, uint32_t count) = 0;
+
     /** @brief Returns a monotonically increasing marker tagging the GPU
      *         work submitted by the most recent `submit_frame()` call.
      *

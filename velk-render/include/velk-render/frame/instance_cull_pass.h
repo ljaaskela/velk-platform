@@ -317,6 +317,7 @@ inline CutDrawWords instance_cut_draw_words(const InstanceCullPass& state)
         }
     }
     words.own_clusters = state.own_clusters;
+    words.check_word = state.check.valid() ? static_cast<uint32_t>(state.check.offset() / sizeof(uint32_t)) : kNoVisibleList;
     return words;
 }
 
@@ -1241,8 +1242,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
     }
 
     // The GPU check, while VELK_GPU_CHECK=1: made at once, before anything is recorded with its
-    // word; read every frame, so that a value out of range is logged before what it leads to.
-    // The first is logged at once, later ones at most every 60 frames, and the count cleared.
+    // word; read every frame, so that a value out of range is logged before what it leads to,
+    // and its live texture slots written every frame. One line: the first logged at once, later
+    // ones at most every 60 frames, then the counts cleared.
     if (gpu_check_from_env()) {
         if (!state.check.valid()) {
             state.check = arena->alloc(size_t(kGpuCheckWords) * sizeof(uint32_t));
@@ -1252,31 +1254,43 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 VELK_LOG(I, "GPU check on, at word %u", instance_check_word(state));
             }
         } else {
-            uint32_t note[kGpuCheckWords] = {};
+            uint32_t note[kGpuCheckLive] = {};
             arena->read_at(state.check.offset(), note, sizeof(note));
             if (note[0] != 0u && (state.check_log_frame == 0 || ctx.present_counter >= state.check_log_frame + 60u)) {
                 static constexpr const char* kSites[] = {
                     "?", "cluster entry past the culling arena", "cluster past its entry's clusters",
                     "instance past the instance arena", "cluster's chosen count past its entry's room",
                     "cluster's count or cursor word past the culling arena", "list position past the culling arena",
-                    "?", "?", "?", "vertex shader: draw record past the draw data",
-                    "vertex shader: cluster list word past the culling arena",
-                    "vertex shader: cluster record past the culling arena",
-                    "vertex shader: vertex index past its cluster's vertices",
-                    "vertex shader: vertex words past the mesh words",
-                    "vertex shader: visible list word past the culling arena",
-                    "vertex shader: instance past the instance arena",
-                    "vertex shader: second uv or colour word past the mesh words"};
+                    "?", "?", "?", "vertex: draw record past the draw data", "vertex: cluster list word past the culling arena",
+                    "vertex: cluster record past the culling arena", "vertex: vertex index past its cluster's vertices",
+                    "vertex: vertex words past the mesh words", "vertex: visible list word past the culling arena",
+                    "vertex: instance past the instance arena", "vertex: second uv or colour word past the mesh words",
+                    "vertex: quad past the culling arena", "?", "fragment: draw record past the draw data",
+                    "fragment: material record past the material arena", "fragment: texture id past the bindless slots",
+                    "fragment: texture slot holds no texture", "cluster command's indices past the mesh words",
+                    "cluster command past the culling arena", "CPU: indexed draw's indices past its index buffer",
+                    "CPU: draw arguments in per-frame staging, replayed by a recorded pass"};
                 const uint32_t site = note[1];
                 const uint32_t sites = static_cast<uint32_t>(sizeof(kSites) / sizeof(kSites[0]));
-                VELK_LOG(W, "GPU check, frame %llu: %u values out of range since the last log; the first: %s (site %u), "
-                            "%u not below %u, then %u, %u",
+                char by_site[256] = {};
+                size_t used = 0;
+                for (uint32_t s = 0; s < kGpuCheckSites && used + 24 < sizeof(by_site); ++s) {
+                    const uint32_t n = note[kGpuCheckSiteCounts + s];
+                    if (n != 0u) used += static_cast<size_t>(std::snprintf(by_site + used, sizeof(by_site) - used, " %u:%u", s, n));
+                }
+                VELK_LOG(W, "GPU check, frame %llu: %u out of range since the last log; the first: %s (site %u), %u not "
+                            "below %u, then %u, %u; by site:%s",
                          static_cast<unsigned long long>(ctx.present_counter), note[0], site < sites ? kSites[site] : "?",
-                         site, note[2], note[3], note[4], note[5]);
-                const uint32_t none = 0;
-                arena->update_at(state.check.offset(), &none, sizeof(none));
+                         site, note[2], note[3], note[4], note[5], by_site);
+                const uint32_t none[kGpuCheckLive] = {};
+                arena->update_at(state.check.offset(), none, sizeof(none));
                 state.check_log_frame = ctx.present_counter;
             }
+        }
+        if (state.check.valid()) {
+            uint32_t live[kGpuCheckLiveSlots / 32] = {};
+            ctx.backend->get_bindless_live(live, kGpuCheckLiveSlots / 32);
+            arena->update_at(state.check.offset() + uint64_t(kGpuCheckLive) * sizeof(uint32_t), live, sizeof(live));
         }
     }
 

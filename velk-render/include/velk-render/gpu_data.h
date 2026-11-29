@@ -82,6 +82,24 @@ struct FrameGlobals
 
 static_assert(sizeof(FrameGlobals) == 256, "FrameGlobals layout must match velk.glsl");
 
+/// The GPU check (VELK_GPU_CHECK=1): what the culling's draw passes and the visibility pass read,
+/// and the draw arguments the CPU writes for it, checked against the buffer each is in or the
+/// count it is under. In the culling arena, named by the view's FrameGlobals::check: how many
+/// values were out of range since the CPU last read it, then the first's site (VELK_CHECK_* in
+/// velk.glsl), the value, its limit and two words the site says; from kGpuCheckSiteCounts a
+/// count for each site; from kGpuCheckLive a bit for each bindless texture slot that holds a
+/// texture, which the CPU writes each frame. Only noted, never changed.
+inline constexpr uint32_t kGpuCheckSiteCounts = 8;
+inline constexpr uint32_t kGpuCheckSites = 32;
+inline constexpr uint32_t kGpuCheckLive = 40;
+inline constexpr uint32_t kGpuCheckLiveSlots = 1024;
+inline constexpr uint32_t kGpuCheckWords = kGpuCheckLive + kGpuCheckLiveSlots / 32;
+/// The CPU's own sites (VELK_CHECK_* continues these): an indexed draw's indices past its index
+/// buffer (draw, 0), and a draw's arguments in per-frame staging, which a recorded pass replays
+/// after they are overwritten (draw, 0; 1 not below 1).
+inline constexpr uint32_t kGpuCheckIndexBuffer = 26;
+inline constexpr uint32_t kGpuCheckStagedArgs = 27;
+
 /// How far a level of detail may be from the full mesh on screen, in pixels.
 inline constexpr float kLodMaxErrorPixels = 1.f;
 /// The longest a drawn triangle's edge, or a quad's diagonal, may be on screen, in pixels: a

@@ -1777,6 +1777,15 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
     } else {
         bindless_index = next_bindless_index_++;
     }
+    {
+        std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+        if (bindless_index < kMaxBindlessTextures) {
+            bindless_live_[bindless_index / 32u] |= 1u << (bindless_index % 32u);
+        } else if (!bindless_overflow_logged_) {
+            bindless_overflow_logged_ = true;
+            VELK_LOG(E, "VkBackend: bindless texture slot %u past the %u there are", bindless_index, kMaxBindlessTextures);
+        }
+    }
 
     VkDescriptorImageInfo sampler_info{};
     sampler_info.sampler = get_or_create_sampler(desc.sampler);
@@ -2443,6 +2452,9 @@ void VkBackend::defer_destroy_gpu_texture(IGpuTexture* texture,
         completion_marker,
     };
     std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+    if (entry.bindless_index < kMaxBindlessTextures) {
+        bindless_live_[entry.bindless_index / 32u] &= ~(1u << (entry.bindless_index % 32u));
+    }
     deferred_gpu_textures_.push_back(entry);
 }
 
@@ -2510,6 +2522,14 @@ IGpuTexture::Ptr VkBackend::create_depth_attachment_texture(
                        /*format=*/PixelFormat::RGBA8 /*placeholder*/,
                        SamplerDesc{});
     return tex;
+}
+
+void VkBackend::get_bindless_live(uint32_t* words, uint32_t count)
+{
+    std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+    for (uint32_t i = 0; i < count; ++i) {
+        words[i] = i < kMaxBindlessTextures / 32u ? bindless_live_[i] : 0u;
+    }
 }
 
 void VkBackend::drain_deferred_textures()

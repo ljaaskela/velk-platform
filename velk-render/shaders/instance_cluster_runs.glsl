@@ -48,6 +48,11 @@ void main()
         if (count != 0u) {
             uint cluster = table + c * VELK_LOD_CLUSTER_WORDS;
             uint command = commands + draws * 5u;
+            velk_check_words(VELK_CHECK_COMMAND, command, 5u, entry, c);
+            // Its indices, which the hardware fetches from the mesh words with no bound but theirs.
+            velk_check(VELK_CHECK_INDEX_RUN, cull_words.data[cluster + VELK_LOD_CLUSTER_INDEX],
+                       velk_check_limit(uint(velk_mesh_words.data.length()), cull_words.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u),
+                       entry, c);
             cull_words.data[command + 0u] = cull_words.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u;
             cull_words.data[command + 1u] = count;
             cull_words.data[command + 2u] = cull_words.data[cluster + VELK_LOD_CLUSTER_INDEX];

@@ -6,6 +6,7 @@ uint g_check = 0xFFFFFFFFu;
 void velk_check(uint site, uint value, uint limit, uint a, uint b)
 {
     if (value < limit || g_check == 0xFFFFFFFFu) return;
+    atomicAdd(cull_words.data[g_check + VELK_CHECK_SITE_COUNTS + min(site, VELK_CHECK_SITES - 1u)], 1u);
     if (atomicAdd(cull_words.data[g_check], 1u) != 0u) return;
     cull_words.data[g_check + 1u] = site;
     cull_words.data[g_check + 2u] = value;

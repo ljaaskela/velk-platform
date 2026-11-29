@@ -181,13 +181,6 @@ inline uint32_t cut_tree_nodes(uint32_t records)
     return leaves > 1u ? leaves - 1u : 1u;
 }
 
-/// The GPU check (VELK_GPU_CHECK=1): what the culling's draw passes and the visibility pass's
-/// vertex shaders read, checked against the buffer it is in or the count it is under. In the
-/// culling arena, named by the view's FrameGlobals::check (kTraceNone for none): how many values
-/// were out of range since the CPU last read it, then the first's site (VELK_CHECK_* in
-/// velk.glsl), the value, its limit and two words the site says. Only noted, never changed.
-inline constexpr uint32_t kGpuCheckWords = 8;
-
 /// The culling's trace (VELK_TRACE_PIXEL): what it does with everything the ray through one
 /// pixel passes the bounds of, so that what is missing there can be followed. In the culling
 /// arena, named by the view's FrameGlobals::trace (kTraceNone for none): the pixel's x and y,

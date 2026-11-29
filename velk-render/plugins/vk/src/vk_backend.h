@@ -34,6 +34,7 @@ public:
     bool supports_buffer_int64_atomics() const override { return buffer_int64_atomics_supported_; }
     bool supports_fragment_stores() const override { return fragment_stores_supported_; }
     bool supports_vertex_stores() const override { return vertex_stores_supported_; }
+    void get_bindless_live(uint32_t* words, uint32_t count) override;
     uint64_t frame_completion_marker() const override;
     void wait_for_frame_completion(uint64_t marker) override;
     uint64_t pending_frame_completion_marker() const override;
@@ -338,6 +339,10 @@ private:
     /// reference it when it is handed out again. Touched only on the main
     /// thread (create_texture + begin_frame's drain), so it needs no lock.
     ::velk::vector<uint32_t> free_bindless_indices_;
+    /// A bit for each bindless slot that holds a texture not yet destroyed, for the GPU check
+    /// (get_bindless_live). Under deferred_gpu_textures_mutex_.
+    uint32_t bindless_live_[kMaxBindlessTextures / 32] = {};
+    bool bindless_overflow_logged_ = false;  ///< A slot past kMaxBindlessTextures was logged.
 
     /// Per-(SamplerDesc) sampler cache. Lookup key is the byte pattern of
     /// the desc (struct is POD with no padding for our enum sizes), so

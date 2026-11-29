@@ -57,7 +57,36 @@ struct CutDrawWords
     /// Each batch drawn by its own pass by its clusters (IBatch::get_ray_cull), whose draws the
     /// culling lays out.
     vector<const IBatch*> own_clusters;
+    /// The view's GPU check (kGpuCheckWords), which the draws' CPU side notes in too, or
+    /// kNoVisibleList.
+    uint32_t check_word = kNoVisibleList;
 };
+
+/// Notes @p value at the CPU's @p site (kGpuCheckIndexBuffer, kGpuCheckStagedArgs) when it is not
+/// below @p limit, in the GPU check at @p check_word, as its shaders note theirs.
+inline void note_gpu_check(IGpuResourceManager& resources, uint32_t check_word, uint32_t site, uint64_t value,
+                           uint64_t limit, uint32_t a, uint32_t b)
+{
+    if (check_word == kNoVisibleList || value < limit) return;
+    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    if (!culling) return;
+    const uint64_t at = uint64_t(check_word) * sizeof(uint32_t);
+    const uint64_t site_at = at + uint64_t(kGpuCheckSiteCounts + std::min(site, kGpuCheckSites - 1u)) * sizeof(uint32_t);
+    uint32_t count = 0;
+    uint32_t site_count = 0;
+    culling->read_at(at, &count, sizeof(count));
+    culling->read_at(site_at, &site_count, sizeof(site_count));
+    ++site_count;
+    culling->update_at(site_at, &site_count, sizeof(site_count));
+    if (count != 0) {
+        ++count;
+        culling->update_at(at, &count, sizeof(count));
+        return;
+    }
+    const uint32_t note[6] = {1u, site, static_cast<uint32_t>(std::min<uint64_t>(value, 0xFFFFFFFFu)),
+                              static_cast<uint32_t>(std::min<uint64_t>(limit, 0xFFFFFFFFu)), a, b};
+    culling->update_at(at, note, sizeof(note));
+}
 
 /// What write_draw_data found of a batch that a draw of it needs.
 struct WrittenDrawData
@@ -465,6 +494,17 @@ inline void emit_draw_calls(
             if (count_offset == IFrameDataManager::kInvalidOffset) continue;
             call.count_buffer = frame_data.active_buffer();
             call.count_buffer_offset = count_offset;
+            // Replayed by a recorded pass, these arguments are read after the frame's staging
+            // is written over. Drawn by cluster, the culling's commands replace them below.
+            if (cut_words && cull_info.cluster_count == 0) {
+                note_gpu_check(resources, cut_words->check_word, kGpuCheckStagedArgs, 1u, 1u, written.draw_base, 0u);
+            }
+        }
+        // Its indices, which the hardware fetches with no bound but the index buffer's.
+        if (cut_words && call.indexed && cull_info.cluster_count == 0 && ibo_gb) {
+            note_gpu_check(resources, cut_words->check_word, kGpuCheckIndexBuffer,
+                           uint64_t(ibo_offset) + uint64_t(primitive->get_index_count()) * sizeof(uint32_t),
+                           ibo_gb->size_bytes() + 1u, written.draw_base, 0u);
         }
         call.max_draw_count = 1;
 
