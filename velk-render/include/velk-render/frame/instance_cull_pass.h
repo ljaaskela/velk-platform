@@ -1212,8 +1212,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             // Trees for rays built again, a frame, and their records, by who built them.
             double per[6];
             for (uint32_t k = 0; k < 6u; ++k) per[k] = static_cast<double>(built[k] - state.cut_built[k]) / frames;
-            VELK_LOG(I, "trees for rays built again a frame: %.1f by their own group up to %u records (%.0f records), "
-                        "%.1f by their own group past that (%.0f), %.1f by the queue of long lists (%.0f)",
+            VELK_LOG(I, "trees for rays built again a frame, and the records they were chosen from: %.1f by their own "
+                        "group sorting up to %u entries in its memory (%.0f records), %.1f by their own group sorting "
+                        "more in its pages (%.0f), %.1f by the queue of long lists (%.0f)",
                      per[0], kRaySortMax, per[1], per[2], per[3], per[4], per[5]);
             if (state.quads.valid()) {
                 uint32_t quads = 0;

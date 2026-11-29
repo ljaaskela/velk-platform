@@ -319,8 +319,8 @@ namespace velk {
     X(cp, gp, KeptAgain, KEPT_AGAIN, 59)        /* how many times partitions chose what they had and kept it, for the log */ \
     X(cp, gp, InRaysWord, IN_RAYS_WORD, 60)     /* the word of which records rays took, a bit a record of the pool, as each tree for rays listed them */ \
     X(cp, gp, ShortBuilt, SHORT_BUILT, 61)      /* trees for rays built by a partition's own group, sorted in its memory, for the log */ \
-    X(cp, gp, ShortRecords, SHORT_RECORDS, 62)  /* and their records */                        \
-    X(cp, gp, PagedBuilt, PAGED_BUILT, 63)      /* built by its own group past kSortMax, sorted in its node pages */ \
+    X(cp, gp, ShortRecords, SHORT_RECORDS, 62)  /* and the records they were chosen from, before the scan */ \
+    X(cp, gp, PagedBuilt, PAGED_BUILT, 63)      /* built by its own group from a list past kSortMax entries, sorted in its node pages */ \
     X(cp, gp, PagedRecords, PAGED_RECORDS, 64)                                                 \
     X(cp, gp, QueuedBuilt, QUEUED_BUILT, 65)    /* built by the queue of long lists */         \
     X(cp, gp, QueuedRecords, QUEUED_RECORDS, 66)                                               \
