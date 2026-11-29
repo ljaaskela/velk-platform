@@ -145,40 +145,50 @@ uint velk_lbvh_build(uint node_count, uint n, uint lane, uint lanes)
 }
 
 #ifdef VELK_CUT_WIDE_WORDS
-shared uint s_collapse_more;
+// Words of a slot past the binary node's (VELK_CUT_NODE_WORDS), which hold a node's depth plus one
+// while it is collapsed: in the first for an even value, in the second for an odd one, so that a
+// round of the depth pass reads one word of every node and writes the other.
+#define VELK_LBVH_DEPTH_WORD 16u
 
-// Collapses the binary tree of `node_count` nodes, as built (its root last with ROOT 1, every other
-// node's ROOT 0), into nodes of up to four children (VELK_CUT_WIDE) in the same slots: each node
-// at an even depth takes its children, and in place of each child node (at an odd depth) that
-// node's children. A node writes only its own slot and reads only its own and those of nodes at
-// odd depths, which no node writes but in words past the binary node's, so no node is read
-// while it is written. Every slot that is not a wide node gets height 0 and no references. All
-// `lanes` threads of the work group call it.
+// Collapses the binary tree of `node_count` nodes, as built (its root last, every node's height
+// in VELK_CUT_NODE_LEVEL), into nodes of up to four children (VELK_CUT_WIDE) in the same slots:
+// each node at an even depth takes its children, and in place of each child node (at an odd
+// depth) that node's children. A node writes only its own slot and reads only its own and the
+// binary words of nodes at odd depths, which no node writes, so no node is read while it is
+// written. Every slot that is not a wide node gets height 0 and no references. All `lanes`
+// threads of the work group call it, for the same tree.
 void velk_lbvh_collapse(uint node_count, uint lane, uint lanes)
 {
-    // Each node's depth plus one in its ROOT word, a round a level from the root down.
-    for (uint round = 1u; round <= 128u; ++round) {
-        if (lane == 0u) s_collapse_more = 0u;
-        memoryBarrierShared();
-        barrier();
+    for (uint i = lane; i < node_count; i += lanes) {
+        uint node = velk_lbvh_node_word(i);
+        cull_words.data[node + VELK_LBVH_DEPTH_WORD] = 0u;
+        cull_words.data[node + VELK_LBVH_DEPTH_WORD + 1u] = i == node_count - 1u ? 1u : 0u;
+    }
+    // As many rounds as the tree has levels below its root, the same for every thread; 128 for a
+    // root without a height.
+    uint height = node_count != 0u ? cull_words.data[velk_lbvh_node_word(node_count - 1u) + VELK_CUT_NODE_LEVEL] : 0u;
+    if (height == 0u || height > 128u) height = 128u;
+    memoryBarrierBuffer();
+    barrier();
+    // Each node's depth plus one, a round a level from the root down: round r reads the word of
+    // r's parity and writes r + 1 into the other word of the nodes below.
+    for (uint round = 1u; round < height; ++round) {
+        uint read = VELK_LBVH_DEPTH_WORD + (round & 1u);
+        uint write = VELK_LBVH_DEPTH_WORD + ((round + 1u) & 1u);
         for (uint i = lane; i < node_count; i += lanes) {
             uint node = velk_lbvh_node_word(i);
-            if (cull_words.data[node + VELK_CUT_NODE_ROOT] != round) continue;
+            if (cull_words.data[node + read] != round) continue;
             for (uint k = 0u; k < 2u; ++k) {
                 uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
-                if (!velk_lbvh_is_node(ref)) continue;
-                cull_words.data[velk_lbvh_ref_word(ref) + VELK_CUT_NODE_ROOT] = round + 1u;
-                s_collapse_more = 1u;
+                if (velk_lbvh_is_node(ref)) cull_words.data[velk_lbvh_ref_word(ref) + write] = round + 1u;
             }
         }
         memoryBarrierBuffer();
-        memoryBarrierShared();
         barrier();
-        if (s_collapse_more == 0u) break;
     }
     for (uint i = lane; i < node_count; i += lanes) {
         uint node = velk_lbvh_node_word(i);
-        uint depth = cull_words.data[node + VELK_CUT_NODE_ROOT];
+        uint depth = max(cull_words.data[node + VELK_LBVH_DEPTH_WORD], cull_words.data[node + VELK_LBVH_DEPTH_WORD + 1u]);
         if (depth == 0u || (depth & 1u) == 0u) {
             for (uint k = 0u; k < 4u; ++k) cull_words.data[node + VELK_CUT_WIDE_REFS + k] = 0xFFFFFFFFu;
             cull_words.data[node + VELK_CUT_WIDE_HEIGHT] = 0u;
