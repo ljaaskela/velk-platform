@@ -3,10 +3,6 @@
 // for the denoiser to resolve. Validated against Monte Carlo in
 // design-notes/spike_analytic/analytic.cpp before being written here.
 
-// Vertex capacity of every polygon handled here: the light's four corners, which
-// clipping at the horizon can grow by one.
-const int kOccPolyMax = 8;
-
 // One edge's contribution to the vector form factor.
 vec3 velk_ff_edge(vec3 a, vec3 b)
 {
@@ -16,37 +12,43 @@ vec3 velk_ff_edge(vec3 a, vec3 b)
     return (el > 1e-8) ? e * (acos(c) / el) : vec3(0.0);
 }
 
-// Clips a polygon against the half-space dot(nrm, p) >= 0, where the plane
-// passes through the shading point. Used for both world-relative points and
-// directions: the plane goes through the origin, so clipping the chord and
-// clipping the great-circle arc give the same direction once normalised.
-int velk_clip_half(inout vec3 p[kOccPolyMax], int n, vec3 nrm)
+// Adds vertex `v` to the polygon being clipped (velk_quad_form_factor): the edge from the vertex
+// before it to its share of the form factor's z, as a direction.
+void velk_ff_emit(vec3 v, inout vec3 first, inout vec3 prev, inout int count, inout float fz)
 {
-    vec3 o[kOccPolyMax];
-    int m = 0;
-    for (int i = 0; i < n; ++i) {
-        vec3 a = p[i];
-        vec3 b = p[i + 1 == n ? 0 : i + 1];
-        float da = dot(nrm, a);
-        float db = dot(nrm, b);
-        if (da >= 0.0 && m < kOccPolyMax) { o[m] = a; ++m; }
-        if ((da >= 0.0) != (db >= 0.0) && m < kOccPolyMax) {
-            o[m] = mix(a, b, da / (da - db));
-            ++m;
-        }
-    }
-    for (int i = 0; i < m; ++i) p[i] = o[i];
-    return m;
+    vec3 d = normalize(v);
+    if (count == 0) first = d;
+    else fz += velk_ff_edge(prev, d).z;
+    prev = d;
+    ++count;
 }
 
-// Vector form factor of a spherical polygon given as directions.
-vec3 velk_form_factor(vec3 p[kOccPolyMax], int n)
+// Of the edge from `a` to `b`, what is at or above z == 0: `a` when it is, and where the edge
+// crosses z == 0 when it does, added as velk_ff_emit adds them.
+void velk_ff_clip_edge(vec3 a, vec3 b, inout vec3 first, inout vec3 prev, inout int count, inout float fz)
 {
-    vec3 f = vec3(0.0);
-    for (int i = 0; i < n; ++i) {
-        f += velk_ff_edge(normalize(p[i]), normalize(p[i + 1 == n ? 0 : i + 1]));
-    }
-    return f;
+    bool a_in = a.z >= 0.0;
+    if (a_in) velk_ff_emit(a, first, prev, count, fz);
+    if (a_in != (b.z >= 0.0)) velk_ff_emit(mix(a, b, a.z / (a.z - b.z)), first, prev, count, fz);
+}
+
+// The z of the vector form factor of the quad with corners `c0` to `c3`, clipped to z >= 0, and in
+// `count` how many vertices the clipped polygon has. The plane goes through the origin, so
+// clipping a chord and clipping its great-circle arc give the same directions. Each vertex is
+// added as clipping finds it, so that no polygon is kept in an array (which would be scratch).
+float velk_quad_form_factor(vec3 c0, vec3 c1, vec3 c2, vec3 c3, out int count)
+{
+    vec3 first = vec3(0.0);
+    vec3 prev = vec3(0.0);
+    float fz = 0.0;
+    count = 0;
+    velk_ff_clip_edge(c0, c1, first, prev, count, fz);
+    velk_ff_clip_edge(c1, c2, first, prev, count, fz);
+    velk_ff_clip_edge(c2, c3, first, prev, count, fz);
+    velk_ff_clip_edge(c3, c0, first, prev, count, fz);
+    // The closing edge, from the last vertex back to the first.
+    if (count >= 2) fz += velk_ff_edge(prev, first).z;
+    return fz;
 }
 
 
@@ -95,42 +97,27 @@ vec2 velk_area_irradiance(Light light, vec3 world_pos, vec3 N, vec3 V, float rou
     vec3 ea = lt * hs;
     vec3 eb = lb * hs;
 
-    vec3 lw[4];
-    lw[0] = ctr - ea - eb;
-    lw[1] = ctr + ea - eb;
-    lw[2] = ctr + ea + eb;
-    lw[3] = ctr - ea + eb;
+    // The corners in the shading frame, unclipped: the specular polygon is transformed from these
+    // and clipped in its own space, since the horizon that matters there is the transformed one.
+    mat3 to_frame = transpose(mat3(nt, nb, N));
+    vec3 c0 = to_frame * (ctr - ea - eb);
+    vec3 c1 = to_frame * (ctr + ea - eb);
+    vec3 c2 = to_frame * (ctr + ea + eb);
+    vec3 c3 = to_frame * (ctr - ea + eb);
 
-    vec3 lp[kOccPolyMax];
-    for (int i = 0; i < 4; ++i) {
-        lp[i] = vec3(dot(lw[i], nt), dot(lw[i], nb), dot(lw[i], N));
-    }
-    // Unclipped corners are kept: the specular polygon is transformed from
-    // these and clipped in ITS own space, since the horizon that matters there
-    // is the transformed one.
-    vec3 lraw[4];
-    for (int i = 0; i < 4; ++i) {
-        lraw[i] = vec3(dot(lw[i], nt), dot(lw[i], nb), dot(lw[i], N));
-        lp[i] = lraw[i];
-    }
-    int ln_count = velk_clip_half(lp, 4, vec3(0.0, 0.0, 1.0));
+    int ln_count;
+    float f_max = abs(velk_quad_form_factor(c0, c1, c2, c3, ln_count));
     if (ln_count < 3) return vec2(0.0);
-
-    vec3 f_total = velk_form_factor(lp, ln_count);
-    float f_max = abs(f_total.z);
 
     // Specular: the same emitter through the LTC transform. A zero table id
     // means the fit is unavailable, and the light stays diffuse-only rather
     // than losing its highlight to a black or garbage lookup.
-    mat3 minv = mat3(1.0);
-    vec3 lps[kOccPolyMax];
-    int ls_count = 0;
     float s_max = 0.0;
     if (pc.ltc_matrix_id != 0u) {
-        minv = velk_ltc_minv(roughness, clamp(dot(N, V), 0.0, 1.0));
-        for (int i = 0; i < 4; ++i) lps[i] = minv * lraw[i];
-        ls_count = velk_clip_half(lps, 4, vec3(0.0, 0.0, 1.0));
-        if (ls_count >= 3) s_max = abs(velk_form_factor(lps, ls_count).z);
+        mat3 minv = velk_ltc_minv(roughness, clamp(dot(N, V), 0.0, 1.0));
+        int ls_count;
+        float s = velk_quad_form_factor(minv * c0, minv * c1, minv * c2, minv * c3, ls_count);
+        if (ls_count >= 3) s_max = abs(s);
     }
 
     return vec2(f_max, s_max) / (2.0 * 3.14159265);
