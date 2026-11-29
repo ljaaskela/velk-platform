@@ -1,4 +1,7 @@
 const uint kSortMax = 2048u;
+// A ray list of more records than this is scanned, sorted and built by the cut's queue of long
+// lists, over many work groups, when it has room (instance_cut_large_src). Mirrors kRayQueueFrom.
+const uint kRayQueueFrom = 512u;
 const uint kSortIndexBits = 11u;
 const uint kSortIndexMask = 2047u;
 shared uint s_order[kSortMax];

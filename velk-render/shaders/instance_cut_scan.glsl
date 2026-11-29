@@ -52,7 +52,7 @@ void main()
     // 1: a group a list, its first thread: where each block's entries start, the list's count,
     // and what its partition's own group would add up (VELK_PART_BOX, ALWAYS, FOR_RAYS, QUADS, the
     // box around its entries' centres), each block's share added up in their order. A list of
-    // kRaySortMax entries or fewer is left to instance_cut_tree_src's mode 1, as its partition's
+    // kRayQueueFrom entries or fewer is left to instance_cut_tree_src's mode 1, as its partition's
     // own group would sort and build it.
     if (pc.mode == 1u) {
         if (lane != 0u || gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
@@ -87,7 +87,7 @@ void main()
         cull_words.data[state + VELK_PART_RAY_COUNT] = count;
         cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT] = count;
         velk_store_box(list + VELK_CUT_LARGE_LIST_LO, centre_lo, centre_hi);
-        cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] = count <= kSortMax ? 1u : 0u;
+        cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] = count <= kRayQueueFrom ? 1u : 0u;
         return;
     }
     // The rest: a group a block of a list's records, a thread a record.

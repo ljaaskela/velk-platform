@@ -356,7 +356,7 @@ namespace velk {
     X(cp, gp, Wide, WIDE, 34)                   /* 1 once its tree is collapsed into wide nodes (VELK_CUT_WIDE); a build sets it 0 */ \
     X(cp, gp, End, END, 35)
 
-/// The scan and sort of a kept cut's partitions with more than kRaySortMax records (kCutLarge,
+/// The scan and sort of a kept cut's partitions with more than kRayQueueFrom records (kCutLarge,
 /// VELK_CUT_LARGE), at the cut's LARGE_WORD: a partition takes blocks of kCutLargeBlockEntries
 /// records off BLOCKS, up to CAP of them, then a place in the queue, a VELK_CUT_LARGE_LIST each,
 /// which the passes go through, a work group a block or a list. Then a word a block, the queue
@@ -384,7 +384,7 @@ namespace velk {
     X(cp, gp, Retry, RETRY, 11)                 /* 1 when its tree is built again balanced, its sorted one too deep */ \
     X(cp, gp, Tried, TRIED, 12)                 /* the height its sorted tree had then, 0 for one not done */ \
     X(cp, gp, Records, RECORDS, 13)             /* its partition's records, which its blocks were taken for and the scan goes through */ \
-    X(cp, gp, Small, SMALL, 14)                 /* 1 when its scan found kRaySortMax entries or fewer: sorted and built as such a list always is */ \
+    X(cp, gp, Small, SMALL, 14)                 /* 1 when its scan found kRayQueueFrom entries or fewer: sorted and built by one work group, as such a list always is */ \
     X(cp, gp, End, END, 15)
 
 /// What the scan of a queued partition's records leaves in each of its blocks' digit counts,

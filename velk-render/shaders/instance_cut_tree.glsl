@@ -364,7 +364,7 @@ void velk_build_short(uint state, uint count, uint lane)
 }
 
 // Whether the queue of long lists takes the partition at state word `state`, of `records` records,
-// past kSortMax: its blocks if there is room for them all, then a place in the queue, which has
+// past kRayQueueFrom: its blocks if there is room for them all, then a place in the queue, which has
 // one for every partition. The blocks of a partition there was no room for are named by none. When
 // taken, its scan, sort and tree are made by instance_cut_scan_src and instance_cut_large_src
 // (or for a list the scan leaves short, by mode 1 here). All threads of the group call it.
@@ -458,9 +458,9 @@ void main()
     }
     g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
 
-    // More records than kSortMax, when the queue of long lists has room: scanned, sorted and built
+    // More records than kRayQueueFrom, when the queue of long lists has room: scanned, sorted and built
     // over many work groups instead (instance_cut_scan_src, instance_cut_large_src).
-    if (records_count > kSortMax && velk_large_take(state, records_count, lane)) {
+    if (records_count > kRayQueueFrom && velk_large_take(state, records_count, lane)) {
         if (lane == 0u) {
             atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_BUILT], 1u);
             atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_RECORDS], records_count);

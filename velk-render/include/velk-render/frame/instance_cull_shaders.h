@@ -182,10 +182,10 @@ inline constexpr string_view instance_cut_place_src = VELK_INSTANCE_CUT_PLACE_GL
  * moves, by twice how far it can move one, so that the tree holds wherever they are while it is
  * kept. Also the partition's box around all it draws, whether it is always visited, and its counts
  * for the log (VELK_PART_BOX, ALWAYS, FOR_RAYS, QUADS), which instance_cut_visible_src goes by.
- * A work group per partition (`mode` 0); a partition past kRaySortMax records that the cut's
+ * A work group per partition (`mode` 0); a partition past kRayQueueFrom records that the cut's
  * queue of long lists has room for (kCutLargeHeaderWords) is queued instead, scanned by
  * instance_cut_scan_src and sorted and built by instance_cut_large_src. One whose scan leaves
- * kRaySortMax entries or fewer is sorted and built here, as its own group would (`mode` 1, a work
+ * kRayQueueFrom entries or fewer is sorted and built here, as its own group would (`mode` 1, a work
  * group a queued list). Every tree is built binary; once all are built, each partition's tree
  * built this frame is collapsed into nodes of up to four children (VELK_CUT_WIDE), which rays
  * walk (`mode` 2, a work group a partition, VELK_PART_WIDE marking it done).
@@ -205,7 +205,7 @@ inline constexpr string_view instance_cut_tree_src = VELK_INSTANCE_CUT_TREE_GLSL
 inline constexpr string_view instance_cut_scan_src = VELK_INSTANCE_CUT_SCAN_GLSL;
 
 /**
- * Sorts a kept cut's ray lists past kRaySortMax entries that instance_cut_scan_src made, all at
+ * Sorts a kept cut's ray lists past kRayQueueFrom entries that instance_cut_scan_src made, all at
  * once, a work group of 256 threads a block of kCutLargeBlockEntries entries or a list: by
  * `mode`, 0 the group counts of the passes after it, from the queue (one group); 1 each entry's
  * code (as velk_sort_ray_list_large's) and the box count; then for each of four 8-bit digits, 2

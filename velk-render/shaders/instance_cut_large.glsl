@@ -210,7 +210,7 @@ shared uint s_bounded_here;
 
 // The list this work group's block is of: its queue place's word, the block's first entry in the
 // list, and the list's count of entries; false for a block of no list, or of a list its scan left
-// kRaySortMax entries or fewer, which instance_cut_tree_src sorts and builds instead. A list's
+// kRayQueueFrom entries or fewer, which instance_cut_tree_src sorts and builds instead. A list's
 // blocks were taken for its records, so its last ones may hold no entry.
 bool velk_large_block(out uint list, out uint first, out uint count)
 {

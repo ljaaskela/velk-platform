@@ -111,11 +111,11 @@ inline constexpr uint32_t kCutPageRecords = 64;
 /// Tree nodes a page holds: enough for the tree over its records' leaves of four. Mirrors
 /// VELK_CUT_PAGE_NODES.
 inline constexpr uint32_t kCutPageNodes = 16;
-/// Entries a block of the sort of ray lists past kRaySortMax takes (kCutLargeHeaderWords), a work
+/// Entries a block of the sort of ray lists past kRayQueueFrom takes (kCutLargeHeaderWords), a work
 /// group each. Mirrors VELK_CUT_LARGE_BLOCK_ENTRIES.
 inline constexpr uint32_t kCutLargeBlockEntries = 256;
 /// Blocks a kept cut's sort of long ray lists has room for each frame: a list that does not fit
-/// is sorted by its partition's own work group, as one up to kRaySortMax is.
+/// is sorted by its partition's own work group, as one up to kRayQueueFrom is.
 inline constexpr uint32_t kCutLargeRoom = 512;
 inline constexpr uint32_t kCutLargeHeaderWords = kCutLargeEnd;
 inline constexpr uint32_t kCutLargeListWords = kCutLargeListEnd;
@@ -238,12 +238,16 @@ inline constexpr uint32_t kTraceShape = 11;
 /// with more records for rays, or a top tree with more partitions, keeps its order. Mirrors
 /// kSortMax there.
 inline constexpr uint32_t kRaySortMax = 2048;
-/// Whether a kept cut of @p capacity records can have a ray list past kRaySortMax: a list holds at
-/// most its partition's records, which the cut's pool holds. Without, the cut has no sort of long
-/// ray lists.
+/// The most records of a ray list its partition's own work group sorts and builds; past it, the
+/// cut's queue of long lists does, over many work groups, when it has room. Mirrors kRayQueueFrom
+/// in VELK_SORT_GLSL.
+inline constexpr uint32_t kRayQueueFrom = 512;
+/// Whether a kept cut of @p capacity records can have a ray list past kRayQueueFrom: a list holds
+/// at most its partition's records, which the cut's pool holds. Without, the cut has no sort of
+/// long ray lists.
 inline bool cut_has_large_lists(uint32_t capacity)
 {
-    return capacity > kRaySortMax;
+    return capacity > kRayQueueFrom;
 }
 /// The blocks a kept cut's sort of long ray lists has room for: as many as its records fill, at
 /// most kCutLargeRoom. A list that does not fit is sorted by its partition's own work group.
