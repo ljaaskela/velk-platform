@@ -380,7 +380,12 @@ void main()
                 }
                 uint first_light = points ? point_lights[0] : VELK_LIGHT_NONE;
                 float n_dot_l = 0.0;
-                if (first_light != VELK_LIGHT_NONE) n_dot_l = dot(N, -normalize(velk_light_at(pc.lights_base + first_light).direction.xyz));
+                if (first_light != VELK_LIGHT_NONE) {
+                    // Toward the light: along its direction for a sun, toward its position for any other.
+                    Light first = velk_light_at(pc.lights_base + first_light);
+                    vec3 to_light = first.flags.x == 0u ? -first.direction.xyz : first.position.xyz - world_pos;
+                    n_dot_l = dot(N, normalize(to_light));
+                }
                 velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT] = first_light;
                 velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 1u] = floatBitsToUint(points ? point_through[0] : -1.0);
                 velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 2u] = floatBitsToUint(n_dot_l);
