@@ -118,8 +118,8 @@ uint velk_change_stale(uint codes, uint bits)
 }
 
 // Puts each light a change this frame names that could now reach a sphere at `center` of `radius`
-// and is not among `slots` (a record's PAGE_SLOTS) into them: a free slot, else in
-// place of the weakest when it is stronger, all judged by velk_light_strength_sphere. One among them
+// and is not among `slots` (a record's PAGE_SLOTS) into them: a free slot, else in place of the
+// last of them when it goes before it, in velk_light_slots_at's order (velk_light_slot_rank). One among them
 // that now brings nothing (gone dark, or out of reach) leaves its slot free, so that its points
 // cast it no more rays. True when a slot changed.
 bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slots[VELK_LIGHT_SLOTS])
@@ -142,28 +142,41 @@ bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slot
     for (uint k = 0u; k < count; ++k) {
         uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
         if (light == VELK_LIGHT_NONE) continue;
-        float strength = velk_light_strength_sphere(velk_light_at(pc.lights_base + light), center, radius);
+        uint tier;
+        float value;
+        bool reaches = velk_light_slot_rank(light, center, radius, tier, value);
         bool kept = false;
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
             if (slots[s] != light) continue;
             kept = true;
-            if (strength <= 0.0) {
+            if (!reaches) {
                 slots[s] = VELK_LIGHT_NONE;
                 entered = true;
             }
         }
-        if (kept || strength <= 0.0) continue;
-        uint weakest = 0u;
-        float least = 3.4e38;
-        for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-            float st = slots[s] == VELK_LIGHT_NONE ? -1.0 : velk_light_strength_sphere(velk_light_at(pc.lights_base + slots[s]), center, radius);
-            if (st < least) {
-                least = st;
-                weakest = s;
-            }
+        if (kept || !reaches) continue;
+        // In a free slot, else in place of the last of them in velk_light_slots_at's order, when
+        // it goes before that one in the same order.
+        uint last = VELK_LIGHT_SLOTS;
+        uint last_tier = 0u;
+        float last_value = 0.0;
+        for (uint s = 0u; s < VELK_LIGHT_SLOTS && last == VELK_LIGHT_SLOTS; ++s) {
+            if (slots[s] == VELK_LIGHT_NONE) last = s;
         }
-        if (strength <= least) continue;
-        slots[weakest] = light;
+        if (last == VELK_LIGHT_SLOTS) {
+            for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
+                uint st;
+                float sv;
+                velk_light_slot_rank(slots[s], center, radius, st, sv);
+                if (last == VELK_LIGHT_SLOTS || velk_light_slot_before(last_tier, last_value, slots[last], st, sv, slots[s])) {
+                    last = s;
+                    last_tier = st;
+                    last_value = sv;
+                }
+            }
+            if (!velk_light_slot_before(tier, value, light, last_tier, last_value, slots[last])) continue;
+        }
+        slots[last] = light;
         entered = true;
     }
     // The lights it keeps first, so that a free first slot still means none chosen yet.

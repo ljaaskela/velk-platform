@@ -42,6 +42,19 @@ bool velk_light_slot_before(uint tier, float value, uint light, uint other_tier,
     return light < other_light;
 }
 
+// The rank of light `i` for a sphere at `center` of `radius`, as velk_light_slot_before compares
+// them: tier 2 and its strength at the middle when it reaches the middle, else tier 1 and its
+// strength where it reaches the sphere; false when it does not reach the sphere at all.
+bool velk_light_slot_rank(uint i, vec3 center, float radius, out uint tier, out float value)
+{
+    Light light = velk_light_at(pc.lights_base + i);
+    float reach = velk_light_strength_sphere(light, center, radius);
+    float at_center = velk_light_strength(light, center);
+    tier = at_center > 0.0 ? 2u : 1u;
+    value = at_center > 0.0 ? at_center : reach;
+    return reach > 0.0;
+}
+
 // Offers light `i` to the slots velk_light_slots_at fills for a sphere at `center` of `radius`.
 void velk_light_slot_offer(uint i, vec3 center, float radius, inout uint slots[VELK_LIGHT_SLOTS],
                            inout uint tiers[VELK_LIGHT_SLOTS], inout float values[VELK_LIGHT_SLOTS])
@@ -49,12 +62,9 @@ void velk_light_slot_offer(uint i, vec3 center, float radius, inout uint slots[V
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
         if (slots[s] == i) return;
     }
-    Light light = velk_light_at(pc.lights_base + i);
-    float reach = velk_light_strength_sphere(light, center, radius);
-    if (reach <= 0.0) return;
-    float at_center = velk_light_strength(light, center);
-    uint tier = at_center > 0.0 ? 2u : 1u;
-    float value = at_center > 0.0 ? at_center : reach;
+    uint tier;
+    float value;
+    if (!velk_light_slot_rank(i, center, radius, tier, value)) return;
     const uint last = VELK_LIGHT_SLOTS - 1u;
     if (slots[last] != VELK_LIGHT_NONE) {
         if (!velk_light_slot_before(tier, value, i, tiers[last], values[last], slots[last])) {
