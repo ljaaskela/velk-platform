@@ -187,7 +187,7 @@ struct GlobalData {
     vec4 viewport;
     vec4 cam_pos;
     uint trace;              // the culling's trace of one pixel in the culling arena, or 0xFFFFFFFF
-    uint spare1;
+    uint check;              // the GPU check in the culling arena (kGpuCheckWords), or 0xFFFFFFFF
     uint present_counter;
     float lod_scale;         // pixels an error of one unit covers at one unit away, over the most a drawn surface may be off by
     mat4 prev_view_projection;
@@ -367,7 +367,20 @@ VelkVertex3D velk_unpack_vertex3d(uint base)
 //
 // A draw by cluster reads the vertices and second uvs of the cluster this instance of the
 // command draws, which its indices count from: see velk_cluster_vertex_word.
+//
+// With VELK_VERTEX_CHECK defined (the GPU check, VELK_GPU_CHECK=1), each read is checked first
+// (velk_vertex_check below).
 R"(
+#ifdef VELK_VERTEX_CHECK
+#define velk_vertex3d(root) \
+    velk_unpack_vertex3d(velk_checked_vertex_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+
+#define velk_uv1(root) \
+    velk_read_uv1(velk_checked_uv1_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+
+#define velk_vertex_color(root) \
+    velk_read_color(velk_checked_color_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+#else
 #define velk_vertex3d(root) \
     velk_unpack_vertex3d(velk_cluster_vertex_word(velk_draw(root), velk_cluster(root)) \
                          + uint(gl_VertexIndex) * VELK_VERTEX3D_WORDS)
@@ -377,6 +390,7 @@ R"(
 
 #define velk_vertex_color(root) \
     velk_read_color(velk_cluster_color_word(velk_draw(root), velk_cluster(root), uint(gl_VertexIndex)))
+#endif
 
 )"
 // Per-view FrameGlobals for this draw. The header's `globals_base` is an index
@@ -401,10 +415,14 @@ R"(
 
 #define VELK_NO_VISIBLE_LIST 0xFFFFFFFFu
 
+#ifdef VELK_VERTEX_CHECK
+#define velk_instance_slot(root) velk_checked_slot((root).draw_base, uint(gl_InstanceIndex))
+#else
 #define velk_instance_slot(root)                                                     \
     (velk_draw(root).visible_base == VELK_NO_VISIBLE_LIST                            \
          ? uint(gl_InstanceIndex)                                                    \
          : velk_culling.data[velk_draw(root).visible_base + uint(gl_InstanceIndex)])
+#endif
 
 #define velk_instance(root) (velk_instances.data[velk_draw(root).instances_base + velk_instance_slot(root)])
 )"
@@ -473,10 +491,14 @@ layout(set = 1, binding = 16, std430) readonly buffer VelkCulling { uint data[];
 #define VELK_NO_CLUSTER 0xFFFFFFFFu
 
 // Vertex stage only: the cluster this instance of the command draws.
+#ifdef VELK_VERTEX_CHECK
+#define velk_cluster(root) velk_checked_cluster((root).draw_base, uint(gl_InstanceIndex))
+#else
 #define velk_cluster(root)                                                           \
     (velk_draw(root).cluster_base == VELK_NO_CLUSTER                                 \
          ? VELK_NO_CLUSTER                                                           \
          : velk_culling.data[velk_draw(root).cluster_base + uint(gl_InstanceIndex)])
+#endif
 
 // The word of the first vertex that indices of `cluster` in draw `d` count from.
 uint velk_cluster_vertex_word(VelkDrawData d, uint cluster)
@@ -511,6 +533,114 @@ vec4 velk_read_color(uint word)
 {
     return unpackUnorm4x8(velk_mesh_words.data[word]);
 }
+
+// The GPU check (VELK_GPU_CHECK=1): what each site reads, checked against the buffer it reads or
+// the count it is under, before the read. The first value out of its range since the CPU last
+// looked is noted in the culling arena at FrameGlobals::check (kGpuCheckWords): how many were
+// out of range, then the first's site, its value, its limit and two words the site says. Only
+// noted, never changed. Compute sites (VELK_GPU_CHECK_GLSL):
+#define VELK_CHECK_ENTRY 1u           // a cluster entry's words past the culling arena; entry, cluster
+#define VELK_CHECK_CLUSTER 2u         // a cluster past its entry's clusters; entry, slot
+#define VELK_CHECK_INSTANCE 3u        // an instance past the instance arena; slot, entry
+#define VELK_CHECK_RUN 4u             // a cluster's chosen count past its entry's room; entry, cluster
+#define VELK_CHECK_COUNTS 5u          // a cluster's count or cursor word past the culling arena; entry, cluster
+#define VELK_CHECK_LIST 6u            // a position's words in its entry's list past the culling arena; entry, cluster
+// Vertex sites, with VELK_VERTEX_CHECK:
+#define VELK_CHECK_DRAW 10u           // a draw record past the draw data; 0, 0
+#define VELK_CHECK_CLUSTER_LIST 11u   // the word of an instance's cluster past the culling arena; draw, instance
+#define VELK_CHECK_CLUSTER_RECORD 12u // a cluster record's words past the culling arena; draw, instance
+#define VELK_CHECK_VERTEX_INDEX 13u   // a vertex index past its cluster's vertices; draw, cluster
+#define VELK_CHECK_VERTEX_WORD 14u    // a vertex's words past the mesh words; draw, cluster
+#define VELK_CHECK_VISIBLE 15u        // the word of an instance's slot past the culling arena; draw, instance
+#define VELK_CHECK_SLOT 16u           // an instance past the instance arena; the draw's instances base, slot
+#define VELK_CHECK_STREAM_WORD 17u    // a vertex's second uv or colour word past the mesh words; draw, cluster
+
+// The limit a word must be below for `words` words from it to be in a buffer of `length` words.
+uint velk_check_limit(uint length, uint words)
+{
+    return length >= words ? length - words + 1u : 0u;
+}
+
+#ifdef VELK_VERTEX_CHECK
+layout(set = 1, binding = 16, std430) buffer VelkCheckWords { uint data[]; } velk_check_words;
+
+// Notes `value` at `site` when it is not below `limit`, in the check of the view whose globals
+// are at `globals`, or of the first view for globals out of their buffer.
+void velk_vertex_check_in(uint globals, uint site, uint value, uint limit, uint a, uint b)
+{
+    if (value < limit) return;
+    uint check = velk_globals.data[globals < uint(velk_globals.data.length()) ? globals : 0u].check;
+    if (check == 0xFFFFFFFFu) return;
+    if (atomicAdd(velk_check_words.data[check], 1u) != 0u) return;
+    velk_check_words.data[check + 1u] = site;
+    velk_check_words.data[check + 2u] = value;
+    velk_check_words.data[check + 3u] = limit;
+    velk_check_words.data[check + 4u] = a;
+    velk_check_words.data[check + 5u] = b;
+}
+
+// The same for draw `draw_base`'s view, or the first view's for a draw out of the draw data.
+void velk_vertex_check(uint draw_base, uint site, uint value, uint limit, uint a, uint b)
+{
+    if (value < limit) return;
+    velk_vertex_check_in(draw_base < uint(velk_draw_data.data.length()) ? velk_draw_data.data[draw_base].globals_base : 0u,
+                         site, value, limit, a, b);
+}
+
+uint velk_checked_cluster(uint draw_base, uint instance)
+{
+    uint culling = uint(velk_culling.data.length());
+    velk_vertex_check(draw_base, VELK_CHECK_DRAW, draw_base, uint(velk_draw_data.data.length()), 0u, 0u);
+    VelkDrawData d = velk_draw_data.data[draw_base];
+    if (d.cluster_base == VELK_NO_CLUSTER) return VELK_NO_CLUSTER;
+    velk_vertex_check(draw_base, VELK_CHECK_CLUSTER_LIST, d.cluster_base + instance, culling, draw_base, instance);
+    uint cluster = velk_culling.data[d.cluster_base + instance];
+    velk_vertex_check(draw_base, VELK_CHECK_CLUSTER_RECORD, cluster, velk_check_limit(culling, VELK_LOD_CLUSTER_WORDS),
+                      draw_base, instance);
+    return cluster;
+}
+
+// The word of vertex `index` of what instance `instance` of draw `draw_base` draws.
+uint velk_checked_vertex_word(uint draw_base, uint instance, uint index)
+{
+    uint cluster = velk_checked_cluster(draw_base, instance);
+    if (cluster != VELK_NO_CLUSTER) {
+        velk_vertex_check(draw_base, VELK_CHECK_VERTEX_INDEX, index, velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTICES],
+                          draw_base, cluster);
+    }
+    uint word = velk_cluster_vertex_word(velk_draw_data.data[draw_base], cluster) + index * VELK_VERTEX3D_WORDS;
+    velk_vertex_check(draw_base, VELK_CHECK_VERTEX_WORD, word,
+                      velk_check_limit(uint(velk_mesh_words.data.length()), VELK_VERTEX3D_WORDS), draw_base, cluster);
+    return word;
+}
+
+uint velk_checked_uv1_word(uint draw_base, uint instance, uint index)
+{
+    uint cluster = velk_checked_cluster(draw_base, instance);
+    uint word = velk_cluster_uv1_word(velk_draw_data.data[draw_base], cluster, index);
+    velk_vertex_check(draw_base, VELK_CHECK_STREAM_WORD, word, velk_check_limit(uint(velk_mesh_words.data.length()), 2u),
+                      draw_base, cluster);
+    return word;
+}
+
+uint velk_checked_color_word(uint draw_base, uint instance, uint index)
+{
+    uint cluster = velk_checked_cluster(draw_base, instance);
+    uint word = velk_cluster_color_word(velk_draw_data.data[draw_base], cluster, index);
+    velk_vertex_check(draw_base, VELK_CHECK_STREAM_WORD, word, uint(velk_mesh_words.data.length()), draw_base, cluster);
+    return word;
+}
+
+uint velk_checked_slot(uint draw_base, uint instance)
+{
+    velk_vertex_check(draw_base, VELK_CHECK_DRAW, draw_base, uint(velk_draw_data.data.length()), 0u, 0u);
+    VelkDrawData d = velk_draw_data.data[draw_base];
+    if (d.visible_base == VELK_NO_VISIBLE_LIST) return instance;
+    velk_vertex_check(draw_base, VELK_CHECK_VISIBLE, d.visible_base + instance, uint(velk_culling.data.length()), draw_base,
+                      instance);
+    return velk_culling.data[d.visible_base + instance];
+}
+#endif
 
 // What each pixel shows, VELK_PIXEL_RECORD_WORDS words a pixel, row by row from `ids_word` in
 // the culling arena, as the deferred path's visibility resolve leaves it. Its first two words,

@@ -666,6 +666,9 @@ bool VkBackend::create_device()
     // light they read.
     fragment_stores_supported_ = available.fragmentStoresAndAtomics == VK_TRUE;
     features2.features.fragmentStoresAndAtomics = fragment_stores_supported_ ? VK_TRUE : VK_FALSE;
+    // Likewise vertex shaders, for the GPU check of what they read (VELK_GPU_CHECK=1).
+    vertex_stores_supported_ = available.vertexPipelineStoresAndAtomics == VK_TRUE;
+    features2.features.vertexPipelineStoresAndAtomics = vertex_stores_supported_ ? VK_TRUE : VK_FALSE;
     // VELK_ROBUST_BUFFER_ACCESS=1 keeps shaders' accesses through descriptors within their
     // buffers (robustBufferAccess), where the device has it also for descriptors updated after
     // binding, as these are: out of range, an access cannot reach other memory. For telling an

@@ -234,6 +234,10 @@ public:
     /// (fragmentStoresAndAtomics).
     virtual bool supports_fragment_stores() const = 0;
 
+    /// Whether vertex shaders can write storage buffers and use atomics on them
+    /// (vertexPipelineStoresAndAtomics).
+    virtual bool supports_vertex_stores() const = 0;
+
     /** @brief Returns a monotonically increasing marker tagging the GPU
      *         work submitted by the most recent `submit_frame()` call.
      *
