@@ -58,7 +58,7 @@ inline constexpr uint32_t kRayShapeMesh = 255;
 inline constexpr uint32_t kRayShapeRect = 0;
 /// How far the camera may get from where a partition's levels of detail were chosen before
 /// they are chosen again, as a share of its distance from the partition.
-inline constexpr float kCutRefresh = 1.f / 16.f;
+inline constexpr float kCutRefresh = 1.f / 8.f;
 
 /// A view's kept cut of a partitioned visual, in the culling arena: the clusters chosen for each
 /// partition, all round the camera, kept while the camera stays near where they were chosen
