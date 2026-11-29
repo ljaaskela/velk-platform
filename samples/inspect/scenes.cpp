@@ -235,7 +235,9 @@ velk::IMesh::Ptr build_tuft(velk::IRenderContext& ctx, float size, uint32_t blad
         const float turn = (jitter(b, 1.19f) + 0.5f) * 2.f * kPi;
         const velk::vec3 side{std::cos(turn) * 0.25f, 0.f, std::sin(turn) * 0.25f};
         const velk::vec3 lean{-std::sin(turn) * height * 0.25f, -height, std::cos(turn) * height * 0.25f};
-        const velk::vec3 n = velk::vec3::normalize(velk::vec3{-std::sin(turn), -0.5f, std::cos(turn)});
+        // Its front's normal, from the order of its corners, so that shading agrees with which side
+        // is drawn.
+        const velk::vec3 n = velk::vec3::normalize(velk::vec3::cross(side, lean));
         const auto first = static_cast<uint32_t>(vertices.size());
         for (const velk::vec3& p : {base - side, base + side, base + lean}) {
             vertices.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0.f, 0.f}, {side.x, side.y, side.z, 1.f}});
