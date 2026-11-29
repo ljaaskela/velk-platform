@@ -549,7 +549,7 @@ vec4 velk_read_color(uint word)
 #define VELK_CHECK_DRAW 10u           // a draw record past the draw data; 0, 0
 #define VELK_CHECK_CLUSTER_LIST 11u   // the word of an instance's cluster past the culling arena; draw, instance
 #define VELK_CHECK_CLUSTER_RECORD 12u // a cluster record's words past the culling arena; draw, instance
-#define VELK_CHECK_VERTEX_INDEX 13u   // a vertex index past its cluster's vertices; draw, cluster
+#define VELK_CHECK_VERTEX_INDEX 13u   // a vertex index past its cluster's own vertices, where it has a run; draw, cluster
 #define VELK_CHECK_VERTEX_WORD 14u    // a vertex's words past the mesh words; draw, cluster
 #define VELK_CHECK_VISIBLE 15u        // the word of an instance's slot past the culling arena; draw, instance
 #define VELK_CHECK_SLOT 16u           // an instance past the instance arena; the draw's instances base, slot
@@ -604,9 +604,10 @@ uint velk_checked_cluster(uint draw_base, uint instance)
 uint velk_checked_vertex_word(uint draw_base, uint instance, uint index)
 {
     uint cluster = velk_checked_cluster(draw_base, instance);
-    if (cluster != VELK_NO_CLUSTER) {
-        velk_vertex_check(draw_base, VELK_CHECK_VERTEX_INDEX, index, velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTICES],
-                          draw_base, cluster);
+    // A cluster without a run of its own (0 vertices) names the mesh's, as a deforming mesh's do.
+    uint vertices = cluster != VELK_NO_CLUSTER ? velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTICES] : 0u;
+    if (vertices != 0u) {
+        velk_vertex_check(draw_base, VELK_CHECK_VERTEX_INDEX, index, vertices, draw_base, cluster);
     }
     uint word = velk_cluster_vertex_word(velk_draw_data.data[draw_base], cluster) + index * VELK_VERTEX3D_WORDS;
     velk_vertex_check(draw_base, VELK_CHECK_VERTEX_WORD, word,
