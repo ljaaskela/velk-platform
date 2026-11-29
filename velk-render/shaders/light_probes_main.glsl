@@ -602,7 +602,8 @@ void velk_probes_decide(uint probe)
     uint slot = atomicAdd(probe_words.data[list + VELK_PROBE_LIST_COUNT], 1u);
     if (slot % 4u == 0u) atomicAdd(probe_words.data[list + VELK_PROBE_LIST_ARGS], 1u);
     uint e = list + VELK_PROBE_LIST_ENTRIES + slot * 2u;
-    probe_words.data[e] = probe | (min(had, 127u) << 24u) | (mode == VELK_CELL_ADD ? VELK_PROBE_LIST_ADD : 0u);
+    probe_words.data[e] = probe | (cell_woken ? VELK_PROBE_LIST_WOKEN : 0u) | (min(had, 127u) << 24u)
+                        | (mode == VELK_CELL_ADD ? VELK_PROBE_LIST_ADD : 0u);
     probe_words.data[e + 1u] = cell;
 }
 
@@ -630,7 +631,8 @@ void velk_probes_trace(uint lane)
     bool live = slot < probe_words.data[list + VELK_PROBE_LIST_COUNT];
     uint entry = live ? probe_words.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u] : 0u;
     uint cell = live ? probe_words.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u + 1u] : 0xFFFFFFFFu;
-    uint probe = entry & 0xFFFFFFu;
+    uint probe = entry & VELK_PROBE_LIST_INDEX;
+    bool woken = (entry & VELK_PROBE_LIST_WOKEN) != 0u;
     uint had = (entry >> 24u) & 0x7Fu;
     float ceiling = velk_probe_emission_ceiling(list);
     bool add = (entry & VELK_PROBE_LIST_ADD) != 0u;
@@ -786,6 +788,15 @@ void velk_probes_trace(uint lane)
         if (had > 0u) {
             VelkProbeLight c = velk_probe_read(cell + VELK_CELL_LIGHT);
             float w = 1.0 / float(had + 1u);
+            // In a cell woken by a change, a large difference from what it holds is followed
+            // faster, up to half the new light a frame, so that light that has left or arrived
+            // does not linger for frames; small ones, such as the rays' own noise, keep the mean.
+            if (woken) {
+                const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
+                float was = dot(c.e, kLum);
+                float now = dot(p.e, kLum);
+                w = max(w, min(0.5, abs(now - was) / max(max(now, was), 1e-6)));
+            }
             p.e = mix(c.e, p.e, w);
             p.r = mix(c.r, p.r, w);
             p.g = mix(c.g, p.g, w);

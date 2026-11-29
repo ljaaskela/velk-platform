@@ -2,8 +2,8 @@
 // the trace's dispatch arguments (a group for each four); the luminance of what the probes' rays
 // found this frame, before any ceiling, summed in VELK_PROBE_SUM_SCALE steps, and how many probes
 // that sum holds; its mean from the last frame any probe cast rays, a float; then each probe's:
-// its index, with its cell's samples before (bits 24 to 30) and bit 31 when its rays go into its
-// cell; and the cell.
+// its index (bits 0 to 22), bit 23 when its cell was woken this frame, its cell's samples before
+// (bits 24 to 30) and bit 31 when its rays go into its cell; and the cell.
 #define VELK_PROBE_LIST_COUNT 0u
 #define VELK_PROBE_LIST_ARGS 1u
 #define VELK_PROBE_LIST_SUM 4u
@@ -11,6 +11,8 @@
 #define VELK_PROBE_LIST_MEAN 6u
 #define VELK_PROBE_LIST_ENTRIES 8u
 #define VELK_PROBE_LIST_ADD 0x80000000u
+#define VELK_PROBE_LIST_WOKEN 0x00800000u
+#define VELK_PROBE_LIST_INDEX 0x007FFFFFu
 // The sum's steps, and the most one probe adds to it: a probe adds at most 16384, so the sum
 // cannot wrap below 262144 probes.
 #define VELK_PROBE_SUM_SCALE 64.0
