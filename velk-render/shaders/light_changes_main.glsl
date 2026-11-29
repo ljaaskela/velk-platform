@@ -117,26 +117,9 @@ uint velk_change_stale(uint codes, uint bits)
     return codes;
 }
 
-// How much `light` could bring some place of a sphere at `center` (relative to the camera) of
-// `radius`, as velk_light_strength judges a place: from the sphere's nearest point, and for a spot
-// light within its cone widened by the sphere, or anywhere when the light is inside it.
-float velk_change_strength(Light light, vec3 center, float radius)
-{
-    float bright = dot(light.color_intensity.rgb, vec3(0.2126, 0.7152, 0.0722)) * light.color_intensity.a;
-    if (light.flags.x == 0u) return bright;
-    vec3 to = light.position.xyz - center;
-    float d = length(to);
-    float dist = max(d - radius, 0.0);
-    float range = light.params.x;
-    if (range > 0.0 && dist >= range) return 0.0;
-    if (light.flags.x == 2u && d > radius && dot(-to / d, light.direction.xyz) <= light.params.z - radius / d) return 0.0;
-    float t = range > 0.0 ? 1.0 - dist / range : 1.0 / (1.0 + dist * dist);
-    return bright * t * t;
-}
-
 // Puts each light a change this frame names that could now reach a sphere at `center` of `radius`
 // and is not among `slots` (a record's PAGE_SLOTS) into them: a free slot, else in
-// place of the weakest when it is stronger, all judged by velk_change_strength. One among them
+// place of the weakest when it is stronger, all judged by velk_light_strength_sphere. One among them
 // that now brings nothing (gone dark, or out of reach) leaves its slot free, so that its points
 // cast it no more rays. True when a slot changed.
 bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slots[VELK_LIGHT_SLOTS])
@@ -149,17 +132,17 @@ bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slot
         bool reaches = false;
         for (uint k = 0u; k < count && !reaches; ++k) {
             uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
-            reaches = light != VELK_LIGHT_NONE && velk_change_strength(velk_light_at(pc.lights_base + light), center, radius) > 0.0;
+            reaches = light != VELK_LIGHT_NONE && velk_light_strength_sphere(velk_light_at(pc.lights_base + light), center, radius) > 0.0;
         }
         if (!reaches) return false;
-        velk_light_slots_at(center, slots);
+        velk_light_slots_at(center, radius, slots);
         return slots[0] != VELK_LIGHT_NONE;
     }
     bool entered = false;
     for (uint k = 0u; k < count; ++k) {
         uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
         if (light == VELK_LIGHT_NONE) continue;
-        float strength = velk_change_strength(velk_light_at(pc.lights_base + light), center, radius);
+        float strength = velk_light_strength_sphere(velk_light_at(pc.lights_base + light), center, radius);
         bool kept = false;
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
             if (slots[s] != light) continue;
@@ -173,7 +156,7 @@ bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slot
         uint weakest = 0u;
         float least = 3.4e38;
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-            float st = slots[s] == VELK_LIGHT_NONE ? -1.0 : velk_change_strength(velk_light_at(pc.lights_base + slots[s]), center, radius);
+            float st = slots[s] == VELK_LIGHT_NONE ? -1.0 : velk_light_strength_sphere(velk_light_at(pc.lights_base + slots[s]), center, radius);
             if (st < least) {
                 least = st;
                 weakest = s;
@@ -301,7 +284,7 @@ void main()
     if (entry == VELK_CUT_QUAD) {
         vec3 center = velk_change_vec3(cluster + VELK_QUAD_NODE_CENTER) - cam;
         float radius = max(uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_QUAD_NODE_RADIUS]), 0.0);
-        velk_light_slots_at(center, slots);
+        velk_light_slots_at(center, radius, slots);
         if (!all && !velk_change_alters(changes, center, radius, slots)) return;
         uint tree = slot;
         uint i = (cluster - tree) / VELK_QUAD_NODE_WORDS;
@@ -351,16 +334,16 @@ void main()
     if (own_points) {
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s];
     } else {
-        velk_light_slots_at(center, slots);
+        velk_light_slots_at(center, radius, slots);
     }
     // Own points keep the lights chosen at their first trace: a light that moved into reach
     // takes a slot, and all its points are traced again. One values choose theirs as they are read.
     bool entered = own_points && !all && velk_change_enters(changes, center, radius, slots);
     if (entered) {
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s] = slots[s];
-        // For the log, as the trace's choice counts: the lights it could have at its centre.
+        // For the log, as the trace's choice counts: the lights it could have.
         uint could[VELK_LIGHT_SLOTS];
-        velk_light_slots_at(center, could);
+        velk_light_slots_at(center, radius, could);
         atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_SLOT_CHOICES], 1u);
         if (g_slots_left_out >= 0.1 * g_slots_strongest && g_slots_left_out > 0.0) {
             atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_LEFT_OUT_TENTH], 1u);

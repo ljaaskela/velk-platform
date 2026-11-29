@@ -41,21 +41,18 @@ bool velk_light_direct(uint pool, uvec2 ids, vec3 b, vec3 at, float tri_size, fl
         vec3 center = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[node + VELK_QUAD_NODE_CENTER]),
                            uintBitsToFloat(VELK_LIGHT_WORDS.data[node + VELK_QUAD_NODE_CENTER + 1u]),
                            uintBitsToFloat(VELK_LIGHT_WORDS.data[node + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
-        velk_light_add_one(value, center, lights, sums);
+        velk_light_add_one(value, center, max(uintBitsToFloat(VELK_LIGHT_WORDS.data[node + VELK_QUAD_NODE_RADIUS]), 0.0), lights,
+                           sums);
     } else {
         uint value = VELK_LIGHT_WORDS.data[record + VELK_RECORD_LIGHT];
         if (value >= VELK_LIGHT_PENDING) return false;
         ElementInstance inst = velk_instances.data[d.instances_base + velk_ids_slot(d, ids)];
         if (value >= VELK_LIGHT_ONE_VALUE) {
             if ((value & VELK_LIGHT_ONE_TRACED) == 0u) return false;
-            // From its cluster's sphere, or its whole mesh's, or a shape's box's middle.
-            uint sphere = entry == 0xFFFFFFFFu ? VELK_LIGHT_WORDS.data[record + VELK_RECORD_MESH_TABLE]
-                        : VELK_LIGHT_WORDS.data[entry + VELK_CLUSTER_ENTRY_TABLE] + VELK_LIGHT_WORDS.data[record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-            vec3 local = sphere == VELK_LIGHT_NONE ? vec3(0.5)
-                       : vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere]), uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 1u]),
-                              uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 2u]));
-            velk_light_add_one(value, velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, g), lights,
-                               sums);
+            vec3 center;
+            float radius;
+            velk_light_one_sphere(record, inst, center, radius);
+            velk_light_add_one(value, center, radius, lights, sums);
         } else {
             if (value >= VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES]) return false;
             uint first = velk_light_page(pool, value);

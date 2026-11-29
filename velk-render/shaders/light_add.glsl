@@ -43,11 +43,36 @@ void velk_light_add(uint light, float weight, float through, inout uint lights[V
     }
 }
 
-// One value's lights and what of each it gets, at `center`, relative to the camera.
-void velk_light_add_one(uint value, vec3 center, inout uint lights[VELK_LIGHT_SLOTS], inout vec2 sums[VELK_LIGHT_SLOTS])
+// The sphere the one value of the record at `record`, of instance `inst`, has its lights chosen
+// for: its cluster's own sphere, or its whole mesh's, or around a shape's instance box; `center`
+// relative to the camera. The same sphere its trace chooses them for, so that its 3 bits a slot
+// name the lights they were traced for.
+void velk_light_one_sphere(uint record, ElementInstance inst, out vec3 center, out float radius)
+{
+    uint entry = VELK_LIGHT_WORDS.data[record + VELK_RECORD_ENTRY];
+    uint sphere = entry == 0xFFFFFFFFu ? VELK_LIGHT_WORDS.data[record + VELK_RECORD_MESH_TABLE]
+                : VELK_LIGHT_WORDS.data[(entry & ~VELK_CUT_FOR_RAYS) + VELK_CLUSTER_ENTRY_TABLE] + VELK_LIGHT_WORDS.data[record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
+    mat3 to_world = mat3(inst.world_matrix);
+    vec3 local = vec3(0.5);
+    if (sphere == VELK_LIGHT_NONE) {
+        radius = 0.5 * length(to_world * inst.size.xyz);
+    } else {
+        local = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere]), uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 1u]),
+                     uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 2u]));
+        float scale = max(max(length(to_world[0] * inst.size.x), length(to_world[1] * inst.size.y)),
+                          length(to_world[2] * inst.size.z));
+        radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 3u]) * scale;
+    }
+    center = velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, VELK_GLOBALS);
+}
+
+// One value's lights and what of each it gets, chosen for a sphere at `center` (relative to the
+// camera) of `radius`, as its trace chose them (velk_light_one_sphere).
+void velk_light_add_one(uint value, vec3 center, float radius, inout uint lights[VELK_LIGHT_SLOTS],
+                        inout vec2 sums[VELK_LIGHT_SLOTS])
 {
     uint slots[VELK_LIGHT_SLOTS];
-    velk_light_slots_at(center, slots);
+    velk_light_slots_at(center, radius, slots);
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
         float blocked = float((value >> (3u * s)) & 7u) / 7.0;
         velk_light_add(slots[s], 1.0, 1.0 - blocked, lights, sums);

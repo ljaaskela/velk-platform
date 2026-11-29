@@ -23,6 +23,13 @@ uint velk_light_grid_count(vec3 world_at, out uint first)
     return everywhere + count;
 }
 
+// The side of the grid's cells, 0 when there is no grid.
+float velk_light_grid_cell_size()
+{
+    uint grid = velk_light_cell_words.data[CELLS_HEADER + 18u];
+    return grid == 0xFFFFFFFFu ? 0.0 : uintBitsToFloat(velk_light_cell_words.data[grid + 1u]);
+}
+
 // The `k`th light that could reach the place velk_light_grid_count gave `first` for.
 uint velk_light_grid_at(uint first, uint k)
 {

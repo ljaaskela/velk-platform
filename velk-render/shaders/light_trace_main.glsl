@@ -246,15 +246,18 @@ void velk_points_trace_point(uint pool, uint i, uint frame, uint counts[VELK_LIG
     ElementInstance inst = velk_instances.data[instance];
     mat3 to_world = mat3(inst.world_matrix);
 
-    // Its lights: chosen at the cluster's centre when nothing has chosen them yet, the same inputs
-    // giving the same lights wherever they are chosen.
+    // Its lights: chosen for the cluster's own sphere when nothing has chosen them yet, the same
+    // inputs giving the same lights wherever they are chosen.
     uint slots[VELK_LIGHT_SLOTS];
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s];
     if (slots[0] == VELK_LIGHT_NONE) {
         vec3 own = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE]),
                         uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 1u]),
                         uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 2u]));
-        velk_light_slots_at(velk_rel_position(inst.world_matrix, inst.offset.xyz + own * inst.size.xyz, g), slots);
+        float own_scale = max(max(length(to_world[0] * inst.size.x), length(to_world[1] * inst.size.y)),
+                              length(to_world[2] * inst.size.z));
+        float own_radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * own_scale;
+        velk_light_slots_at(velk_rel_position(inst.world_matrix, inst.offset.xyz + own * inst.size.xyz, g), own_radius, slots);
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s] = slots[s];
         // For the log: how often the lights a record could have outnumber its slots, by how strong
         // the strongest it left out is against the strongest it took.
@@ -470,12 +473,15 @@ void main()
     uint word;
     vec3 center;
     float radius;
+    // The sphere its lights are chosen for, as its readers choose them (velk_light_one_sphere).
+    float reach;
     if (kind == VELK_LIGHT_TRACE_NODE) {
         word = at + VELK_QUAD_NODE_LIGHT;
         center = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_QUAD_NODE_CENTER]),
                       uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_QUAD_NODE_CENTER + 1u]),
                       uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
         radius = max(uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_QUAD_NODE_RADIUS]), 0.0);
+        reach = radius;
     } else {
         // A record's one value, or the coarse light on the first page of its own points.
         if (kind == VELK_LIGHT_TRACE_COARSE && at >= VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES]) return;
@@ -492,10 +498,12 @@ void main()
             float thickness = min(min(length(to_world[0] * inst.size.x), length(to_world[1] * inst.size.y)),
                                   length(to_world[2] * inst.size.z));
             radius = thickness <= scale * 1e-4 ? scale * 1e-3 : 0.5 * length(to_world * inst.size.xyz);
+            reach = 0.5 * length(to_world * inst.size.xyz);
         } else {
             local = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere]), uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 1u]),
                          uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 2u]));
             radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 3u]) * scale;
+            reach = radius;
         }
         center = velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, g);
     }
@@ -510,7 +518,7 @@ void main()
             for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) s_slots[s] = VELK_LIGHT_WORDS.data[coarse_first + VELK_PAGE_SLOTS + s];
         } else {
             uint chosen[VELK_LIGHT_SLOTS];
-            velk_light_slots_at(center, chosen);
+            velk_light_slots_at(center, reach, chosen);
             for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
                 s_slots[s] = chosen[s];
                 if (coarse_first != VELK_LIGHT_NONE) VELK_LIGHT_WORDS.data[coarse_first + VELK_PAGE_SLOTS + s] = chosen[s];
