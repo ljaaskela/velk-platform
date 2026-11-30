@@ -37,6 +37,7 @@
 #include <velk-scene/interface/intf_scene.h>
 #include "scene_bvh.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 
@@ -238,7 +239,13 @@ private:
     uint32_t held_mesh_seen_ = 0;
     bool held_mesh_logged_release_ = false;
     uint64_t held_mesh_logged_frame_ = 0;  ///< The frame last logged as held, plus one.
-
+    /// While VELK_RESOURCES_LOG is set (resources_log_switch): sweeps that found a resource
+    /// newly resident or with replaced storage, and how many, since the last log line.
+    uint32_t resources_log_frames_ = 0;
+    uint32_t resources_log_count_ = 0;
+    uint32_t resources_log_sweeps_ = 0;
+    std::chrono::steady_clock::time_point resources_log_time_{};
+    void log_resources();
 
     // Frame data buffer (per-slot GPU staging). Slot lifecycle is on the
     // interface, so a single Ptr is sufficient.

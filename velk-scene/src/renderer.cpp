@@ -695,8 +695,12 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
         // decoding: an image that finishes loading does not change the scene
         // (e.g. a glTF material texture), so nothing else would upload it.
         bool resources_uploaded = false;
+        // How many resources became resident or had their storage replaced. Draws recorded
+        // before left them out, unlike new bytes in storage that stays.
+        uint32_t resources_resident = 0;
         const bool pending_only = !has_changes && uploads_pending_;
         if (has_changes || uploads_pending_) {
+            ++resources_log_sweeps_;
             bool still_pending = false;
             backend_->begin_upload_batch();
             for (auto& [elem, cache] : batch_builder_.element_cache()) {
@@ -743,11 +747,13 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                                 while (mip_side > 1) { mip_side >>= 1; ++mip_levels; }
                             }
                             tdesc.mip_levels = mip_levels;
+                            const bool was_resident = resources_->find_texture(surf) != nullptr;
                             IGpuTexture* tex = resources_->ensure_texture_storage(surf, tdesc);
                             if (tex) {
                                 backend_->upload_texture(*tex, pixels, tw, th, given > 0 ? given : 1u);
                                 buf->clear_dirty();
                                 resources_uploaded = true;
+                                resources_resident += was_resident ? 0u : 1u;
                             }
                         } else {
                             // Dirty but no pixels yet; try again next frame.
@@ -756,7 +762,13 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                     } else {
                         size_t bsize = buf->get_data_size();
                         const uint8_t* bytes = buf->get_data();
-                        if (!bytes || bsize == 0) {
+                        // An empty buffer stays empty until it is written, which makes its
+                        // scene change. One with a size but no bytes yet is waiting for them.
+                        if (bsize == 0) {
+                            continue;
+                        }
+                        if (!bytes) {
+                            still_pending = true;
                             continue;
                         }
                         // Mesh geometry lives in the shared mesh-word arena
@@ -794,9 +806,15 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                                     }
                                 }
                             }
+                            const GpuRef before = get_gpu_ref(buf);
                             if (mbi->ensure_geometry(*resources_)) {
                                 buf->clear_dirty();
                                 resources_uploaded = true;
+                                const GpuRef after = get_gpu_ref(buf);
+                                if (before.kind != after.kind || before.index.base != after.index.base
+                                    || before.index.slot != after.index.slot) {
+                                    ++resources_resident;
+                                }
                             } else {
                                 // Still dirty, so tried again in the next sweep.
                                 still_pending = true;
@@ -807,13 +825,20 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                         GpuBufferDesc bdesc{};
                         bdesc.size = bsize;
                         bdesc.cpu_writable = true;
+                        // Held until compared, so a replacement cannot take its address.
+                        IGpuBuffer::Ptr stored;
+                        if (auto* old = resources_->find_buffer(buf)) {
+                            stored = old->buffer.lock();
+                        }
                         auto* be = resources_->ensure_buffer_storage(buf, bdesc);
                         if (!be) continue;
-                        if (auto gb = be->buffer.lock()) {
+                        auto gb = be->buffer.lock();
+                        if (gb) {
                             backend_->queue_buffer_write(gb, 0, bytes, bsize);
                         }
                         buf->clear_dirty();
                         resources_uploaded = true;
+                        resources_resident += (gb != stored) ? 1u : 0u;
                     }
                 }
             }
@@ -831,10 +856,42 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                 }
             }
         }
+        // A resource is shared by every element and scene that uses it, and the sweep uploads it
+        // once, for whichever came first. Every view records its draws again.
+        if (resources_resident != 0u) {
+            for (auto& s : views_) {
+                s.entry->set_resources_pending(true);
+            }
+            ++resources_log_frames_;
+            resources_log_count_ += resources_resident;
+        }
 
         consumed[scene] = std::move(state);
     }
+    if (resources_log_switch()) {
+        log_resources();
+    }
     return consumed;
+}
+
+void Renderer::log_resources()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (resources_log_time_ == std::chrono::steady_clock::time_point{}) {
+        resources_log_time_ = now;
+        return;
+    }
+    if (now - resources_log_time_ < std::chrono::seconds(1)) {
+        return;
+    }
+    const double seconds = std::chrono::duration<double>(now - resources_log_time_).count();
+    VELK_LOG(I, "resources: frame %llu, %.2f s: %u sweeps, %u with resources newly resident (%u resources), %zu views",
+             static_cast<unsigned long long>(present_counter_), seconds, resources_log_sweeps_, resources_log_frames_,
+             resources_log_count_, views_.size());
+    resources_log_time_ = now;
+    resources_log_frames_ = 0;
+    resources_log_count_ = 0;
+    resources_log_sweeps_ = 0;
 }
 
 void Renderer::emit_gpu_deforms(FrameContext& ctx, IRenderGraph& graph)

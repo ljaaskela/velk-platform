@@ -89,6 +89,18 @@ inline const SkipViewSwitch& skip_view_switch()
     return value;
 }
 
+/// VELK_RESOURCES_LOG=1: the renderer logs, once a second, how many frames its upload sweep found
+/// a resource that became resident or had its storage replaced, and how many such resources;
+/// render paths log each view change they receive other than a camera move.
+inline bool resources_log_switch()
+{
+    static const bool value = [] {
+        uint64_t v[1] = {};
+        return env_uint_list("VELK_RESOURCES_LOG", v, 1) == 1 && v[0] != 0u;
+    }();
+    return value;
+}
+
 /// VELK_QUAD_REBUILD=<frame>: on that frame the scene's quad trees are built again as they
 /// are, which gives each a new generation, and each view's light pass records its node light
 /// as it is after its reset (DeferredPath's node light snapshot). `on` is false when not set.

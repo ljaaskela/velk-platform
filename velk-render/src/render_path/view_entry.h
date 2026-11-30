@@ -29,6 +29,9 @@ public:
     bool batches_dirty() const override { return batches_dirty_; }
     void set_batches_dirty(bool dirty) override { batches_dirty_ = dirty; }
 
+    bool resources_pending() const override { return resources_pending_; }
+    void set_resources_pending(bool pending) override { resources_pending_ = pending; }
+
     int cached_width() const override { return cached_width_; }
     int cached_height() const override { return cached_height_; }
     void set_cached_size(int width, int height) override
@@ -52,6 +55,7 @@ private:
     ::velk::IWindowSurface::Ptr surface_;
     ::velk::rect viewport_{};
     bool batches_dirty_ = true;
+    bool resources_pending_ = false;
     int cached_width_ = 0;
     int cached_height_ = 0;
     uint64_t cached_native_handle_ = UINT64_MAX;  ///< UINT64_MAX = unsynced.

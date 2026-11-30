@@ -6,6 +6,7 @@
 #include <velk/api/velk.h>
 #include <velk/string.h>
 
+#include <velk-render/frame/debug_switches.h>
 #include <velk-render/frame/draw_call_emit.h>
 #include <velk-render/frame/raster_shaders.h>
 #include <velk-render/gpu_data.h>
@@ -36,14 +37,21 @@ ForwardPath::~ForwardPath()
 }
 
 void ForwardPath::on_render_state_changed(IRenderState* source,
-                                          RenderStateChange /*flags*/)
+                                          RenderStateChange flags)
 {
     auto* view = interface_cast<IViewEntry>(source);
     if (!view) return;
     auto it = cached_passes_.find(view);
+    if (resources_log_switch() && flags != RenderStateChange::Camera) {
+        VELK_LOG(I, "render state: forward view %p flags 0x%x%s", static_cast<const void*>(view),
+                 static_cast<uint32_t>(flags), it != cached_passes_.end() ? "" : " (no view state)");
+    }
     if (it != cached_passes_.end()) {
         it->second.dirty = true;
-        it->second.instance_cull.dirty = true;
+        // A resource leaves the batches, and so the culling, as they are.
+        if (flags != RenderStateChange::Resources) {
+            it->second.instance_cull.dirty = true;
+        }
     }
 }
 

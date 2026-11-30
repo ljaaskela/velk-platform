@@ -98,6 +98,7 @@ void ViewPreparer::prepare_batches(IViewEntry& entry, const SceneState& scene_st
                                    RenderView& rv)
 {
     auto& cache = view_caches_[&entry];
+    RenderStateChange changed = RenderStateChange::None;
     if (entry.batches_dirty()) {
         if (try_update_transforms(entry, scene_state)) {
             ++diag_fast_path_count;
@@ -107,8 +108,17 @@ void ViewPreparer::prepare_batches(IViewEntry& entry, const SceneState& scene_st
             batch_builder.rebuild_batches(scene_state, cache.batches,
                                           cache.element_slots, cache.rtt_roots, ctx.render_ctx);
             entry.set_batches_dirty(false);
-            entry.notify_view_changed(RenderStateChange::Batches);
+            changed = changed | RenderStateChange::Batches;
         }
+    }
+    // Sent whether or not the batches were kept: draws recorded before a resource they use
+    // became resident left it out.
+    if (entry.resources_pending()) {
+        entry.set_resources_pending(false);
+        changed = changed | RenderStateChange::Resources;
+    }
+    if (changed != RenderStateChange::None) {
+        entry.notify_view_changed(changed);
     }
 
     // Per-batch buffer upload: each batch composes an IBuffer

@@ -47,6 +47,13 @@ public:
     virtual bool batches_dirty() const = 0;
     virtual void set_batches_dirty(bool dirty) = 0;
 
+    /// Set by the renderer when something batches draw became resident or
+    /// had its GPU storage replaced. Stays set until the scene-side preparer
+    /// next prepares this view's batches, which sends
+    /// `RenderStateChange::Resources` and clears it.
+    virtual bool resources_pending() const = 0;
+    virtual void set_resources_pending(bool pending) = 0;
+
     /// Renderer-side cache of last-seen surface size for resize
     /// detection.
     virtual int cached_width() const = 0;

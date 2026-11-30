@@ -3222,12 +3222,19 @@ void DeferredPath::on_render_state_changed(IRenderState* source,
     auto* view = interface_cast<IViewEntry>(source);
     if (!view) return;
     auto it = view_states_.find(view);
+    if (resources_log_switch() && flags != RenderStateChange::Camera) {
+        VELK_LOG(I, "render state: deferred view %p flags 0x%x%s", static_cast<const void*>(view),
+                 static_cast<uint32_t>(flags), it != view_states_.end() ? "" : " (no view state)");
+    }
     if (it != view_states_.end()) {
+        // The passes that draw batches record their draws again. The lighting draws none.
         it->second.visibility_dirty = true;
-        it->second.lighting_dirty = true;
         it->second.transparent_dirty = true;
-        // Culling records nothing that follows the camera: only another set of batches
-        // records it again.
+        if (flags != RenderStateChange::Resources) {
+            it->second.lighting_dirty = true;
+        }
+        // Culling records nothing that follows the camera or a resource: only another set of
+        // batches records it again.
         if (has_change(flags, RenderStateChange::Batches)) {
             it->second.instance_cull.dirty = true;
         }

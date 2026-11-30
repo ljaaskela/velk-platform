@@ -22,6 +22,9 @@ enum class RenderStateChange : uint32_t
     Camera = 1u << 1,       ///< A view's camera moved or its projection changed.
     Lights = 1u << 2,       ///< A view's lights were laid out again.
     Environment = 1u << 3,  ///< A view's environment changed.
+    /// Something the view's batches draw became resident, or its GPU storage or binding was
+    /// replaced. The batches themselves are unchanged.
+    Resources = 1u << 4,
     All  = 0xffffffffu,
 };
 
