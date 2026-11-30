@@ -64,8 +64,9 @@ add_subdirectory(velk-render)
 # Every build checks that the arena slots' set = 1 bindings are declared only in their
 # subsystems' includes (tools/set1_bindings.txt); velk-render does not build past a violation.
 add_custom_target(check_set1_bindings
-    COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DLIST=${CMAKE_SOURCE_DIR}/tools/set1_bindings.txt
-            -P "${CMAKE_SOURCE_DIR}/tools/check_set1_bindings.cmake"
+    COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DLIST=${CMAKE_CURRENT_SOURCE_DIR}/tools/set1_bindings.txt
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_set1_bindings.cmake"
     COMMENT "Checking set = 1 binding declarations"
     VERBATIM)
 add_dependencies(velk_render check_set1_bindings)
