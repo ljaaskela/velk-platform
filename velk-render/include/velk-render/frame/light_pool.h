@@ -31,6 +31,7 @@ struct LightPool
     uint64_t log_frame = 0;        ///< When its counts were last logged.
     uint32_t recorded_pages = 0;   ///< What the culling recording sweeps.
     float rays = kLightTraceRays;  ///< The trace's budget in rays a frame (adjust_light_rays).
+    float target_ms = 4.f;         ///< The GPU time the trace aims for a frame (ICamera::light_trace_ms); 0 for no limit.
     /// Threads that fill the device (IRenderBackend::compute_fill_threads): a budget of fewer
     /// rays leaves it idle and takes about as long, so it is the least the budget goes to.
     uint32_t fill = 4096;

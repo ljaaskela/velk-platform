@@ -74,9 +74,9 @@ void main()
         // it faced about as it does; else the environment around its normal.
         vec3 indirect = env_miss_color_lod(N, env_max_lod);
         if (radiance != VELK_LIGHT_NONE) {
-            uint kept = velk_light_cell_words.data[radiance];
+            uint kept = velk_light.data[radiance];
             bool facing = radiance_dir == VELK_LIGHT_NONE
-                       || dot(N, unpackSnorm4x8(velk_light_cell_words.data[radiance_dir]).xyz) > 0.5;
+                       || dot(N, unpackSnorm4x8(velk_light.data[radiance_dir]).xyz) > 0.5;
             if (kept != VELK_LIGHT_NONE && facing) indirect = velk_rgb9e5(kept);
         }
         // A thin sheet passing light through: that share of its diffuse light from its other side.

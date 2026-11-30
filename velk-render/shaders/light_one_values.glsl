@@ -17,24 +17,25 @@ bool velk_light_seeded(uint value)
 
 // The node of the quad tree at `tree` over node `node` whose quad is as wide on screen as
 // `light_pixels`, the light of all the quads under it: the topmost going up from `node` that is
-// not wider. In world space; `cam` the camera.
+// not wider. In world space; `cam` the camera. Its word in the culling arena, whose light is
+// velk_node_light's.
 uint velk_light_quad_node(uint tree, uint node, vec3 cam, float pixels_per_unit, float light_pixels)
 {
     uint i = (node - tree) / VELK_QUAD_NODE_WORDS;
     for (uint step = 0u; step < 32u && i > 0u; ++step) {
         uint parent = (i - 1u) / 2u;
         uint w = tree + parent * VELK_QUAD_NODE_WORDS;
-        float radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_RADIUS]);
+        float radius = uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_RADIUS]);
         if (radius < 0.0) break;
-        vec3 center = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_CENTER]),
-                           uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_CENTER + 1u]),
-                           uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_CENTER + 2u]));
-        vec3 u = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_U]),
-                      uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_U + 1u]),
-                      uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_U + 2u]));
-        vec3 v = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_V]),
-                      uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_V + 1u]),
-                      uintBitsToFloat(VELK_LIGHT_WORDS.data[w + VELK_QUAD_NODE_V + 2u]));
+        vec3 center = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 1u]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 2u]));
+        vec3 u = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 2u]));
+        vec3 v = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 2u]));
         float near = length(center - cam) - radius;
         if (near <= 0.0 || 2.0 * max(length(u), length(v)) * pixels_per_unit > light_pixels * near) break;
         i = parent;

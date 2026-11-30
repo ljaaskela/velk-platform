@@ -468,6 +468,8 @@ namespace {
  */
 constexpr string_view instance_motion_prefix_src = R"(
 #version 450
+#define VELK_CULLING_WRITE
+#define VELK_CULLING_ROWS
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
@@ -481,8 +483,6 @@ struct MotionInstance {
 };
 
 layout(set = 1, binding = 3, scalar) buffer MotionInstances { MotionInstance data[]; } motion_instances;
-layout(set = 1, binding = 16, std430) buffer MotionWords { uint data[]; } motion_words;
-layout(set = 1, binding = 16, std430) readonly buffer MotionRows { vec4 data[]; } motion_rows;
 
 layout(push_constant) uniform PC {
     uint instances_base;
@@ -500,24 +500,24 @@ void main()
     uint slot = gl_GlobalInvocationID.x;
     if (slot >= pc.slot_count) return;
 
-    vec4 row0 = motion_rows.data[pc.rest_row + slot * 3u];
-    vec4 row1 = motion_rows.data[pc.rest_row + slot * 3u + 1u];
-    vec4 row2 = motion_rows.data[pc.rest_row + slot * 3u + 2u];
+    vec4 row0 = velk_culling_rows.data[pc.rest_row + slot * 3u];
+    vec4 row1 = velk_culling_rows.data[pc.rest_row + slot * 3u + 1u];
+    vec4 row2 = velk_culling_rows.data[pc.rest_row + slot * 3u + 2u];
     if (row0.xyz == vec3(0.0) && row1.xyz == vec3(0.0) && row2.xyz == vec3(0.0)) return;
     mat4 rest = transpose(mat4(row0, row1, row2, vec4(0.0, 0.0, 0.0, 1.0)));
 
     uint t = pc.table_word;
-    vec4 params = vec4(uintBitsToFloat(motion_words.data[t]), uintBitsToFloat(motion_words.data[t + 1u]),
-                       uintBitsToFloat(motion_words.data[t + 2u]), uintBitsToFloat(motion_words.data[t + 3u]));
+    vec4 params = vec4(uintBitsToFloat(velk_culling.data[t]), uintBitsToFloat(velk_culling.data[t + 1u]),
+                       uintBitsToFloat(velk_culling.data[t + 2u]), uintBitsToFloat(velk_culling.data[t + 3u]));
     mat4 world = velk_instance_motion(rest, slot, params);
 
     // How far a point of the mesh can have moved: its origin's move, plus its reach
     // times the most the rotation and scale can have changed it.
     mat3 change = mat3(world) - mat3(rest);
     float change2 = dot(change[0], change[0]) + dot(change[1], change[1]) + dot(change[2], change[2]);
-    float moved = length(world[3].xyz - rest[3].xyz) + uintBitsToFloat(motion_words.data[t + 5u]) * sqrt(change2);
-    if (moved > uintBitsToFloat(motion_words.data[t + 4u])) {
-        atomicAdd(motion_words.data[t + 6u], 1u);
+    float moved = length(world[3].xyz - rest[3].xyz) + uintBitsToFloat(velk_culling.data[t + 5u]) * sqrt(change2);
+    if (moved > uintBitsToFloat(velk_culling.data[t + 4u])) {
+        atomicAdd(velk_culling.data[t + 6u], 1u);
     }
 
     motion_instances.data[pc.instances_base + slot].world_matrix = world;
@@ -713,7 +713,7 @@ void SceneBvh::emit_quad_trees(FrameContext& ctx, IRenderGraph& graph)
         }
         jobs.push_back(0u);
         jobs.push_back(partition.quad_object_count);
-        jobs.push_back(static_cast<uint32_t>(partition.quad_tree.offset() / sizeof(uint32_t)));
+        jobs.push_back(quad_tree_word(partition));
         jobs.push_back(partition.quad_leaves);
         jobs.push_back(static_cast<uint32_t>(partition.quad_objects.offset() / sizeof(uint32_t)));
         jobs.push_back(kCullNoSlot);
@@ -725,7 +725,7 @@ void SceneBvh::emit_quad_trees(FrameContext& ctx, IRenderGraph& graph)
             static_assert(kPartitionEntryTreeLeaves == kPartitionEntryFirstChunk + 3, "written as one run");
             const uint32_t words[4] = {static_cast<uint32_t>(partition.cull_members.offset() / sizeof(uint32_t)),
                                        partition.cull_chunks,
-                                       static_cast<uint32_t>(partition.quad_tree.offset() / sizeof(uint32_t)),
+                                       quad_tree_word(partition),
                                        partition.quad_leaves | (partition.quad_leaves_only ? kQuadLeavesOnly : 0u)};
             arena->update_at(plain_cull_.offset() + (uint64_t(partition.cull_entry) * kCullEntryWords + kPartitionEntryFirstChunk) * sizeof(uint32_t),
                              words, sizeof(words));
@@ -919,7 +919,7 @@ void SceneBvh::write_cull_entry(const Partition& partition, IGpuArena& arena, bo
     entry[kPartitionEntryFirstChunk] =
         partition.cull_members.valid() ? static_cast<uint32_t>(partition.cull_members.offset() / sizeof(uint32_t)) : 0u;
     entry[kPartitionEntryChunks] = partition.quad_leaves_only && !tree ? 0u : partition.cull_chunks;
-    entry[kPartitionEntryQuadTree] = tree ? static_cast<uint32_t>(partition.quad_tree.offset() / sizeof(uint32_t)) : kCullNoSlot;
+    entry[kPartitionEntryQuadTree] = tree ? quad_tree_word(partition) : kCullNoSlot;
     entry[kPartitionEntryTreeLeaves] = tree ? partition.quad_leaves | (partition.quad_leaves_only ? kQuadLeavesOnly : 0u) : 0u;
     const uint64_t at = plain_cull_.offset() + uint64_t(partition.cull_entry) * sizeof(entry);
     if (fresh) {
@@ -996,7 +996,7 @@ void SceneBvh::write_cull(Partition& partition, FrameContext& ctx)
     const uint32_t tree_leaves = partition.quad_objects.valid() ? leaves : 0u;
     if (tree_leaves != partition.quad_leaves) {
         partition.quad_tree = tree_leaves != 0
-            ? arena->alloc((uint64_t(tree_leaves) * 2u - 1u) * kQuadNodeWords * sizeof(uint32_t))
+            ? arena->alloc((uint64_t(kQuadTreeWords) + (uint64_t(tree_leaves) * 2u - 1u) * kQuadNodeWords) * sizeof(uint32_t))
             : ArenaRegion{};
         partition.quad_leaves = partition.quad_tree.valid() ? tree_leaves : 0u;
     }
@@ -2240,6 +2240,31 @@ void SceneBvh::update(const SceneState& state, FrameContext& ctx)
         VELK_PERF_SCOPE("bvh.object_transforms");
         flush_object_transforms(ctx);
     }
+    number_quad_trees(ctx);
+}
+
+void SceneBvh::number_quad_trees(FrameContext& ctx)
+{
+    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t)) : nullptr;
+    if (!arena) {
+        return;
+    }
+    uint32_t next = 0;
+    for (Partition& partition : partitions_) {
+        if (!partition.active || !partition.quad_tree.valid() || partition.quad_leaves == 0) {
+            continue;
+        }
+        const uint32_t nodes = partition.quad_leaves * 2u - 1u;
+        if (partition.quad_generation == 0 || partition.quad_node_base != next || partition.quad_tree_dirty) {
+            partition.quad_node_base = next;
+            quad_generation_ = quad_generation_ + 1u != 0u ? quad_generation_ + 1u : 1u;
+            partition.quad_generation = quad_generation_;
+            const uint32_t header[kQuadTreeWords] = {next, partition.quad_generation, nodes};
+            arena->update_at(partition.quad_tree.offset(), header, sizeof(header));
+        }
+        next += nodes;
+    }
+    quad_nodes_ = next;
 }
 
 } // namespace velk::impl

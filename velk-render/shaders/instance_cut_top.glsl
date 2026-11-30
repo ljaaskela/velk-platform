@@ -1,9 +1,8 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 256) in;
-
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 
 layout(push_constant) uniform PC {
     uint top_word;
@@ -33,8 +32,8 @@ float velk_float_unorder(uint u)
 
 vec3 velk_load_vec3(uint at)
 {
-    return vec3(uintBitsToFloat(cull_words.data[at]), uintBitsToFloat(cull_words.data[at + 1u]),
-                uintBitsToFloat(cull_words.data[at + 2u]));
+    return vec3(uintBitsToFloat(velk_culling.data[at]), uintBitsToFloat(velk_culling.data[at + 1u]),
+                uintBitsToFloat(velk_culling.data[at + 2u]));
 }
 
 // The box of leaf `leaf` of the top tree whose leaves start at `leaf_word`: its partition's
@@ -44,32 +43,32 @@ bool velk_leaf_box(uint top, uint leaf_word, uint leaf, out vec3 lo, out vec3 hi
     lo = vec3(1e30);
     hi = vec3(-1e30);
     uint at = leaf_word + leaf * VELK_RAY_TOP_LEAF_WORDS;
-    uint cut = cull_words.data[top + VELK_RAY_TOP_HEADER_WORDS + cull_words.data[at + VELK_RAY_TOP_LEAF_CUT] * VELK_RAY_TOP_CUT_WORDS
+    uint cut = velk_culling.data[top + VELK_RAY_TOP_HEADER_WORDS + velk_culling.data[at + VELK_RAY_TOP_LEAF_CUT] * VELK_RAY_TOP_CUT_WORDS
                                + VELK_RAY_TOP_CUT_CUT];
-    uint state = velk_cut_state(cut, cull_words.data[at + VELK_RAY_TOP_LEAF_PARTITION]);
-    if (cull_words.data[state + VELK_PART_RAY_COUNT] == 0u) return false;
+    uint state = velk_cut_state(cut, velk_culling.data[at + VELK_RAY_TOP_LEAF_PARTITION]);
+    if (velk_culling.data[state + VELK_PART_RAY_COUNT] == 0u) return false;
     // Around its root's children (VELK_CUT_WIDE); a slot with none has an inverted box, which
     // leaves the rest as they are.
-    uint root = velk_cut_node_word(cut, cull_words.data[state + VELK_PART_ROOT]);
+    uint root = velk_cut_node_word(cut, velk_culling.data[state + VELK_PART_ROOT]);
     for (uint k = 0u; k < 4u; ++k) {
-        lo = min(lo, vec3(uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_X + k]),
-                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_Y + k]),
-                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MIN_Z + k])));
-        hi = max(hi, vec3(uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_X + k]),
-                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_Y + k]),
-                          uintBitsToFloat(cull_words.data[root + VELK_CUT_WIDE_MAX_Z + k])));
+        lo = min(lo, vec3(uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MIN_X + k]),
+                          uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MIN_Y + k]),
+                          uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MIN_Z + k])));
+        hi = max(hi, vec3(uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MAX_X + k]),
+                          uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MAX_Y + k]),
+                          uintBitsToFloat(velk_culling.data[root + VELK_CUT_WIDE_MAX_Z + k])));
     }
     return true;
 }
 
 void velk_store_box(uint at, vec3 lo, vec3 hi)
 {
-    cull_words.data[at] = floatBitsToUint(lo.x);
-    cull_words.data[at + 1u] = floatBitsToUint(lo.y);
-    cull_words.data[at + 2u] = floatBitsToUint(lo.z);
-    cull_words.data[at + 3u] = floatBitsToUint(hi.x);
-    cull_words.data[at + 4u] = floatBitsToUint(hi.y);
-    cull_words.data[at + 5u] = floatBitsToUint(hi.z);
+    velk_culling.data[at] = floatBitsToUint(lo.x);
+    velk_culling.data[at + 1u] = floatBitsToUint(lo.y);
+    velk_culling.data[at + 2u] = floatBitsToUint(lo.z);
+    velk_culling.data[at + 3u] = floatBitsToUint(hi.x);
+    velk_culling.data[at + 4u] = floatBitsToUint(hi.y);
+    velk_culling.data[at + 5u] = floatBitsToUint(hi.z);
 }
 
 // The top tree being built: its word and its leaves' and nodes', and whether its leaves are
@@ -117,9 +116,9 @@ void velk_lbvh_leaf_box(uint ref, out vec3 lo, out vec3 hi)
 bool velk_leaf_traced(uint top, uint leaf_word, uint leaf)
 {
     uint at = leaf_word + leaf * VELK_RAY_TOP_LEAF_WORDS;
-    uint cut = cull_words.data[top + VELK_RAY_TOP_HEADER_WORDS + cull_words.data[at + VELK_RAY_TOP_LEAF_CUT] * VELK_RAY_TOP_CUT_WORDS
+    uint cut = velk_culling.data[top + VELK_RAY_TOP_HEADER_WORDS + velk_culling.data[at + VELK_RAY_TOP_LEAF_CUT] * VELK_RAY_TOP_CUT_WORDS
                                + VELK_RAY_TOP_CUT_CUT];
-    return cull_words.data[velk_cut_state(cut, cull_words.data[at + VELK_RAY_TOP_LEAF_PARTITION]) + VELK_PART_RAY_COUNT] != 0u;
+    return velk_culling.data[velk_cut_state(cut, velk_culling.data[at + VELK_RAY_TOP_LEAF_PARTITION]) + VELK_PART_RAY_COUNT] != 0u;
 }
 
 // Whether a partition of the tree's cuts chose again this frame.
@@ -134,7 +133,7 @@ bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint n
                         out bool chose)
 {
     if (lane == 0u) {
-        s_changed = cull_words.data[top + VELK_RAY_TOP_BUILT] == 0u ? 1u : 0u;
+        s_changed = velk_culling.data[top + VELK_RAY_TOP_BUILT] == 0u ? 1u : 0u;
         s_named = 0u;
         s_traced = 0u;
         s_chose = 0u;
@@ -142,17 +141,17 @@ bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint n
     memoryBarrierShared();
     barrier();
     for (uint c = lane; c < cuts; c += 256u) {
-        uint cut = cull_words.data[top + VELK_RAY_TOP_HEADER_WORDS + c * VELK_RAY_TOP_CUT_WORDS + VELK_RAY_TOP_CUT_CUT];
+        uint cut = velk_culling.data[top + VELK_RAY_TOP_HEADER_WORDS + c * VELK_RAY_TOP_CUT_WORDS + VELK_RAY_TOP_CUT_CUT];
         // Those that chose what they had and kept it, their trees as they were, leave it as it is.
-        if (cull_words.data[cut + VELK_CUT_CHOOSERS] != cull_words.data[cut + VELK_CUT_UNCHANGED]) atomicOr(s_chose, 1u);
-        if (cull_words.data[cut + VELK_CUT_CHOSE_CHANGED] != 0u) atomicOr(s_changed, 1u);
+        if (velk_culling.data[cut + VELK_CUT_CHOOSERS] != velk_culling.data[cut + VELK_CUT_UNCHANGED]) atomicOr(s_chose, 1u);
+        if (velk_culling.data[cut + VELK_CUT_CHOSE_CHANGED] != 0u) atomicOr(s_changed, 1u);
     }
     for (uint i = lane; i < leaves; i += 256u) {
         if (velk_leaf_traced(top, leaf_word, i)) atomicAdd(s_traced, 1u);
     }
     for (uint i = lane; i < node_count; i += 256u) {
         for (uint k = 0u; k < 2u; ++k) {
-            uint ref = cull_words.data[nodes + i * VELK_CUT_NODE_WORDS + VELK_CUT_NODE_LEFT_REF + k];
+            uint ref = velk_culling.data[nodes + i * VELK_CUT_NODE_WORDS + VELK_CUT_NODE_LEFT_REF + k];
             if (ref == 0xFFFFFFFFu || (ref & 0x80000000u) == 0u) continue;
             uint leaf = ref & 0x7FFFFFFFu;
             if (leaf >= leaves || !velk_leaf_traced(top, leaf_word, leaf)) atomicOr(s_changed, 1u);
@@ -173,13 +172,13 @@ bool velk_top_unchanged(uint top, uint cuts, uint leaf_word, uint leaves, uint n
 // call it.
 void velk_top_refit(uint top, uint leaf_word, uint nodes, uint node_count, uint lane)
 {
-    uint highest = cull_words.data[nodes + (node_count - 1u) * VELK_CUT_NODE_WORDS + VELK_CUT_NODE_LEVEL];
+    uint highest = velk_culling.data[nodes + (node_count - 1u) * VELK_CUT_NODE_WORDS + VELK_CUT_NODE_LEVEL];
     for (uint h = 1u; h <= highest && h <= 72u; ++h) {
         for (uint i = lane; i < node_count; i += 256u) {
             uint node = nodes + i * VELK_CUT_NODE_WORDS;
-            if (cull_words.data[node + VELK_CUT_NODE_LEVEL] != h) continue;
+            if (velk_culling.data[node + VELK_CUT_NODE_LEVEL] != h) continue;
             for (uint k = 0u; k < 2u; ++k) {
-                uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
+                uint ref = velk_culling.data[node + VELK_CUT_NODE_LEFT_REF + k];
                 vec3 lo = vec3(1e30);
                 vec3 hi = vec3(-1e30);
                 if (ref == 0xFFFFFFFFu) {
@@ -201,8 +200,8 @@ void velk_top_refit(uint top, uint leaf_word, uint nodes, uint node_count, uint 
 void main()
 {
     uint top = pc.top_word;
-    uint cuts = cull_words.data[top + VELK_RAY_TOP_CUTS];
-    uint leaves = cull_words.data[top + VELK_RAY_TOP_LEAVES];
+    uint cuts = velk_culling.data[top + VELK_RAY_TOP_CUTS];
+    uint leaves = velk_culling.data[top + VELK_RAY_TOP_LEAVES];
     if (leaves == 0u) return;
     uint leaf_word = top + VELK_RAY_TOP_HEADER_WORDS + cuts * VELK_RAY_TOP_CUT_WORDS;
     uint nodes = leaf_word + leaves * 2u;
@@ -269,5 +268,5 @@ void main()
     g_nodes = nodes;
     g_sorted = sorted;
     velk_lbvh_build_bounded(node_count, sorted ? s_traced : leaves, lane, 256u, !sorted);
-    if (lane == 0u) cull_words.data[top + VELK_RAY_TOP_BUILT] = 1u;
+    if (lane == 0u) velk_culling.data[top + VELK_RAY_TOP_BUILT] = 1u;
 }

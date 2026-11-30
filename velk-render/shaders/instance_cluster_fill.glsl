@@ -1,9 +1,8 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
-
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 
 layout(push_constant) uniform PC {
     uint chosen_word;
@@ -15,21 +14,21 @@ layout(push_constant) uniform PC {
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
-    if (index >= min(cull_words.data[pc.chosen_word + VELK_CHOSEN_LIST_COUNT], pc.chosen_capacity)) return;
+    if (index >= min(velk_culling.data[pc.chosen_word + VELK_CHOSEN_LIST_COUNT], pc.chosen_capacity)) return;
     g_check = pc.check_word;
     uint record = pc.chosen_word + VELK_CHOSEN_LIST_RECORDS + index * VELK_CHOSEN_END;
-    uint entry = cull_words.data[record + VELK_CHOSEN_ENTRY];
-    uint cluster = cull_words.data[record + VELK_CHOSEN_CLUSTER];
+    uint entry = velk_culling.data[record + VELK_CHOSEN_ENTRY];
+    uint cluster = velk_culling.data[record + VELK_CHOSEN_CLUSTER];
     velk_check_words(VELK_CHECK_ENTRY, entry, VELK_CLUSTER_ENTRY_END, entry, cluster);
-    velk_check_words(VELK_CHECK_COUNTS, cull_words.data[entry + VELK_CLUSTER_ENTRY_CURSORS] + cluster, 1u, entry, cluster);
-    uint at = atomicAdd(cull_words.data[cull_words.data[entry + VELK_CLUSTER_ENTRY_CURSORS] + cull_words.data[record + VELK_CHOSEN_CLUSTER]], 1u);
-    uint capacity = cull_words.data[entry + VELK_CLUSTER_ENTRY_CAPACITY];
+    velk_check_words(VELK_CHECK_COUNTS, velk_culling.data[entry + VELK_CLUSTER_ENTRY_CURSORS] + cluster, 1u, entry, cluster);
+    uint at = atomicAdd(velk_culling.data[velk_culling.data[entry + VELK_CLUSTER_ENTRY_CURSORS] + velk_culling.data[record + VELK_CHOSEN_CLUSTER]], 1u);
+    uint capacity = velk_culling.data[entry + VELK_CLUSTER_ENTRY_CAPACITY];
     if (at < capacity) {
-        uint list = cull_words.data[entry + VELK_CLUSTER_ENTRY_LIST];
+        uint list = velk_culling.data[entry + VELK_CLUSTER_ENTRY_LIST];
         velk_check_words(VELK_CHECK_LIST, list + capacity * 2u + at, 1u, entry, cluster);
-        cull_words.data[list + at] = cull_words.data[record + VELK_CHOSEN_SLOT];
-        cull_words.data[list + capacity + at] = cull_words.data[record + VELK_CHOSEN_CUT_RECORD];
-        cull_words.data[list + capacity * 2u + at] = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE]
-                                                   + cull_words.data[record + VELK_CHOSEN_CLUSTER] * VELK_LOD_CLUSTER_WORDS;
+        velk_culling.data[list + at] = velk_culling.data[record + VELK_CHOSEN_SLOT];
+        velk_culling.data[list + capacity + at] = velk_culling.data[record + VELK_CHOSEN_CUT_RECORD];
+        velk_culling.data[list + capacity * 2u + at] = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE]
+                                                   + velk_culling.data[record + VELK_CHOSEN_CLUSTER] * VELK_LOD_CLUSTER_WORDS;
     }
 }

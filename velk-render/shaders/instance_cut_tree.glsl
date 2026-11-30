@@ -1,4 +1,5 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
@@ -12,7 +13,6 @@ struct CullInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer CullInstances { CullInstance data[]; } cull_instances;
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 // The clusters' triangle trees (VelkMeshNode, 16 words each) and their ray headers, for a
 // cluster's box (velk_cut_record_box).
 layout(set = 1, binding = 12, std430) readonly buffer LodNodes { uint data[]; } lod_nodes;
@@ -99,12 +99,12 @@ uint velk_scan_list(uint state, uint records_count, uint lane)
             quads += s_quads[i];
         }
         for (uint k = 0u; k < 3u; ++k) {
-            cull_words.data[state + VELK_PART_BOX + k] = floatBitsToUint(draw_lo[k]);
-            cull_words.data[state + VELK_PART_BOX + 3u + k] = floatBitsToUint(draw_hi[k]);
+            velk_culling.data[state + VELK_PART_BOX + k] = floatBitsToUint(draw_lo[k]);
+            velk_culling.data[state + VELK_PART_BOX + 3u + k] = floatBitsToUint(draw_hi[k]);
         }
-        cull_words.data[state + VELK_PART_ALWAYS] = always;
-        cull_words.data[state + VELK_PART_FOR_RAYS] = for_rays;
-        cull_words.data[state + VELK_PART_QUADS] = quads;
+        velk_culling.data[state + VELK_PART_ALWAYS] = always;
+        velk_culling.data[state + VELK_PART_FOR_RAYS] = for_rays;
+        velk_culling.data[state + VELK_PART_QUADS] = quads;
     }
     uint at = 0u;
     for (uint i = 0u; i < lane; ++i) at += s_counts[i];
@@ -116,7 +116,7 @@ uint velk_scan_list(uint state, uint records_count, uint lane)
     }
     uint count = 0u;
     for (uint i = 0u; i < 64u; ++i) count += s_counts[i];
-    if (lane == 0u) cull_words.data[state + VELK_PART_RAY_COUNT] = count;
+    if (lane == 0u) velk_culling.data[state + VELK_PART_RAY_COUNT] = count;
     memoryBarrierBuffer();
     barrier();
     return count;
@@ -202,7 +202,7 @@ void velk_sort_ray_list(uint count, uint lane)
     barrier();
     // Each place's record in the new order, read before any entry is written again.
     for (uint i = lane; i < count; i += 64u) {
-        s_order[i] = cull_words.data[velk_tree_ray_word(s_order[i] & kSortIndexMask) + VELK_CUT_RAY_INDEX];
+        s_order[i] = velk_culling.data[velk_tree_ray_word(s_order[i] & kSortIndexMask) + VELK_CUT_RAY_INDEX];
     }
     memoryBarrierShared();
     barrier();
@@ -263,8 +263,8 @@ void velk_sort_ray_list_large(uint count, uint lane)
     for (uint i = lane; i < count; i += 64u) {
         uint code = velk_ray_code_large(velk_tree_ray_word(i));
         if (code != 0xFFFFFFFFu) atomicAdd(s_bounded, 1u);
-        cull_words.data[velk_sort_scratch(2u * i)] = code;
-        cull_words.data[velk_sort_scratch(2u * i + 1u)] = i;
+        velk_culling.data[velk_sort_scratch(2u * i)] = code;
+        velk_culling.data[velk_sort_scratch(2u * i + 1u)] = i;
     }
     memoryBarrierBuffer();
     memoryBarrierShared();
@@ -280,7 +280,7 @@ void velk_sort_ray_list_large(uint count, uint lane)
         memoryBarrierShared();
         barrier();
         for (uint i = begin; i < end; ++i) {
-            uint d = (cull_words.data[velk_sort_scratch(from + 2u * i)] >> shift) & 15u;
+            uint d = (velk_culling.data[velk_sort_scratch(from + 2u * i)] >> shift) & 15u;
             s_radix[d * 64u + lane] += 1u;
         }
         memoryBarrierShared();
@@ -301,13 +301,13 @@ void velk_sort_ray_list_large(uint count, uint lane)
         memoryBarrierShared();
         barrier();
         for (uint i = begin; i < end; ++i) {
-            uint code = cull_words.data[velk_sort_scratch(from + 2u * i)];
-            uint place = cull_words.data[velk_sort_scratch(from + 2u * i + 1u)];
+            uint code = velk_culling.data[velk_sort_scratch(from + 2u * i)];
+            uint place = velk_culling.data[velk_sort_scratch(from + 2u * i + 1u)];
             uint d = (code >> shift) & 15u;
             uint dst = s_radix[d * 64u + lane];
             s_radix[d * 64u + lane] = dst + 1u;
-            cull_words.data[velk_sort_scratch(to + 2u * dst)] = code;
-            cull_words.data[velk_sort_scratch(to + 2u * dst + 1u)] = place;
+            velk_culling.data[velk_sort_scratch(to + 2u * dst)] = code;
+            velk_culling.data[velk_sort_scratch(to + 2u * dst + 1u)] = place;
         }
         memoryBarrierBuffer();
         barrier();
@@ -317,12 +317,12 @@ void velk_sort_ray_list_large(uint count, uint lane)
     }
     // Each place's record in the new order, into the other buffer before any entry is written again.
     for (uint i = lane; i < count; i += 64u) {
-        uint place = cull_words.data[velk_sort_scratch(from + 2u * i + 1u)];
-        cull_words.data[velk_sort_scratch(to + i)] = cull_words.data[velk_tree_ray_word(place) + VELK_CUT_RAY_INDEX];
+        uint place = velk_culling.data[velk_sort_scratch(from + 2u * i + 1u)];
+        velk_culling.data[velk_sort_scratch(to + i)] = velk_culling.data[velk_tree_ray_word(place) + VELK_CUT_RAY_INDEX];
     }
     memoryBarrierBuffer();
     barrier();
-    for (uint i = lane; i < count; i += 64u) velk_write_ray_entry(velk_tree_ray_word(i), cull_words.data[velk_sort_scratch(to + i)]);
+    for (uint i = lane; i < count; i += 64u) velk_write_ray_entry(velk_tree_ray_word(i), velk_culling.data[velk_sort_scratch(to + i)]);
     memoryBarrierBuffer();
     barrier();
 }
@@ -342,9 +342,9 @@ void velk_build_tree(uint state, uint count, uint leaf_records, bool sorted, uin
     uint node_count = velk_cut_tree_nodes(count);
     velk_lbvh_build_bounded(node_count, (leaf_records + 3u) / 4u, lane, 64u, !sorted);
     if (lane == 0u) {
-        cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(node_count - 1u);
-        cull_words.data[state + VELK_PART_BALANCED] = sorted && g_lbvh_balanced ? max(g_lbvh_tried_height, 1u) : 0u;
-        cull_words.data[state + VELK_PART_WIDE] = 0u;
+        velk_culling.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(node_count - 1u);
+        velk_culling.data[state + VELK_PART_BALANCED] = sorted && g_lbvh_balanced ? max(g_lbvh_tried_height, 1u) : 0u;
+        velk_culling.data[state + VELK_PART_WIDE] = 0u;
     }
 }
 
@@ -372,30 +372,30 @@ bool velk_large_take(uint state, uint records, uint lane)
 {
     velk_large_words();
     uint blocks = (records + VELK_CUT_LARGE_BLOCK_ENTRIES - 1u) / VELK_CUT_LARGE_BLOCK_ENTRIES;
-    uint cap = cull_words.data[g_large + VELK_CUT_LARGE_CAP];
+    uint cap = velk_culling.data[g_large + VELK_CUT_LARGE_CAP];
     if (lane == 0u) {
-        uint first = atomicAdd(cull_words.data[g_large + VELK_CUT_LARGE_BLOCKS], blocks);
+        uint first = atomicAdd(velk_culling.data[g_large + VELK_CUT_LARGE_BLOCKS], blocks);
         s_large_first = first;
-        s_large_slot = first + blocks <= cap ? atomicAdd(cull_words.data[g_large + VELK_CUT_LARGE_LISTS], 1u) : 0xFFFFFFFFu;
+        s_large_slot = first + blocks <= cap ? atomicAdd(velk_culling.data[g_large + VELK_CUT_LARGE_LISTS], 1u) : 0xFFFFFFFFu;
     }
     memoryBarrierShared();
     barrier();
     uint first = s_large_first;
     uint slot = s_large_slot;
     // Each block it took that is in the table: of its place, or of none.
-    for (uint b = first + lane; b < first + blocks && b < cap; b += 64u) cull_words.data[g_table_word + b] = slot;
+    for (uint b = first + lane; b < first + blocks && b < cap; b += 64u) velk_culling.data[g_table_word + b] = slot;
     if (slot == 0xFFFFFFFFu) return false;
     if (lane == 0u) {
         uint at = velk_large_list_word(slot);
-        cull_words.data[at + VELK_CUT_LARGE_LIST_STATE] = state;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_TABLE] = g_table;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_RECORDS] = records;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_COUNT] = 0u;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_FIRST_BLOCK] = first;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_BOUNDED] = 0u;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_RETRY] = 0u;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_TRIED] = 0u;
-        cull_words.data[at + VELK_CUT_LARGE_LIST_SMALL] = 0u;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_STATE] = state;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_TABLE] = g_table;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_RECORDS] = records;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_COUNT] = 0u;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_FIRST_BLOCK] = first;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_BOUNDED] = 0u;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_RETRY] = 0u;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_TRIED] = 0u;
+        velk_culling.data[at + VELK_CUT_LARGE_LIST_SMALL] = 0u;
     }
     return true;
 }
@@ -406,72 +406,72 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     // 2: a group a partition: its tree, built binary this frame, collapsed into wide nodes.
     if (pc.mode == 2u) {
-        if (gl_WorkGroupID.x >= cull_words.data[cut + VELK_CUT_PARTITIONS]) return;
+        if (gl_WorkGroupID.x >= velk_culling.data[cut + VELK_CUT_PARTITIONS]) return;
         uint state = velk_cut_state(cut, gl_WorkGroupID.x);
         // The same for the whole group.
-        uint count = cull_words.data[state + VELK_PART_RAY_COUNT];
-        if (count == 0u || cull_words.data[state + VELK_PART_WIDE] != 0u) return;
-        g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+        uint count = velk_culling.data[state + VELK_PART_RAY_COUNT];
+        if (count == 0u || velk_culling.data[state + VELK_PART_WIDE] != 0u) return;
+        g_table = velk_cut_table(cut, true) + velk_culling.data[state + VELK_PART_TABLE_FIRST];
         velk_lbvh_collapse(velk_cut_tree_nodes(count), lane, 64u);
-        if (lane == 0u) cull_words.data[state + VELK_PART_WIDE] = 1u;
+        if (lane == 0u) velk_culling.data[state + VELK_PART_WIDE] = 1u;
         return;
     }
     // 1: a group a queued list: one its scan left kRaySortMax entries or fewer, sorted and built
     // as a partition's own group builds such a list.
     if (pc.mode == 1u) {
         velk_large_words();
-        if (gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        if (gl_WorkGroupID.x >= velk_culling.data[g_large + VELK_CUT_LARGE_LISTS]) return;
         uint list = velk_large_list_word(gl_WorkGroupID.x);
-        if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] == 0u) return;
-        g_table = cull_words.data[list + VELK_CUT_LARGE_LIST_TABLE];
-        velk_build_short(cull_words.data[list + VELK_CUT_LARGE_LIST_STATE], cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT], lane);
+        if (velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] == 0u) return;
+        g_table = velk_culling.data[list + VELK_CUT_LARGE_LIST_TABLE];
+        velk_build_short(velk_culling.data[list + VELK_CUT_LARGE_LIST_STATE], velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT], lane);
         return;
     }
-    if (gl_WorkGroupID.x >= cull_words.data[cut + VELK_CUT_PARTITIONS]) return;
+    if (gl_WorkGroupID.x >= velk_culling.data[cut + VELK_CUT_PARTITIONS]) return;
     uint state = velk_cut_state(cut, gl_WorkGroupID.x);
     // The same for the whole group.
-    if (cull_words.data[state + VELK_PART_CHOOSING] == 0u) return;
-    uint records_count = cull_words.data[state + VELK_PART_COUNT];
+    if (velk_culling.data[state + VELK_PART_CHOOSING] == 0u) return;
+    uint records_count = velk_culling.data[state + VELK_PART_COUNT];
     // Chosen again for the camera only, as many records as it had, each the same as the old one
     // in its place in order and taken by rays alike (instance_cut_choose_src): its old pages,
     // tree and ray list stay, as when it keeps its records, the new pages it took going free at
     // the sweep.
     {
-        uint old = cull_words.data[state + VELK_PART_OLD_COUNT];
-        bool keep = cull_words.data[state + VELK_PART_MOVED_ONLY] != 0u && old != 0u && old == records_count
-                 && cull_words.data[state + VELK_PART_DIFFER] == 0u;
+        uint old = velk_culling.data[state + VELK_PART_OLD_COUNT];
+        bool keep = velk_culling.data[state + VELK_PART_MOVED_ONLY] != 0u && old != 0u && old == records_count
+                 && velk_culling.data[state + VELK_PART_DIFFER] == 0u;
         barrier();
         if (keep) {
             if (lane == 0u) {
                 uint pages = velk_cut_pages(old);
-                uint from = velk_cut_table(cut, false) + cull_words.data[state + VELK_PART_LAST_TABLE_FIRST];
-                uint to = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
-                for (uint p = 0u; p < pages; ++p) cull_words.data[to + p] = cull_words.data[from + p];
-                cull_words.data[state + VELK_PART_RAY_COUNT] = cull_words.data[state + VELK_PART_OLD_RAY_COUNT];
-                cull_words.data[state + VELK_PART_OLD_COUNT] = 0u;
-                cull_words.data[state + VELK_PART_CHOOSING] = 0u;
-                atomicAdd(cull_words.data[cut + VELK_CUT_UNCHANGED], 1u);
-                atomicAdd(cull_words.data[cut + VELK_CUT_KEPT_AGAIN], 1u);
+                uint from = velk_cut_table(cut, false) + velk_culling.data[state + VELK_PART_LAST_TABLE_FIRST];
+                uint to = velk_cut_table(cut, true) + velk_culling.data[state + VELK_PART_TABLE_FIRST];
+                for (uint p = 0u; p < pages; ++p) velk_culling.data[to + p] = velk_culling.data[from + p];
+                velk_culling.data[state + VELK_PART_RAY_COUNT] = velk_culling.data[state + VELK_PART_OLD_RAY_COUNT];
+                velk_culling.data[state + VELK_PART_OLD_COUNT] = 0u;
+                velk_culling.data[state + VELK_PART_CHOOSING] = 0u;
+                atomicAdd(velk_culling.data[cut + VELK_CUT_UNCHANGED], 1u);
+                atomicAdd(velk_culling.data[cut + VELK_CUT_KEPT_AGAIN], 1u);
             }
             return;
         }
     }
-    g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+    g_table = velk_cut_table(cut, true) + velk_culling.data[state + VELK_PART_TABLE_FIRST];
 
     // More records than kRayQueueFrom, when the queue of long lists has room: scanned, sorted and built
     // over many work groups instead (instance_cut_scan_src, instance_cut_large_src).
     if (records_count > kRayQueueFrom && velk_large_take(state, records_count, lane)) {
         if (lane == 0u) {
-            atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_BUILT], 1u);
-            atomicAdd(cull_words.data[cut + VELK_CUT_QUEUED_RECORDS], records_count);
+            atomicAdd(velk_culling.data[cut + VELK_CUT_QUEUED_BUILT], 1u);
+            atomicAdd(velk_culling.data[cut + VELK_CUT_QUEUED_RECORDS], records_count);
         }
         return;
     }
     uint count = velk_scan_list(state, records_count, lane);
     if (lane == 0u && records_count != 0u) {
         uint built = count > kSortMax ? VELK_CUT_PAGED_BUILT : VELK_CUT_SHORT_BUILT;
-        atomicAdd(cull_words.data[cut + built], 1u);
-        atomicAdd(cull_words.data[cut + built + 1u], records_count);
+        atomicAdd(velk_culling.data[cut + built], 1u);
+        atomicAdd(velk_culling.data[cut + built + 1u], records_count);
     }
     // Where they are, those without a box last and left out of the leaves: sorted in the group's
     // memory as far as it holds them, past that in the partition's node pages.

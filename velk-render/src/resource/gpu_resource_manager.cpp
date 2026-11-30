@@ -472,7 +472,7 @@ void GpuResourceManager::log_arena_memory() const
         "bvh nodes",     "bvh shapes",  "globals",      "instances",  "materials",  "lights",
         "draw shading",  "text curves", "text bands",   "text glyphs", "records",   "mesh static",
         "blas nodes",    "cluster words", "mesh words", "draw data",  "culling",   "depth pyramid",
-        "pixels",        "light",       "probes",       "debug"};
+        "pixels",        "light",       "debug"};
     uint64_t total_used = 0;
     uint64_t total_capacity = 0;
     for (const auto& weak : arenas_) {

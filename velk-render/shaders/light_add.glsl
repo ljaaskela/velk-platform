@@ -16,7 +16,7 @@ uint velk_light_codes_slot(uint i)
 {
     if (g_light_codes_first == VELK_LIGHT_NONE) return VELK_LIGHT_SLOTS;
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-        if (VELK_LIGHT_WORDS.data[g_light_codes_first + VELK_PAGE_SLOTS + s] == i) return s;
+        if (velk_light.data[g_light_codes_first + VELK_PAGE_SLOTS + s] == i) return s;
     }
     return VELK_LIGHT_SLOTS;
 }
@@ -49,19 +49,19 @@ void velk_light_add(uint light, float weight, float through, inout uint lights[V
 // name the lights they were traced for.
 void velk_light_one_sphere(uint record, ElementInstance inst, out vec3 center, out float radius)
 {
-    uint entry = VELK_LIGHT_WORDS.data[record + VELK_RECORD_ENTRY];
-    uint sphere = entry == 0xFFFFFFFFu ? VELK_LIGHT_WORDS.data[record + VELK_RECORD_MESH_TABLE]
-                : VELK_LIGHT_WORDS.data[(entry & ~VELK_CUT_FOR_RAYS) + VELK_CLUSTER_ENTRY_TABLE] + VELK_LIGHT_WORDS.data[record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
+    uint entry = velk_culling.data[record + VELK_RECORD_ENTRY];
+    uint sphere = entry == 0xFFFFFFFFu ? velk_culling.data[record + VELK_RECORD_MESH_TABLE]
+                : velk_culling.data[(entry & ~VELK_CUT_FOR_RAYS) + VELK_CLUSTER_ENTRY_TABLE] + velk_culling.data[record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
     mat3 to_world = mat3(inst.world_matrix);
     vec3 local = vec3(0.5);
     if (sphere == VELK_LIGHT_NONE) {
         radius = 0.5 * length(to_world * inst.size.xyz);
     } else {
-        local = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere]), uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 1u]),
-                     uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 2u]));
+        local = vec3(uintBitsToFloat(velk_culling.data[sphere]), uintBitsToFloat(velk_culling.data[sphere + 1u]),
+                     uintBitsToFloat(velk_culling.data[sphere + 2u]));
         float scale = max(max(length(to_world[0] * inst.size.x), length(to_world[1] * inst.size.y)),
                           length(to_world[2] * inst.size.z));
-        radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 3u]) * scale;
+        radius = uintBitsToFloat(velk_culling.data[sphere + 3u]) * scale;
     }
     center = velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, VELK_GLOBALS);
 }
@@ -85,15 +85,15 @@ void velk_light_add_one(uint value, vec3 center, float radius, inout uint lights
 bool velk_light_add_point(uint word, uint owner, float weight, inout uint lights[VELK_LIGHT_SLOTS],
                           inout vec2 sums[VELK_LIGHT_SLOTS])
 {
-    uint shade = VELK_LIGHT_WORDS.data[word];
-    uint coarse = VELK_LIGHT_WORDS.data[owner + VELK_PAGE_COARSE];
+    uint shade = velk_light.data[word];
+    uint coarse = velk_light.data[owner + VELK_PAGE_COARSE];
     bool has_coarse = coarse >= VELK_LIGHT_ONE_VALUE && coarse < VELK_LIGHT_PENDING && (coarse & VELK_LIGHT_ONE_TRACED) != 0u;
     if (shade == VELK_LIGHT_NONE && !has_coarse) return false;
-    uint traces = velk_light_point_traces(0u, owner, VELK_LIGHT_NONE, VELK_LIGHT_WORDS.data[word + 1u]);
+    uint traces = velk_light_point_traces(0u, owner, VELK_LIGHT_NONE, velk_light.data[word + 1u]);
     float trust = shade == VELK_LIGHT_NONE ? 0.0 : float(traces);
     if (!has_coarse) trust = 1.0;
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-        uint light = VELK_LIGHT_WORDS.data[owner + VELK_PAGE_SLOTS + s];
+        uint light = velk_light.data[owner + VELK_PAGE_SLOTS + s];
         float through = 1.0 - float((coarse >> (3u * s)) & 7u) / 7.0;
         if (trust > 0.0) through = mix(through, 1.0 - float((shade >> (4u * s)) & 15u) / 15.0, trust);
         velk_light_add(light, weight, through, lights, sums);
@@ -119,7 +119,7 @@ bool velk_piece_light(uint pool, uint page, uint first, uvec3 corners, vec3 l, i
     bool full = true;
     for (uint k = 0u; k < 3u; ++k) {
         if (w[k] <= 0.0) continue;
-        uint shade = VELK_LIGHT_WORDS.data[words[k]];
+        uint shade = velk_light.data[words[k]];
         if (shade == VELK_LIGHT_NONE) {
             full = false;
             if (!known) continue;
@@ -127,7 +127,7 @@ bool velk_piece_light(uint pool, uint page, uint first, uvec3 corners, vec3 l, i
         float trust = 0.0;
         if (shade != VELK_LIGHT_NONE) {
             uint traces = velk_light_point_traces(pool, first, page == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : page,
-                                                  VELK_LIGHT_WORDS.data[words[k] + 1u]);
+                                                  velk_light.data[words[k] + 1u]);
             trust = !known ? 1.0 : min(float(traces), 1.0);
             if (trust < 1.0) full = false;
         }
@@ -152,9 +152,9 @@ bool velk_way_fresh(uint pool, uint first, uvec3 corners, uint page, vec3 l)
     velk_way_around(pool, first, corners, page, l, words, w);
     for (uint k = 0u; k < 3u; ++k) {
         if (w[k] <= 0.0) continue;
-        if (VELK_LIGHT_WORDS.data[words[k]] == VELK_LIGHT_NONE) return false;
+        if (velk_light.data[words[k]] == VELK_LIGHT_NONE) return false;
         if (velk_light_point_traces(pool, first, page == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : page,
-                                    VELK_LIGHT_WORDS.data[words[k] + 1u]) == 0u) {
+                                    velk_light.data[words[k] + 1u]) == 0u) {
             return false;
         }
     }
@@ -179,10 +179,10 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
     bool traced = false;
     VelkLightRoot r = velk_light_root_of(first, t, b, tri_size);
     if (px_per_world <= 0.0 && r.slot != VELK_LIGHT_NONE) {
-        uint pages = VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES];
+        uint pages = velk_light.data[pool + VELK_POOL_PAGES];
         uint best = VELK_PIECE_VERTICES;
         vec3 best_at = b;
-        uint page = VELK_LIGHT_WORDS.data[velk_light_root_word(pool, first, r.slot)];
+        uint page = velk_light.data[velk_light_root_word(pool, first, r.slot)];
         vec3 l = r.at;
         for (uint depth = 0u; depth <= VELK_PIECE_DEEPEST && page < pages; ++depth) {
             if (velk_way_fresh(pool, first, corners, page, l)) {
@@ -191,26 +191,26 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
             }
             vec3 down = l;
             uint k = velk_piece_step(down);
-            page = VELK_LIGHT_WORDS.data[velk_light_page(pool, page) + VELK_PIECE_CHILDREN + k];
+            page = velk_light.data[velk_light_page(pool, page) + VELK_PIECE_CHILDREN + k];
             l = down;
         }
-        uint coarse = VELK_LIGHT_WORDS.data[first + VELK_PAGE_COARSE];
+        uint coarse = velk_light.data[first + VELK_PAGE_COARSE];
         bool known = coarse >= VELK_LIGHT_ONE_VALUE && coarse < VELK_LIGHT_PENDING && (coarse & VELK_LIGHT_ONE_TRACED) != 0u;
         float under[VELK_LIGHT_SLOTS];
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) under[s] = 1.0 - float((coarse >> (3u * s)) & 7u) / 7.0;
         velk_piece_light(pool, best, first, corners, best_at, known, under);
         if (!known) return false;
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-            velk_light_add(VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s], 1.0, under[s], lights, sums);
+            velk_light_add(velk_light.data[first + VELK_PAGE_SLOTS + s], 1.0, under[s], lights, sums);
         }
         return true;
     }
     if (px_per_world > 0.0 && r.slot != VELK_LIGHT_NONE) {
-        uint root = VELK_LIGHT_WORDS.data[velk_light_root_word(pool, first, r.slot)];
+        uint root = velk_light.data[velk_light_root_word(pool, first, r.slot)];
         float tri_px = tri_size * px_per_world;
         VelkPieceWay way = velk_piece_way(pool, root, b, tri_px, r, r.size * px_per_world, VELK_LIGHT_PIXELS);
         if (velk_way_cell(pool, first, corners, way, true) == 1u) velk_way_stop_at_coarse(way);
-        uint coarse = VELK_LIGHT_WORDS.data[first + VELK_PAGE_COARSE];
+        uint coarse = velk_light.data[first + VELK_PAGE_COARSE];
         bool coarse_known = coarse >= VELK_LIGHT_ONE_VALUE && coarse < VELK_LIGHT_PENDING && (coarse & VELK_LIGHT_ONE_TRACED) != 0u;
         float base[VELK_LIGHT_SLOTS];
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) base[s] = 1.0 - float((coarse >> (3u * s)) & 7u) / 7.0;
@@ -241,17 +241,17 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
             velk_way_around(pool, first, corners, way.piece, way.at, read_words, read_w);
             for (uint k = 0u; k < 3u; ++k) {
                 if (read_w[k] <= 0.0) continue;
-                if (VELK_LIGHT_WORDS.data[read_words[k]] == VELK_LIGHT_NONE) {
+                if (velk_light.data[read_words[k]] == VELK_LIGHT_NONE) {
                     g_light_pending_slots = (1u << VELK_LIGHT_SLOTS) - 1u;
                     continue;
                 }
                 // Stale since a change of its record or piece (CHANGED, RESET): not traced again yet
                 // for any light, whatever its blocker word still says.
                 if (velk_light_point_traces(pool, first, way.piece == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : way.piece,
-                                            VELK_LIGHT_WORDS.data[read_words[k] + 1u]) == 0u) {
+                                            velk_light.data[read_words[k] + 1u]) == 0u) {
                     g_light_pending_slots = (1u << VELK_LIGHT_SLOTS) - 1u;
                 }
-                uint codes = VELK_LIGHT_WORDS.data[velk_way_blocker(pool, first, corners, way.piece, k, read_words[k])];
+                uint codes = velk_light.data[velk_way_blocker(pool, first, corners, way.piece, k, read_words[k])];
                 for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
                     uint c = (codes >> (4u * s)) & 15u;
                     if (c == VELK_LIGHT_BLOCKER_DUE) g_light_pending_slots |= 1u << s;
@@ -264,7 +264,7 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         }
 #endif
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-            velk_light_add(VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s], 1.0, under[s], lights, sums);
+            velk_light_add(velk_light.data[first + VELK_PAGE_SLOTS + s], 1.0, under[s], lights, sums);
         }
         return true;
     }

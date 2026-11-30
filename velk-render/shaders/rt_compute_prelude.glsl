@@ -1,5 +1,7 @@
 #version 450
 #define VELK_COMPUTE 1
+// The arenas are read only here; a composer that writes one puts its define (VELK_LIGHT_WRITE,
+// VELK_PIXELS_WRITE) after the #version line (with_defines).
 #include "velk.glsl"
 #include "velk-ui.glsl"
 

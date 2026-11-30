@@ -104,6 +104,8 @@ public:
         return plain_cull_.valid() ? static_cast<uint32_t>(plain_cull_.offset() / sizeof(uint32_t)) : 0xFFFFFFFFu;
     }
 
+    uint32_t get_quad_nodes() const override { return quad_nodes_; }
+
     void invalidate() override { needs_full_build_ = true; }
 
 private:
@@ -218,10 +220,15 @@ private:
         /// layout stays.
         bool residency_changed = false;
         /// Its members as a tree of quads (kQuadNodeWords), in the culling arena, built on the
-        /// GPU when its members change. None for the dynamic partition.
+        /// GPU when its members change, after its header (kQuadTreeWords). None for the dynamic
+        /// partition.
         ArenaRegion quad_tree;
         uint32_t quad_leaves = 0;
         bool quad_tree_dirty = false;
+        /// Its first node's number among all the trees' nodes and its generation, as its header
+        /// holds them (number_quad_trees); 0 for a generation not given yet.
+        uint32_t quad_node_base = 0;
+        uint32_t quad_generation = 0;
         /// Its objects' own quads in the world (MeshQuad each), in the order of `cull_members`,
         /// which the tree is built from: a plain object's across its bounds, an instance's its
         /// mesh's placed by its resting matrix. Without its instances, its tree's quads at
@@ -323,6 +330,18 @@ private:
     void check_recut();
     /// Writes @p group's table of mesh quads.
     void write_quad_table(InstanceGroup& group);
+    /// Numbers the quad trees' nodes densely, a tree after another, and gives each tree whose
+    /// first node's number changed, or that is built again this frame, a new generation, both in
+    /// its header (VELK_QUAD_TREE). Sets quad_nodes_.
+    void number_quad_trees(FrameContext& ctx);
+    /// The word of @p partition's tree: of its first node, after its header.
+    static uint32_t quad_tree_word(const Partition& partition)
+    {
+        return static_cast<uint32_t>(partition.quad_tree.offset() / sizeof(uint32_t)) + kQuadTreeWords;
+    }
+    /// The nodes of all the trees, and the last generation given out.
+    uint32_t quad_nodes_ = 0;
+    uint32_t quad_generation_ = 0;
     /// The quad tree pass, its jobs, and what it built since that was last logged.
     IRenderPass::Ptr quad_pass_;
     ArenaRegion quad_jobs_;

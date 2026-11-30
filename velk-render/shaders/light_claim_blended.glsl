@@ -1,4 +1,5 @@
 #version 450
+#define VELK_LIGHT_WRITE
 #include "velk.glsl"
 #include "velk-ui.glsl"
 
@@ -6,16 +7,12 @@ layout(early_fragment_tests) in;
 
 VELK_VARYINGS_IN
 
-layout(set = 1, binding = 16, std430) buffer LightWords { uint data[]; } light_words;
-
 layout(push_constant, std430) uniform VelkPC {
     uint draw_base;
     uint pool_word;
     float light_pixels;
     uint lights;
 } pc;
-
-#define VELK_LIGHT_WORDS light_words
 
 uvec2 g_ids;       // the fragment's, as the visibility buffer would hold them
 vec3 g_weights;    // where it is in its triangle
@@ -60,16 +57,16 @@ void velk_light_replay_later()
 {
     if (g_replay_listed) return;
     g_replay_listed = true;
-    uint index = atomicAdd(light_words.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED], 1u);
+    uint index = atomicAdd(velk_light.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED], 1u);
     if (index >= VELK_LIGHT_REPLAY_BLENDED_CAPACITY) return;
-    uint at = light_words.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED_WORD] + index * VELK_LIGHT_REPLAY_BLENDED_WORDS;
-    light_words.data[at] = g_ids.x;
-    light_words.data[at + 1u] = g_ids.y;
-    light_words.data[at + 2u] = floatBitsToUint(g_weights.x);
-    light_words.data[at + 3u] = floatBitsToUint(g_weights.y);
-    light_words.data[at + 4u] = floatBitsToUint(g_weights.z);
-    light_words.data[at + 5u] = floatBitsToUint(g_longest);
-    light_words.data[at + 6u] = floatBitsToUint(length(v_rel_pos));
+    uint at = velk_light.data[pc.pool_word + VELK_POOL_REPLAY_BLENDED_WORD] + index * VELK_LIGHT_REPLAY_BLENDED_WORDS;
+    velk_light.data[at] = g_ids.x;
+    velk_light.data[at + 1u] = g_ids.y;
+    velk_light.data[at + 2u] = floatBitsToUint(g_weights.x);
+    velk_light.data[at + 3u] = floatBitsToUint(g_weights.y);
+    velk_light.data[at + 4u] = floatBitsToUint(g_weights.z);
+    velk_light.data[at + 5u] = floatBitsToUint(g_longest);
+    velk_light.data[at + 6u] = floatBitsToUint(length(v_rel_pos));
 }
 void main()
 {

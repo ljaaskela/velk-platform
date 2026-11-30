@@ -1,9 +1,8 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
-
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 
 layout(push_constant) uniform PC {
     uint cut_word;
@@ -36,25 +35,25 @@ void main()
 {
     uint cut = pc.cut_word;
     uint index = gl_GlobalInvocationID.x;
-    uint partitions = cull_words.data[cut + VELK_CUT_PARTITIONS];
+    uint partitions = velk_culling.data[cut + VELK_CUT_PARTITIONS];
     if (index >= partitions) return;
     uint state = velk_cut_state(cut, index);
-    uint count = cull_words.data[state + VELK_PART_COUNT];
+    uint count = velk_culling.data[state + VELK_PART_COUNT];
     if (count == 0u) return;
-    uint for_rays = cull_words.data[state + VELK_PART_FOR_RAYS];
-    if (for_rays != 0u) atomicAdd(cull_words.data[cut + VELK_CUT_FOR_RAYS_RECORDS], for_rays);
-    uint quads = cull_words.data[state + VELK_PART_QUADS];
-    if (pc.quads_word != 0xFFFFFFFFu && quads != 0u) atomicAdd(cull_words.data[pc.quads_word + VELK_QUAD_LIST_IN_CUTS], quads);
+    uint for_rays = velk_culling.data[state + VELK_PART_FOR_RAYS];
+    if (for_rays != 0u) atomicAdd(velk_culling.data[cut + VELK_CUT_FOR_RAYS_RECORDS], for_rays);
+    uint quads = velk_culling.data[state + VELK_PART_QUADS];
+    if (pc.quads_word != 0xFFFFFFFFu && quads != 0u) atomicAdd(velk_culling.data[pc.quads_word + VELK_QUAD_LIST_IN_CUTS], quads);
 
     // Traced: a partition whose box the traced pixel's ray passes, whether listed or why not.
     GlobalData g = velk_globals.data[pc.globals_base];
-    vec3 lo = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_BOX]), uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 1u]),
-                   uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 2u]));
-    vec3 hi = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 3u]), uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 4u]),
-                   uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 5u]));
+    vec3 lo = vec3(uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX]), uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX + 1u]),
+                   uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX + 2u]));
+    vec3 hi = vec3(uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX + 3u]), uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX + 4u]),
+                   uintBitsToFloat(velk_culling.data[state + VELK_PART_BOX + 5u]));
     bool boxed = all(lessThanEqual(lo, hi));
     bool traced = velk_trace_on(g) && boxed && velk_trace_box(g, lo - g.cam_pos.xyz, hi - g.cam_pos.xyz);
-    if (pc.whole == 0u && cull_words.data[state + VELK_PART_ALWAYS] == 0u) {
+    if (pc.whole == 0u && velk_culling.data[state + VELK_PART_ALWAYS] == 0u) {
         // Nothing drawn: only records for rays only, or patches for rays.
         if (!boxed) return;
         if (velk_box_outside(g.view_projection, lo - g.cam_pos.xyz, hi - g.cam_pos.xyz)) {
@@ -63,15 +62,15 @@ void main()
         }
     }
 
-    uint table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+    uint table = velk_cut_table(cut, true) + velk_culling.data[state + VELK_PART_TABLE_FIRST];
     uint runs = velk_cut_pages(count);
-    uint room = cull_words.data[cut + VELK_CUT_CAPACITY] / VELK_CUT_PAGE_RECORDS + partitions + 1u;
-    uint at = atomicAdd(cull_words.data[cut + VELK_CUT_VISIBLE_GROUPS], runs);
+    uint room = velk_culling.data[cut + VELK_CUT_CAPACITY] / VELK_CUT_PAGE_RECORDS + partitions + 1u;
+    uint at = atomicAdd(velk_culling.data[cut + VELK_CUT_VISIBLE_GROUPS], runs);
     if (traced) velk_trace_note(g, VELK_TRACE_PARTITION, at + runs > room ? 2u : 0u, index, count, 0u);
-    uint list = cull_words.data[cut + VELK_CUT_VISIBLE_WORD];
+    uint list = velk_culling.data[cut + VELK_CUT_VISIBLE_WORD];
     for (uint r = 0u; r < runs && at + r < room; ++r) {
-        uint first = cull_words.data[table + r] * VELK_CUT_PAGE_RECORDS;
-        cull_words.data[list + (at + r) * 2u] = first;
-        cull_words.data[list + (at + r) * 2u + 1u] = first + min(count - r * VELK_CUT_PAGE_RECORDS, VELK_CUT_PAGE_RECORDS);
+        uint first = velk_culling.data[table + r] * VELK_CUT_PAGE_RECORDS;
+        velk_culling.data[list + (at + r) * 2u] = first;
+        velk_culling.data[list + (at + r) * 2u + 1u] = first + min(count - r * VELK_CUT_PAGE_RECORDS, VELK_CUT_PAGE_RECORDS);
     }
 }

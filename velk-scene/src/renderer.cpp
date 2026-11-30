@@ -1030,6 +1030,7 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
                 ctx.bvh.changed = b->changed_bounds(ctx.bvh.changed_all);
                 ctx.bvh.object_transforms = b->get_object_transforms(ctx.bvh.object_slots);
                 ctx.bvh.plain_partitions = b->get_plain_partitions(ctx.bvh.plain_partition_count);
+                ctx.bvh.quad_nodes = b->get_quad_nodes();
                 // The BVH writes its node/shape data into the shared set = 1
                 // arenas during rebuild; nothing to bind here.
             } else {
@@ -1078,6 +1079,8 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
         }
         IGpuBuffer* reserved_buffer = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalCulling) : nullptr;
         const size_t reserved_size = reserved_buffer ? reserved_buffer->size_bytes() : 0u;
+        IGpuBuffer* reserved_light = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalLight) : nullptr;
+        const size_t reserved_light_size = reserved_light ? reserved_light->size_bytes() : 0u;
 
         // Instance motion and mesh deforms come first of all, since every view and render
         // target reads them.
@@ -1110,6 +1113,10 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
         IGpuBuffer* emitted_buffer = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalCulling) : nullptr;
         if (reserved_buffer && (emitted_buffer != reserved_buffer || emitted_buffer->size_bytes() != reserved_size)) {
             VELK_LOG(E, "Renderer: the culling arena grew while the frame's passes were emitted; allocate in reserve");
+        }
+        IGpuBuffer* emitted_light = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalLight) : nullptr;
+        if (reserved_light && (emitted_light != reserved_light || emitted_light->size_bytes() != reserved_light_size)) {
+            VELK_LOG(E, "Renderer: the light arena grew while the frame's passes were emitted; allocate in reserve");
         }
 
         // Debug overlays: tail-appended so they blit on top of whatever

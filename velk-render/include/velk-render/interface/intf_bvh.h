@@ -97,6 +97,13 @@ public:
     virtual uint32_t get_plain_partitions(uint32_t& count) const = 0;
 
     /**
+     * @brief How many nodes its partitions' quad trees have together: each tree's header
+     *        (VELK_QUAD_TREE in cull_layout.h) numbers its nodes from its NODE_BASE, all below
+     *        this. For whatever keeps data by quad tree node. Valid after the update.
+     */
+    virtual uint32_t get_quad_nodes() const = 0;
+
+    /**
      * @brief Marks the BVH as stale so the next access rebuilds.
      *
      * Implementations rebuild lazily: `invalidate()` only flags the

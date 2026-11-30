@@ -19,12 +19,12 @@ uint velk_light_point_traces(uint pool, uint first, uint piece, uint state)
 {
     if (state == VELK_LIGHT_NONE) return 0u;
     uint listed = state & 0x0FFFFFFFu;
-    uint reset = VELK_LIGHT_WORDS.data[first + VELK_PAGE_RESET];
+    uint reset = velk_light.data[first + VELK_PAGE_RESET];
     if (reset != VELK_LIGHT_NONE && listed < reset) return 0u;
     // A piece's point: what changed in the way of that piece (velk_piece_changed_word), not of
     // its whole record.
-    uint changed = piece == VELK_LIGHT_NONE ? VELK_LIGHT_WORDS.data[first + VELK_PAGE_CHANGED]
-                                            : VELK_LIGHT_WORDS.data[velk_piece_changed_word(pool, piece)];
+    uint changed = piece == VELK_LIGHT_NONE ? velk_light.data[first + VELK_PAGE_CHANGED]
+                                            : velk_light.data[velk_piece_changed_word(pool, piece)];
     if (changed != VELK_LIGHT_NONE && listed < changed) return 0u;
     return min(state >> 28u, 1u);
 }
@@ -40,7 +40,7 @@ uint velk_light_root_word(uint pool, uint first, uint t)
 // Whether page `page` is a piece, as the pool's piece bits say.
 bool velk_light_is_piece(uint pool, uint page)
 {
-    return (VELK_LIGHT_WORDS.data[VELK_LIGHT_WORDS.data[pool + VELK_POOL_PIECES_WORD] + (page >> 5u)] & (1u << (page & 31u))) != 0u;
+    return (velk_light.data[velk_light.data[pool + VELK_POOL_PIECES_WORD] + (page >> 5u)] & (1u << (page & 31u))) != 0u;
 }
 
 // The points of light vertex `vertex` of the record whose first page starts at `first` reads,
@@ -57,7 +57,7 @@ void velk_light_points(uint pool, uint first, uint vertex, out uint words[3], ou
     ids[2] = 0u;
     weights = vec3(1.0, 0.0, 0.0);
     owner = VELK_LIGHT_NONE;
-    if (vertex >= VELK_LIGHT_WORDS.data[first + VELK_PAGE_VERTICES]) return;
+    if (vertex >= velk_light.data[first + VELK_PAGE_VERTICES]) return;
     words[0] = velk_light_own_word(pool, first, vertex);
     owner = first;
 }

@@ -1,4 +1,7 @@
 #version 450
+// Coherent: a tree's bottom-up build hands each node's boxes from one work group to another
+// through its visit count (mode 9).
+#define VELK_CULLING_COHERENT
 #include "velk.glsl"
 
 layout(local_size_x = 256) in;
@@ -12,9 +15,6 @@ struct CullInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer CullInstances { CullInstance data[]; } cull_instances;
-// Coherent: a tree's bottom-up build hands each node's boxes from one work group to another
-// through its visit count (mode 9).
-layout(set = 1, binding = 16, std430) coherent buffer CullWords { uint data[]; } cull_words;
 // The clusters' triangle trees and their ray headers, for a cluster's box (velk_cut_record_box).
 layout(set = 1, binding = 12, std430) readonly buffer LodNodes { uint data[]; } lod_nodes;
 layout(set = 1, binding = 13, std430) readonly buffer ClusterWords { uint data[]; } cluster_words;
@@ -181,10 +181,10 @@ uint velk_chunk_ploc(uint m, uint node_base, uint lane, uint keep)
                 height = max(height, s_c_height[other]) + 1u;
                 velk_store_box(node + VELK_CUT_NODE_LEFT_MIN, lo, hi);
                 velk_store_box(node + VELK_CUT_NODE_RIGHT_MIN, rlo, rhi);
-                cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = ref;
-                cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = s_c_ref[other];
-                cull_words.data[node + VELK_CUT_NODE_LEVEL] = height;
-                cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
+                velk_culling.data[node + VELK_CUT_NODE_LEFT_REF] = ref;
+                velk_culling.data[node + VELK_CUT_NODE_RIGHT_REF] = s_c_ref[other];
+                velk_culling.data[node + VELK_CUT_NODE_LEVEL] = height;
+                velk_culling.data[node + VELK_CUT_NODE_ROOT] = 0u;
                 ref = velk_lbvh_node_ref(index);
                 lo = min(lo, rlo);
                 hi = max(hi, rhi);
@@ -216,8 +216,8 @@ bool velk_large_block(out uint list, out uint first, out uint count)
 {
     count = 0u;
     if (!velk_large_block_slot(list, first)) return false;
-    if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return false;
-    count = cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT];
+    if (velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return false;
+    count = velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT];
     return true;
 }
 
@@ -248,21 +248,21 @@ uint g_visit = 0u;
 
 void velk_large_tree(uint list, uint count)
 {
-    g_table = cull_words.data[list + VELK_CUT_LARGE_LIST_TABLE];
-    g_leaf_records = cull_words.data[list + VELK_CUT_LARGE_LIST_BOUNDED];
+    g_table = velk_culling.data[list + VELK_CUT_LARGE_LIST_TABLE];
+    g_leaf_records = velk_culling.data[list + VELK_CUT_LARGE_LIST_BOUNDED];
     g_n = (g_leaf_records + 3u) / 4u;
     g_internal = g_n > 1u ? g_n - 1u : 1u;
     g_node_count = velk_cut_tree_nodes(count);
-    g_keys = g_counts_word + cull_words.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK] * 256u;
+    g_keys = g_counts_word + velk_culling.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK] * 256u;
     g_parent_leaf = g_keys + g_n;
     g_parent_node = g_parent_leaf + g_n;
     g_visit = g_parent_node + g_internal;
-    g_lbvh_balanced = cull_words.data[list + VELK_CUT_LARGE_LIST_RETRY] != 0u;
+    g_lbvh_balanced = velk_culling.data[list + VELK_CUT_LARGE_LIST_RETRY] != 0u;
 }
 
 uint velk_lbvh_key(uint g)
 {
-    return cull_words.data[g_keys + g];
+    return velk_culling.data[g_keys + g];
 }
 
 void main()
@@ -272,11 +272,11 @@ void main()
     // 10: a group a list, one thread: the tree's root, or the balanced tree to build again when
     // the sorted one is deeper than velk_lbvh_build_bounded allows; a tree of one node whole.
     if (pc.mode == 10u) {
-        if (lane != 0u || gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        if (lane != 0u || gl_WorkGroupID.x >= velk_culling.data[g_large + VELK_CUT_LARGE_LISTS]) return;
         uint list = velk_large_list_word(gl_WorkGroupID.x);
-        if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
-        velk_large_tree(list, cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT]);
-        uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
+        if (velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
+        velk_large_tree(list, velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT]);
+        uint state = velk_culling.data[list + VELK_CUT_LARGE_LIST_STATE];
         uint root = velk_lbvh_node_word(g_node_count - 1u);
         if (g_n < 2u) {
             if (pc.source != 0u) return;
@@ -289,31 +289,31 @@ void main()
             }
             velk_store_box(root + VELK_CUT_NODE_LEFT_MIN, lo, hi);
             velk_store_box(root + VELK_CUT_NODE_RIGHT_MIN, vec3(1e30), vec3(-1e30));
-            cull_words.data[root + VELK_CUT_NODE_LEFT_REF] = left;
-            cull_words.data[root + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
-            cull_words.data[root + VELK_CUT_NODE_LEVEL] = 1u;
-            cull_words.data[root + VELK_CUT_NODE_ROOT] = 1u;
-            cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
-            cull_words.data[state + VELK_PART_BALANCED] = 0u;
-            cull_words.data[state + VELK_PART_WIDE] = 0u;
+            velk_culling.data[root + VELK_CUT_NODE_LEFT_REF] = left;
+            velk_culling.data[root + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
+            velk_culling.data[root + VELK_CUT_NODE_LEVEL] = 1u;
+            velk_culling.data[root + VELK_CUT_NODE_ROOT] = 1u;
+            velk_culling.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
+            velk_culling.data[state + VELK_PART_BALANCED] = 0u;
+            velk_culling.data[state + VELK_PART_WIDE] = 0u;
             return;
         }
         if (pc.source != 0u && !g_lbvh_balanced) return;
         if (pc.source == 0u) {
             // As velk_lbvh_build's rounds: a root not done in 72 of them has no height.
-            uint height = cull_words.data[root + VELK_CUT_NODE_LEVEL];
+            uint height = velk_culling.data[root + VELK_CUT_NODE_LEVEL];
             uint tried = height > 72u ? 0u : height;
             uint most = uint(findMSB(g_n - 1u)) + 1u + 16u;
             if (tried == 0u || tried > most) {
-                cull_words.data[list + VELK_CUT_LARGE_LIST_RETRY] = 1u;
-                cull_words.data[list + VELK_CUT_LARGE_LIST_TRIED] = tried;
+                velk_culling.data[list + VELK_CUT_LARGE_LIST_RETRY] = 1u;
+                velk_culling.data[list + VELK_CUT_LARGE_LIST_TRIED] = tried;
                 return;
             }
         }
-        cull_words.data[root + VELK_CUT_NODE_ROOT] = 1u;
-        cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
-        cull_words.data[state + VELK_PART_BALANCED] = g_lbvh_balanced ? max(cull_words.data[list + VELK_CUT_LARGE_LIST_TRIED], 1u) : 0u;
-        cull_words.data[state + VELK_PART_WIDE] = 0u;
+        velk_culling.data[root + VELK_CUT_NODE_ROOT] = 1u;
+        velk_culling.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
+        velk_culling.data[state + VELK_PART_BALANCED] = g_lbvh_balanced ? max(velk_culling.data[list + VELK_CUT_LARGE_LIST_TRIED], 1u) : 0u;
+        velk_culling.data[state + VELK_PART_WIDE] = 0u;
         return;
     }
     // 12: a group a block, each a chunk of VELK_CHUNK_LEAVES of the list's sorted leaves: clustered
@@ -344,10 +344,10 @@ void main()
         if (lane < left) {
             uint at = g_parent_leaf + (chunk * keep + lane) * VELK_CHUNK_WORDS;
             uint b = lane;
-            cull_words.data[at] = s_c_ref[b];
-            for (uint a = 0u; a < 6u; ++a) cull_words.data[at + 1u + a] = floatBitsToUint(s_c_box[b * 6u + a]);
+            velk_culling.data[at] = s_c_ref[b];
+            for (uint a = 0u; a < 6u; ++a) velk_culling.data[at + 1u + a] = floatBitsToUint(s_c_box[b * 6u + a]);
             // Its height plus one, so that 0 says the chunk did not finish.
-            cull_words.data[at + 7u] = done == 2u ? 0u : s_c_height[b] + 1u;
+            velk_culling.data[at + 7u] = done == 2u ? 0u : s_c_height[b] + 1u;
         }
         return;
     }
@@ -355,10 +355,10 @@ void main()
     // root last at node_count - 1; the nodes before the tree's cleared. Where a chunk did not
     // finish, the whole grew too deep, or the list has fewer than two leaves: a balanced tree.
     if (pc.mode == 13u) {
-        if (gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        if (gl_WorkGroupID.x >= velk_culling.data[g_large + VELK_CUT_LARGE_LISTS]) return;
         uint list = velk_large_list_word(gl_WorkGroupID.x);
-        if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
-        velk_large_tree(list, cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT]);
+        if (velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
+        velk_large_tree(list, velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT]);
         uint chunks = (g_n + VELK_CHUNK_LEAVES - 1u) / VELK_CHUNK_LEAVES;
         uint keep = chunks != 0u ? velk_chunk_keep(g_n, chunks) : 1u;
         // What the chunks left: keep each, the last one's fewer where it is short.
@@ -369,20 +369,20 @@ void main()
                 uint node = velk_lbvh_node_word(s);
                 velk_store_box(node + VELK_CUT_NODE_LEFT_MIN, vec3(1e30), vec3(-1e30));
                 velk_store_box(node + VELK_CUT_NODE_RIGHT_MIN, vec3(1e30), vec3(-1e30));
-                cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = 0xFFFFFFFFu;
-                cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
-                cull_words.data[node + VELK_CUT_NODE_LEVEL] = 0u;
-                cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
+                velk_culling.data[node + VELK_CUT_NODE_LEFT_REF] = 0xFFFFFFFFu;
+                velk_culling.data[node + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
+                velk_culling.data[node + VELK_CUT_NODE_LEVEL] = 0u;
+                velk_culling.data[node + VELK_CUT_NODE_ROOT] = 0u;
             }
             if (lane < items) {
                 uint at = g_parent_leaf + lane * VELK_CHUNK_WORDS;
-                uint height = cull_words.data[at + 7u];
+                uint height = velk_culling.data[at + 7u];
                 if (height == 0u) whole = false;
-                vec3 lo = vec3(uintBitsToFloat(cull_words.data[at + 1u]), uintBitsToFloat(cull_words.data[at + 2u]),
-                               uintBitsToFloat(cull_words.data[at + 3u]));
-                vec3 hi = vec3(uintBitsToFloat(cull_words.data[at + 4u]), uintBitsToFloat(cull_words.data[at + 5u]),
-                               uintBitsToFloat(cull_words.data[at + 6u]));
-                velk_chunk_set(lane, cull_words.data[at], lo, hi, height == 0u ? 0u : height - 1u);
+                vec3 lo = vec3(uintBitsToFloat(velk_culling.data[at + 1u]), uintBitsToFloat(velk_culling.data[at + 2u]),
+                               uintBitsToFloat(velk_culling.data[at + 3u]));
+                vec3 hi = vec3(uintBitsToFloat(velk_culling.data[at + 4u]), uintBitsToFloat(velk_culling.data[at + 5u]),
+                               uintBitsToFloat(velk_culling.data[at + 6u]));
+                velk_chunk_set(lane, velk_culling.data[at], lo, hi, height == 0u ? 0u : height - 1u);
             }
             // Whether every chunk finished, the same for every thread.
             s_c_scan[lane] = whole ? 0u : 1u;
@@ -403,34 +403,34 @@ void main()
         memoryBarrierBuffer();
         barrier();
         if (lane == 0u) {
-            uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
-            if (!balanced) cull_words.data[velk_lbvh_node_word(g_node_count - 1u) + VELK_CUT_NODE_ROOT] = 1u;
-            cull_words.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
-            cull_words.data[state + VELK_PART_BALANCED] = balanced ? max(height, 1u) : 0u;
-            cull_words.data[state + VELK_PART_WIDE] = 0u;
+            uint state = velk_culling.data[list + VELK_CUT_LARGE_LIST_STATE];
+            if (!balanced) velk_culling.data[velk_lbvh_node_word(g_node_count - 1u) + VELK_CUT_NODE_ROOT] = 1u;
+            velk_culling.data[state + VELK_PART_ROOT] = velk_lbvh_node_ref(g_node_count - 1u);
+            velk_culling.data[state + VELK_PART_BALANCED] = balanced ? max(height, 1u) : 0u;
+            velk_culling.data[state + VELK_PART_WIDE] = 0u;
         }
         return;
     }
     // 0: the group counts of the passes, from what was queued.
     if (pc.mode == 0u) {
         if (lane != 0u) return;
-        uint lists = cull_words.data[g_large + VELK_CUT_LARGE_LISTS];
-        uint blocks = min(cull_words.data[g_large + VELK_CUT_LARGE_BLOCKS], cull_words.data[g_large + VELK_CUT_LARGE_CAP]);
-        cull_words.data[g_large + VELK_CUT_LARGE_LIST_GROUPS] = lists;
-        cull_words.data[g_large + VELK_CUT_LARGE_BLOCK_GROUPS] = blocks;
+        uint lists = velk_culling.data[g_large + VELK_CUT_LARGE_LISTS];
+        uint blocks = min(velk_culling.data[g_large + VELK_CUT_LARGE_BLOCKS], velk_culling.data[g_large + VELK_CUT_LARGE_CAP]);
+        velk_culling.data[g_large + VELK_CUT_LARGE_LIST_GROUPS] = lists;
+        velk_culling.data[g_large + VELK_CUT_LARGE_BLOCK_GROUPS] = blocks;
         return;
     }
     // 3: a group a list, a thread a digit: where each block's entries of each digit go, the
     // counts before them, digit then block.
     if (pc.mode == 3u) {
-        if (gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        if (gl_WorkGroupID.x >= velk_culling.data[g_large + VELK_CUT_LARGE_LISTS]) return;
         uint list = velk_large_list_word(gl_WorkGroupID.x);
-        if (cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
-        uint count = cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT];
-        uint first_block = cull_words.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK];
+        if (velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] != 0u) return;
+        uint count = velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT];
+        uint first_block = velk_culling.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK];
         uint blocks = (count + VELK_CUT_LARGE_BLOCK_ENTRIES - 1u) / VELK_CUT_LARGE_BLOCK_ENTRIES;
         uint total = 0u;
-        for (uint b = 0u; b < blocks; ++b) total += cull_words.data[g_counts_word + (first_block + b) * 256u + lane];
+        for (uint b = 0u; b < blocks; ++b) total += velk_culling.data[g_counts_word + (first_block + b) * 256u + lane];
         s_digits[lane] = total;
         memoryBarrierShared();
         barrier();
@@ -438,8 +438,8 @@ void main()
         for (uint d = 0u; d < lane; ++d) before += s_digits[d];
         for (uint b = 0u; b < blocks; ++b) {
             uint at = g_counts_word + (first_block + b) * 256u + lane;
-            uint n = cull_words.data[at];
-            cull_words.data[at] = before;
+            uint n = velk_culling.data[at];
+            velk_culling.data[at] = before;
             before += n;
         }
         return;
@@ -447,7 +447,7 @@ void main()
     // The rest: a group a block, a thread an entry of it.
     uint list, first, count;
     if (!velk_large_block(list, first, count)) return;
-    uint table = cull_words.data[list + VELK_CUT_LARGE_LIST_TABLE];
+    uint table = velk_culling.data[list + VELK_CUT_LARGE_LIST_TABLE];
     uint i = first + lane;
     // The list's tree, as velk_lbvh_build_bounded builds it, a thread a leaf or a node of it, of
     // which no list has more than entries; with `source` 1 only for those whose sorted tree was
@@ -462,7 +462,7 @@ void main()
             vec3 hi = velk_load_vec3(list + VELK_CUT_LARGE_LIST_HI);
             float extent = max(max(hi.x - lo.x, hi.y - lo.y), hi.z - lo.z);
             uint entry = velk_large_entry_word(table, min(i * 4u + 3u, max(g_leaf_records, 1u) - 1u));
-            cull_words.data[g_keys + i] = velk_ray_entry_code(entry, lo, hi, extent);
+            velk_culling.data[g_keys + i] = velk_ray_entry_code(entry, lo, hi, extent);
             return;
         }
         // 8: the nodes before the tree's cleared; each internal node's children, its height and
@@ -472,10 +472,10 @@ void main()
                 uint node = velk_lbvh_node_word(i);
                 velk_store_box(node + VELK_CUT_NODE_LEFT_MIN, vec3(1e30), vec3(-1e30));
                 velk_store_box(node + VELK_CUT_NODE_RIGHT_MIN, vec3(1e30), vec3(-1e30));
-                cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = 0xFFFFFFFFu;
-                cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
-                cull_words.data[node + VELK_CUT_NODE_LEVEL] = 0u;
-                cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
+                velk_culling.data[node + VELK_CUT_NODE_LEFT_REF] = 0xFFFFFFFFu;
+                velk_culling.data[node + VELK_CUT_NODE_RIGHT_REF] = 0xFFFFFFFFu;
+                velk_culling.data[node + VELK_CUT_NODE_LEVEL] = 0u;
+                velk_culling.data[node + VELK_CUT_NODE_ROOT] = 0u;
             }
             if (g_n < 2u || i >= g_internal) return;
             uint node = velk_lbvh_node_word(g_node_count - 1u - i);
@@ -484,13 +484,13 @@ void main()
             velk_lbvh_children(int(i), int(g_n), l, r);
             bool left_leaf = (l & 0x80000000u) != 0u;
             bool right_leaf = (r & 0x80000000u) != 0u;
-            cull_words.data[node + VELK_CUT_NODE_LEFT_REF] = left_leaf ? velk_lbvh_leaf_ref(l & 0x7FFFFFFFu) : velk_lbvh_node_ref(g_node_count - 1u - l);
-            cull_words.data[node + VELK_CUT_NODE_RIGHT_REF] = right_leaf ? velk_lbvh_leaf_ref(r & 0x7FFFFFFFu) : velk_lbvh_node_ref(g_node_count - 1u - r);
-            cull_words.data[node + VELK_CUT_NODE_LEVEL] = 0u;
-            cull_words.data[node + VELK_CUT_NODE_ROOT] = 0u;
-            cull_words.data[(left_leaf ? g_parent_leaf : g_parent_node) + (l & 0x7FFFFFFFu)] = i << 1u;
-            cull_words.data[(right_leaf ? g_parent_leaf : g_parent_node) + (r & 0x7FFFFFFFu)] = (i << 1u) | 1u;
-            cull_words.data[g_visit + i] = 0u;
+            velk_culling.data[node + VELK_CUT_NODE_LEFT_REF] = left_leaf ? velk_lbvh_leaf_ref(l & 0x7FFFFFFFu) : velk_lbvh_node_ref(g_node_count - 1u - l);
+            velk_culling.data[node + VELK_CUT_NODE_RIGHT_REF] = right_leaf ? velk_lbvh_leaf_ref(r & 0x7FFFFFFFu) : velk_lbvh_node_ref(g_node_count - 1u - r);
+            velk_culling.data[node + VELK_CUT_NODE_LEVEL] = 0u;
+            velk_culling.data[node + VELK_CUT_NODE_ROOT] = 0u;
+            velk_culling.data[(left_leaf ? g_parent_leaf : g_parent_node) + (l & 0x7FFFFFFFu)] = i << 1u;
+            velk_culling.data[(right_leaf ? g_parent_leaf : g_parent_node) + (r & 0x7FFFFFFFu)] = (i << 1u) | 1u;
+            velk_culling.data[g_visit + i] = 0u;
             return;
         }
         // 9: from each leaf up: its box into its parent's side, made seen at the device's scope
@@ -500,25 +500,25 @@ void main()
         if (g_n < 2u || i >= g_n) return;
         vec3 lo, hi;
         velk_lbvh_leaf_box(velk_lbvh_leaf_ref(i), lo, hi);
-        uint link = cull_words.data[g_parent_leaf + i];
+        uint link = velk_culling.data[g_parent_leaf + i];
         for (uint up = 0u; up < 128u; ++up) {
             uint p = link >> 1u;
             if (p >= g_internal) return;
             uint node = velk_lbvh_node_word(g_node_count - 1u - p);
             velk_store_box(node + VELK_CUT_NODE_LEFT_MIN + (link & 1u) * (VELK_CUT_NODE_RIGHT_MIN - VELK_CUT_NODE_LEFT_MIN), lo, hi);
             memoryBarrierBuffer();
-            if (atomicAdd(cull_words.data[g_visit + p], 1u) == 0u) return;
+            if (atomicAdd(velk_culling.data[g_visit + p], 1u) == 0u) return;
             memoryBarrierBuffer();
             uint height = 0u;
             for (uint k = 0u; k < 2u; ++k) {
-                uint ref = cull_words.data[node + VELK_CUT_NODE_LEFT_REF + k];
-                if (velk_lbvh_is_node(ref)) height = max(height, cull_words.data[velk_lbvh_ref_word(ref) + VELK_CUT_NODE_LEVEL]);
+                uint ref = velk_culling.data[node + VELK_CUT_NODE_LEFT_REF + k];
+                if (velk_lbvh_is_node(ref)) height = max(height, velk_culling.data[velk_lbvh_ref_word(ref) + VELK_CUT_NODE_LEVEL]);
             }
-            cull_words.data[node + VELK_CUT_NODE_LEVEL] = height + 1u;
+            velk_culling.data[node + VELK_CUT_NODE_LEVEL] = height + 1u;
             lo = min(velk_load_vec3(node + VELK_CUT_NODE_LEFT_MIN), velk_load_vec3(node + VELK_CUT_NODE_RIGHT_MIN));
             hi = max(velk_load_vec3(node + VELK_CUT_NODE_LEFT_MAX), velk_load_vec3(node + VELK_CUT_NODE_RIGHT_MAX));
             if (p == 0u) return;
-            link = cull_words.data[g_parent_node + p];
+            link = velk_culling.data[g_parent_node + p];
         }
         return;
     }
@@ -534,12 +534,12 @@ void main()
             float extent = max(max(hi.x - lo.x, hi.y - lo.y), hi.z - lo.z);
             uint code = velk_ray_entry_code(velk_large_entry_word(table, i), lo, hi, extent);
             if (code != 0xFFFFFFFFu) atomicAdd(s_bounded_here, 1u);
-            cull_words.data[velk_large_scratch(table, 2u * i)] = code;
-            cull_words.data[velk_large_scratch(table, 2u * i + 1u)] = i;
+            velk_culling.data[velk_large_scratch(table, 2u * i)] = code;
+            velk_culling.data[velk_large_scratch(table, 2u * i + 1u)] = i;
         }
         memoryBarrierShared();
         barrier();
-        if (lane == 0u && s_bounded_here != 0u) atomicAdd(cull_words.data[list + VELK_CUT_LARGE_LIST_BOUNDED], s_bounded_here);
+        if (lane == 0u && s_bounded_here != 0u) atomicAdd(velk_culling.data[list + VELK_CUT_LARGE_LIST_BOUNDED], s_bounded_here);
         return;
     }
     uint from = pc.source * 2u * count;
@@ -550,16 +550,16 @@ void main()
         s_digits[lane] = 0u;
         memoryBarrierShared();
         barrier();
-        if (here) atomicAdd(s_digits[(cull_words.data[velk_large_scratch(table, from + 2u * i)] >> pc.shift) & 255u], 1u);
+        if (here) atomicAdd(s_digits[(velk_culling.data[velk_large_scratch(table, from + 2u * i)] >> pc.shift) & 255u], 1u);
         memoryBarrierShared();
         barrier();
-        cull_words.data[block_counts + lane] = s_digits[lane];
+        velk_culling.data[block_counts + lane] = s_digits[lane];
         return;
     }
     // 4: each entry to its place in the other buffer: its digit's place for its block (mode 3),
     // and after the block's entries of that digit before it, which keeps their order.
     if (pc.mode == 4u) {
-        uint code = here ? cull_words.data[velk_large_scratch(table, from + 2u * i)] : 0u;
+        uint code = here ? velk_culling.data[velk_large_scratch(table, from + 2u * i)] : 0u;
         uint digit = (code >> pc.shift) & 255u;
         s_digits[lane] = here ? digit : 0xFFFFFFFFu;
         memoryBarrierShared();
@@ -567,21 +567,21 @@ void main()
         if (!here) return;
         uint rank = 0u;
         for (uint j = 0u; j < lane; ++j) rank += s_digits[j] == digit ? 1u : 0u;
-        uint dst = cull_words.data[block_counts + digit] + rank;
-        cull_words.data[velk_large_scratch(table, to + 2u * dst)] = code;
-        cull_words.data[velk_large_scratch(table, to + 2u * dst + 1u)] = cull_words.data[velk_large_scratch(table, from + 2u * i + 1u)];
+        uint dst = velk_culling.data[block_counts + digit] + rank;
+        velk_culling.data[velk_large_scratch(table, to + 2u * dst)] = code;
+        velk_culling.data[velk_large_scratch(table, to + 2u * dst + 1u)] = velk_culling.data[velk_large_scratch(table, from + 2u * i + 1u)];
         return;
     }
     if (!here) return;
     // 5: each place's record in the new order, into the other buffer before any entry is written
     // again.
     if (pc.mode == 5u) {
-        uint place = cull_words.data[velk_large_scratch(table, from + 2u * i + 1u)];
-        cull_words.data[velk_large_scratch(table, to + i)] = cull_words.data[velk_large_entry_word(table, place) + VELK_CUT_RAY_INDEX];
+        uint place = velk_culling.data[velk_large_scratch(table, from + 2u * i + 1u)];
+        velk_culling.data[velk_large_scratch(table, to + i)] = velk_culling.data[velk_large_entry_word(table, place) + VELK_CUT_RAY_INDEX];
         return;
     }
     // 6: the entries in their new order.
     if (pc.mode == 6u) {
-        velk_write_ray_entry(velk_large_entry_word(table, i), cull_words.data[velk_large_scratch(table, to + i)]);
+        velk_write_ray_entry(velk_large_entry_word(table, i), velk_culling.data[velk_large_scratch(table, to + i)]);
     }
 }

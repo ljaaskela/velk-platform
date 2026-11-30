@@ -48,7 +48,8 @@ namespace velk {
     X(cp, gp, Words, WORDS, 26)
 
 /// A node of a partition's quad tree (kQuadNode, VELK_QUAD_NODE), in world space; also what an
-/// instance of a mesh is in it, in the mesh's space. See kQuadLeavesOnly in instance_cull.h.
+/// instance of a mesh is in it, in the mesh's space. See kQuadLeavesOnly in instance_cull.h. Its
+/// light is in the light arena (kNodeLightWords in light_pool_layout.h).
 #define VELK_QUAD_NODE(X, cp, gp)                                                                  \
     X(cp, gp, Center, CENTER, 0)                /* three floats */                             \
     X(cp, gp, U, U, 3)                          /* its two half axes, three floats each; its normal is their cross product */ \
@@ -56,9 +57,19 @@ namespace velk {
     X(cp, gp, Color, COLOR, 9)                  /* RGBA8, red in the low byte */               \
     X(cp, gp, Surface, SURFACE, 10)             /* what it stands for (velk_surface_flatness): its flatness in bits 0-15, its mean roughness squared in 16-23 */ \
     X(cp, gp, Radius, RADIUS, 11)               /* of a sphere at its centre around it and every quad under it, negative for an empty node */ \
-    X(cp, gp, Light, LIGHT, 12)                 /* the light of the members under it, one value or kLightNone */ \
-    X(cp, gp, Radiance, RADIANCE, 13)           /* the indirect light they get, RGB9E5 or kLightNone: see light_pool.h */ \
-    X(cp, gp, Words, WORDS, 14)
+    X(cp, gp, Words, WORDS, 12)
+
+/// A quad tree's header (kQuadTree, VELK_QUAD_TREE), in the words just before its first node: the
+/// tree's word names that node, so node i is at the tree's word plus i times kQuadNodeWords. The
+/// scene numbers the nodes of all its trees densely, a tree's from NODE_BASE on, and gives a tree
+/// a new GENERATION, never 0 and never one it gave before, each time the tree is built again or
+/// numbered again. Whatever keeps data by node (the light, kNodeLightWords) starts a tree's over
+/// when its generation is not the one it last saw.
+#define VELK_QUAD_TREE(X, cp, gp)                                                                  \
+    X(cp, gp, NodeBase, NODE_BASE, 0)           /* its first node's number among all trees' nodes */ \
+    X(cp, gp, Generation, GENERATION, 1)                                                       \
+    X(cp, gp, Nodes, NODES, 2)                  /* its nodes */                                \
+    X(cp, gp, Words, WORDS, 3)
 
 /// A view's quad list (kQuadList, VELK_QUAD_LIST), in the culling arena: the quad draw's
 /// indirect arguments and count, then the word of each quad drawn, and after the list's capacity
@@ -179,17 +190,18 @@ namespace velk {
     X(cp, gp, Frames, FRAMES, 10)               /* how many frames it holds, a float */        \
     X(cp, gp, Words, WORDS, 11)
 
-/// An entry of the light pool's trace list (kTraceEntry, VELK_TRACE_ENTRY).
+/// An entry of the light pool's trace list (kTraceEntry, VELK_TRACE_ENTRY), in the light arena. A
+/// record's or a node's word, and a table word, index the culling arena.
 #define VELK_TRACE_ENTRY(X, cp, gp)                                                                \
     X(cp, gp, How, HOW, 0)                      /* what it is (kLightTrace*) */                \
-    X(cp, gp, At, AT, 1)                        /* the page, record or node it is in */        \
+    X(cp, gp, At, AT, 1)                        /* the page (light arena), record or node (culling arena) it is in */ \
     X(cp, gp, Instance, INSTANCE, 2)                                                           \
-    X(cp, gp, Table, TABLE, 3)                  /* its cluster's or mesh's table word */       \
+    X(cp, gp, Table, TABLE, 3)                  /* its cluster's or mesh's table word, or a node's quad tree's word (culling arena) */ \
     X(cp, gp, Words, WORDS, 4)
 
-/// An entry of the light pool's search list (kSearchEntry, VELK_SEARCH_ENTRY).
+/// An entry of the light pool's search list (kSearchEntry, VELK_SEARCH_ENTRY), in the light arena.
 #define VELK_SEARCH_ENTRY(X, cp, gp)                                                               \
-    X(cp, gp, Record, RECORD, 0)                                                               \
+    X(cp, gp, Record, RECORD, 0)                /* the record's word in the culling arena */   \
     X(cp, gp, Was, WAS, 1)                      /* the record's light before the search */     \
     X(cp, gp, Instance, INSTANCE, 2)                                                           \
     X(cp, gp, Words, WORDS, 3)
@@ -247,7 +259,7 @@ namespace velk {
     X(cp, gp, FirstPositionsWord, FIRST_POSITIONS, 10) /* how many positions the first phase used */ \
     X(cp, gp, SecondCommandsWord, SECOND_COMMANDS, 11) /* the second phase's commands */       \
     X(cp, gp, SecondDrawsWord, SECOND_DRAWS, 12) /* and how many are in use */                 \
-    X(cp, gp, DrawWord, DRAW, 13)               /* the draw data record its pixels name, 0xFFFFFFFF until emitted */ \
+    X(cp, gp, DrawWord, DRAW, 13)               /* the draw data record its pixels name, 0xFFFFFFFF until the culling writes it */ \
     X(cp, gp, RayWord, RAY, 14)                 /* the word of its clusters' ray headers (MeshLodInfo::ray_word) */ \
     X(cp, gp, Words, END, 16)
 
@@ -301,7 +313,7 @@ namespace velk {
     X(cp, gp, ForRaysRecords, FOR_RAYS_RECORDS, 32) /* records for rays only in the current store */  \
     X(cp, gp, LastForRaysRecords, LAST_FOR_RAYS_RECORDS, 33)                                   \
     X(cp, gp, Rewritten, REWRITTEN, 34)         /* records written by partitions choosing again this frame */ \
-    X(cp, gp, TookOver, TOOK_OVER, 35)          /* of those, how many took over an old record's light */ \
+    X(cp, gp, TookOver, TOOK_OVER, 35)          /* of those, how many were the same as an old record */ \
     X(cp, gp, LastRewritten, LAST_REWRITTEN, 36)                                               \
     X(cp, gp, LastTookOver, LAST_TOOK_OVER, 37)                                                \
     X(cp, gp, LongestWalk, LONGEST_WALK, 40)    /* the most hierarchy nodes one thread walked choosing this frame */ \
@@ -324,7 +336,27 @@ namespace velk {
     X(cp, gp, PagedRecords, PAGED_RECORDS, 64)                                                 \
     X(cp, gp, QueuedBuilt, QUEUED_BUILT, 65)    /* built by the queue of long lists */         \
     X(cp, gp, QueuedRecords, QUEUED_RECORDS, 66)                                               \
-    X(cp, gp, End, END, 67)
+    X(cp, gp, CarryWord, CARRY_WORD, 67)        /* the word of its carry list (VELK_CARRY_LIST) */ \
+    X(cp, gp, End, END, 68)
+
+/// A kept cut's carry list (kCarryList, VELK_CARRY_LIST), at the cut's CARRY_WORD: a VELK_CARRY for
+/// each place a partition choosing again wrote a record to this frame, which says what the record
+/// was before, for whatever keeps data by record place (the light, kRecordLightWords). The begin
+/// pass empties it each frame, the choose fills it, and the pages pass sizes the dispatch over it
+/// (a group of 64 entries); it holds at most the cut's capacity.
+#define VELK_CARRY_LIST(X, cp, gp)                                                                 \
+    X(cp, gp, Count, COUNT, 0)                  /* entries added, past its room too */         \
+    X(cp, gp, Groups, GROUPS, 1)                /* the group counts of a dispatch over them, three words */ \
+    X(cp, gp, Entries, ENTRIES, 4)
+
+/// An entry of a carry list (kCarry, VELK_CARRY): the place written, and where its record came
+/// from, a place of the same cut's pool, with the kind (kCarryNone, kCarryExact, kCarryParent) in
+/// the bits from kCarryKindShift. Exact: the same record before; parent: a record of coarser
+/// detail over the same place, which a cluster record replaces; none: nothing before it.
+#define VELK_CARRY(X, cp, gp)                                                                      \
+    X(cp, gp, Place, PLACE, 0)                                                                 \
+    X(cp, gp, Source, SOURCE, 1)                                                               \
+    X(cp, gp, Words, WORDS, 2)
 
 /// A partition's state in a kept cut (kPart, VELK_PART), at the cut's STATES_WORD.
 #define VELK_CUT_PART(X, cp, gp)                                                                   \
@@ -411,7 +443,8 @@ namespace velk {
     X(cp, gp, Place, PLACE, 1)          /* its place in the partition's page table */             \
     X(cp, gp, Words, WORDS, 2)
 
-/// A record of a kept cut (kCutRecord, VELK_RECORD). See kCutHeaderWords.
+/// A record of a kept cut (kCutRecord, VELK_RECORD). See kCutHeaderWords. Its light is in the light
+/// arena, by its place (kRecordLightWords in light_pool_layout.h).
 #define VELK_CUT_RECORD(X, cp, gp)                                                                 \
     X(cp, gp, Entry, ENTRY, 0)          /* its mesh's cluster entry, or kCutQuad, kCutRayQuad, kCullNoSlot */ \
     X(cp, gp, Cluster, CLUSTER, 1)      /* its cluster in the entry's hierarchy */                 \
@@ -419,10 +452,7 @@ namespace velk {
     X(cp, gp, QuadNode, QUAD_NODE, 1)   /* for a quad, its node in its partition's quad tree */    \
     X(cp, gp, Slot, SLOT, 2)            /* its instance's slot */                                  \
     X(cp, gp, QuadTree, QUAD_TREE, 2)   /* for a quad, the word of its partition's quad tree */    \
-    X(cp, gp, Light, LIGHT, 3)          /* its light: see light_pool.h */                          \
-    X(cp, gp, Radiance, RADIANCE, 4)    /* the indirect light it gets, RGB9E5 or kLightNone: see light_pool.h */ \
-    X(cp, gp, RadianceDir, RADIANCE_DIR, 5) /* the way the pixels that gave it face, on average, snorm8 */ \
-    X(cp, gp, End, END, 6)
+    X(cp, gp, End, END, 3)
 
 /// A slot of a kept cut's takeover table (kTakeover, VELK_TAKEOVER): the old records of the
 /// partitions choosing again, for each new record to find the one that was the same.
@@ -477,6 +507,7 @@ namespace velk {
 VELK_BATCH_TABLE(VELK_LAYOUT_CPP_WORD, Table, TABLE)
 VELK_LOD_CLUSTER(VELK_LAYOUT_CPP_WORD, LodCluster, LOD_CLUSTER)
 VELK_QUAD_NODE(VELK_LAYOUT_CPP_WORD, QuadNode, QUAD_NODE)
+VELK_QUAD_TREE(VELK_LAYOUT_CPP_WORD, QuadTree, QUAD_TREE)
 VELK_QUAD_LIST(VELK_LAYOUT_CPP_WORD, QuadList, QUAD_LIST)
 VELK_PLAIN_ITEM(VELK_LAYOUT_CPP_WORD, PlainItem, PLAIN_ITEM)
 VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_CPP_WORD, ItemDescriptor, ITEM_DESCRIPTOR)
@@ -498,6 +529,8 @@ VELK_CLUSTER_ENTRY(VELK_LAYOUT_CPP_WORD, ClusterEntry, CLUSTER_ENTRY)
 VELK_PARTITION_ENTRY(VELK_LAYOUT_CPP_WORD, PartitionEntry, PARTITION_ENTRY)
 VELK_CHUNK(VELK_LAYOUT_CPP_WORD, Chunk, CHUNK)
 VELK_CUT_HEADER(VELK_LAYOUT_CPP_WORD, Cut, CUT)
+VELK_CARRY_LIST(VELK_LAYOUT_CPP_WORD, CarryList, CARRY_LIST)
+VELK_CARRY(VELK_LAYOUT_CPP_WORD, Carry, CARRY)
 VELK_CUT_PART(VELK_LAYOUT_CPP_WORD, Part, PART)
 VELK_CUT_LARGE(VELK_LAYOUT_CPP_WORD, CutLarge, CUT_LARGE)
 VELK_CUT_LARGE_LIST(VELK_LAYOUT_CPP_WORD, CutLargeList, CUT_LARGE_LIST)
@@ -512,11 +545,23 @@ VELK_TINY(VELK_LAYOUT_CPP_WORD, Tiny, TINY)
 VELK_RETEST_LIST(VELK_LAYOUT_CPP_WORD, RetestList, RETEST_LIST)
 VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
 
+/// The kinds of a carry list entry (VELK_CARRY), in its SOURCE word from kCarryKindShift on.
+inline constexpr uint32_t kCarryNone = 0;
+inline constexpr uint32_t kCarryExact = 1;
+inline constexpr uint32_t kCarryParent = 2;
+inline constexpr uint32_t kCarryKindShift = 30;
+#define VELK_CARRY_KINDS_GLSL                                                                      \
+    "#define VELK_CARRY_NONE 0u\n"                                                                 \
+    "#define VELK_CARRY_EXACT 1u\n"                                                                \
+    "#define VELK_CARRY_PARENT 2u\n"                                                               \
+    "#define VELK_CARRY_KIND_SHIFT 30u\n"
+
 /// Every layout's words, for velk.glsl.
 #define VELK_CULL_LAYOUT_GLSL                                                                      \
     VELK_BATCH_TABLE(VELK_LAYOUT_GLSL_WORD, Table, TABLE)                                          \
     VELK_LOD_CLUSTER(VELK_LAYOUT_GLSL_WORD, LodCluster, LOD_CLUSTER)                               \
     VELK_QUAD_NODE(VELK_LAYOUT_GLSL_WORD, QuadNode, QUAD_NODE)                                     \
+    VELK_QUAD_TREE(VELK_LAYOUT_GLSL_WORD, QuadTree, QUAD_TREE)                                     \
     VELK_QUAD_LIST(VELK_LAYOUT_GLSL_WORD, QuadList, QUAD_LIST)                                     \
     VELK_PLAIN_ITEM(VELK_LAYOUT_GLSL_WORD, PlainItem, PLAIN_ITEM)                                  \
     VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_GLSL_WORD, ItemDescriptor, ITEM_DESCRIPTOR)                   \
@@ -538,6 +583,8 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_PARTITION_ENTRY(VELK_LAYOUT_GLSL_WORD, PartitionEntry, PARTITION_ENTRY)                   \
     VELK_CHUNK(VELK_LAYOUT_GLSL_WORD, Chunk, CHUNK)                                                \
     VELK_CUT_HEADER(VELK_LAYOUT_GLSL_WORD, Cut, CUT)                                               \
+    VELK_CARRY_LIST(VELK_LAYOUT_GLSL_WORD, CarryList, CARRY_LIST)                                  \
+    VELK_CARRY(VELK_LAYOUT_GLSL_WORD, Carry, CARRY)                                                \
     VELK_CUT_PART(VELK_LAYOUT_GLSL_WORD, Part, PART)                                               \
     VELK_CUT_LARGE(VELK_LAYOUT_GLSL_WORD, CutLarge, CUT_LARGE)                                     \
     VELK_CUT_LARGE_LIST(VELK_LAYOUT_GLSL_WORD, CutLargeList, CUT_LARGE_LIST)                       \
@@ -550,7 +597,8 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_TINY_LIST(VELK_LAYOUT_GLSL_WORD, TinyList, TINY_LIST)                                     \
     VELK_TINY(VELK_LAYOUT_GLSL_WORD, Tiny, TINY)                                                   \
     VELK_RETEST_LIST(VELK_LAYOUT_GLSL_WORD, RetestList, RETEST_LIST)                               \
-    VELK_RETEST(VELK_LAYOUT_GLSL_WORD, Retest, RETEST)
+    VELK_RETEST(VELK_LAYOUT_GLSL_WORD, Retest, RETEST)                                             \
+    VELK_CARRY_KINDS_GLSL
 
 } // namespace velk
 

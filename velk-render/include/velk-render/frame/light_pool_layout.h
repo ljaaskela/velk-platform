@@ -7,8 +7,8 @@
 
 namespace velk {
 
-/// A view's light pool, in the culling arena: where the light of the kept cuts' records is kept
-/// (kCutRecordWords, its kCutRecordLight word). A record's light word is one of:
+/// A view's light pool, in the light arena (IRenderBackend::kGlobalLight): where the light of the
+/// kept cuts' records is kept. A record's light word (VELK_RECORD_LIGHT, kRecordLightValue) is one of:
 ///   kLightNone      not read yet
 ///   kLightPending   being given its light, for the moment it takes
 ///   below kLightOneValue  the first page of its light
@@ -68,7 +68,7 @@ namespace velk {
 /// A record's radiance word, and a quad node's, is the indirect light its surface gets, RGB9E5,
 /// kLightNone until a pixel the screen probes light shows it: a pixel in 16 a frame blends its
 /// own into it (deferred_lighting_main_src). A record also keeps the way those pixels face on
-/// average (kCutRecordRadianceDir), short for a record seen facing many ways. A probe ray's hit
+/// average (kRecordLightRadianceDir), short for a record seen facing many ways. A probe ray's hit
 /// that the screen probes do not cover takes it before the environment where it faces about that
 /// way (velk_probe_hit_indirect); a quad faces one way.
 inline constexpr uint32_t kLightNone = 0xFFFFFFFFu;
@@ -84,6 +84,41 @@ inline constexpr uint32_t kLightOneQueuedShift = 24;
 inline constexpr uint32_t kLightInherit = 0x40000000u;
 inline constexpr uint32_t kLightOwn = 1u;
 inline constexpr uint32_t kLightPageWords = 64;
+
+/// A view's light of its kept cut's records, in the light arena: a word holding how many entries
+/// it has, then an entry (VELK_RECORD_LIGHT) a record place of the cut's pool, then one more that
+/// stands for any record word outside the pool. Record word w's entry is
+/// (w - FrameGlobals::record_pool) / kCutRecordWords (velk_record_light). Made again with the cut;
+/// the carry pass (light_carry_src) writes the entry of each place the cut wrote a record to.
+#define VELK_RECORD_LIGHT(X)                                                                                         \
+    X(Value, VALUE, 0)                /* its light, as above */                                                      \
+    X(Radiance, RADIANCE, 1)          /* the indirect light it gets, RGB9E5 or kLightNone */                         \
+    X(RadianceDir, RADIANCE_DIR, 2)   /* the way the pixels that gave it face, on average, snorm8 */                  \
+    X(Words, WORDS, 3)
+
+/// A view's light of the scene's quad trees' nodes, in the light arena: a word holding how many
+/// entries it has, then an entry (VELK_NODE_LIGHT) a node by the scene's numbering of them
+/// (VELK_QUAD_TREE in cull_layout.h), then one more that stands for any node outside it, then for
+/// each entry of the scene's partition table the generation of its quad tree this view last saw.
+/// The node of word w in the tree at word t is entry NODE_BASE(t) + (w - t) / kQuadNodeWords
+/// (velk_node_light). The light pass (light_node_reset_src) starts a tree's entries over when its
+/// generation is not the one seen.
+#define VELK_NODE_LIGHT(X)                                                                                           \
+    X(Value, VALUE, 0)                /* the light of the members under it, one value or kLightNone */               \
+    X(Radiance, RADIANCE, 1)          /* the indirect light they get, RGB9E5 or kLightNone */                        \
+    X(Words, WORDS, 2)
+
+#define VELK_RECORD_LIGHT_CPP_WORD(cpp, glsl, word) inline constexpr uint32_t kRecordLight##cpp = word;
+VELK_RECORD_LIGHT(VELK_RECORD_LIGHT_CPP_WORD)
+#undef VELK_RECORD_LIGHT_CPP_WORD
+#define VELK_NODE_LIGHT_CPP_WORD(cpp, glsl, word) inline constexpr uint32_t kNodeLight##cpp = word;
+VELK_NODE_LIGHT(VELK_NODE_LIGHT_CPP_WORD)
+#undef VELK_NODE_LIGHT_CPP_WORD
+/// The record and node light entries' words, for the shaders: a #define VELK_RECORD_LIGHT_ or
+/// VELK_NODE_LIGHT_ each.
+#define VELK_RECORD_LIGHT_GLSL_WORD(cpp, glsl, word) "#define VELK_RECORD_LIGHT_" #glsl " " #word "u\n"
+#define VELK_NODE_LIGHT_GLSL_WORD(cpp, glsl, word) "#define VELK_NODE_LIGHT_" #glsl " " #word "u\n"
+#define VELK_LIGHT_TABLE_WORDS_GLSL VELK_RECORD_LIGHT(VELK_RECORD_LIGHT_GLSL_WORD) VELK_NODE_LIGHT(VELK_NODE_LIGHT_GLSL_WORD)
 
 /// The header of a record's first page, its words in order, named as VELK_LIGHT_POOL_HEADER's
 /// (kLightPage and VELK_PAGE_). The words from CHANGED on are its own points' only.

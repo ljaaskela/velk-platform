@@ -1,5 +1,3 @@
-layout(set = 1, binding = 16, std430) buffer ProbeWords { uint data[]; } probe_words;
-#define VELK_LIGHT_WORDS probe_words
 #define VELK_PROBE_PIXELS 16u
 #velk_include VELK_PROBE_GLSL
 #velk_include VELK_PROBE_WRITE_GLSL
@@ -16,25 +14,25 @@ void velk_probes_filter()
     // The probe list at pc.more.w empty again for the next frame's gather: its count and its
     // trace's groups.
     if (probe == 0u && pc.more.w != 0xFFFFFFFFu) {
-        probe_words.data[pc.more.w] = 0u;
-        probe_words.data[pc.more.w + 1u] = 0u;
+        velk_light.data[pc.more.w] = 0u;
+        velk_light.data[pc.more.w + 1u] = 0u;
         // What this frame's rays found, as the next frame's mean for the emission ceiling
         // (velk_probe_emission_ceiling); the last one kept when no probe cast rays. The sum
         // emptied for the next frame's trace.
-        uint summed = probe_words.data[pc.more.w + VELK_PROBE_LIST_SUMMED];
+        uint summed = velk_light.data[pc.more.w + VELK_PROBE_LIST_SUMMED];
         if (summed > 0u) {
-            float mean = float(probe_words.data[pc.more.w + VELK_PROBE_LIST_SUM]) / VELK_PROBE_SUM_SCALE / float(summed);
-            probe_words.data[pc.more.w + VELK_PROBE_LIST_MEAN] = floatBitsToUint(mean);
+            float mean = float(velk_light.data[pc.more.w + VELK_PROBE_LIST_SUM]) / VELK_PROBE_SUM_SCALE / float(summed);
+            velk_light.data[pc.more.w + VELK_PROBE_LIST_MEAN] = floatBitsToUint(mean);
         }
-        probe_words.data[pc.more.w + VELK_PROBE_LIST_SUM] = 0u;
-        probe_words.data[pc.more.w + VELK_PROBE_LIST_SUMMED] = 0u;
+        velk_light.data[pc.more.w + VELK_PROBE_LIST_SUM] = 0u;
+        velk_light.data[pc.more.w + VELK_PROBE_LIST_SUMMED] = 0u;
     }
     uint raw_store = pc.extras.x;
     uint mine = raw_store + probe * VELK_PROBE_WORDS;
     uint now = pc.extras.z + probe * VELK_PROBE_WORDS;
-    float frames = uintBitsToFloat(probe_words.data[mine + VELK_PROBE_FRAMES]);
+    float frames = uintBitsToFloat(velk_light.data[mine + VELK_PROBE_FRAMES]);
     if (frames <= 0.0) {
-        for (uint w = 0u; w < VELK_PROBE_WORDS; ++w) probe_words.data[now + w] = 0u;
+        for (uint w = 0u; w < VELK_PROBE_WORDS; ++w) velk_light.data[now + w] = 0u;
         return;
     }
     vec3 pos = velk_probe_position(mine);
@@ -54,7 +52,7 @@ void velk_probes_filter()
         ivec2 c = cell + ivec2(k % 3 - 1, k / 3 - 1);
         if (c.x < 0 || c.y < 0 || c.x >= int(across) || c.y >= int(down)) continue;
         uint at = raw_store + (uint(c.y) * across + uint(c.x)) * VELK_PROBE_WORDS;
-        if (uintBitsToFloat(probe_words.data[at + VELK_PROBE_FRAMES]) <= 0.0) continue;
+        if (uintBitsToFloat(velk_light.data[at + VELK_PROBE_FRAMES]) <= 0.0) continue;
         vec3 at_pos = velk_probe_position(at);
         vec3 at_n = velk_probe_normal(at);
         float off = max(abs(dot(n, at_pos - pos)), abs(dot(at_n, pos - at_pos)));
@@ -80,13 +78,13 @@ void velk_probe_cells_age(uint slot)
 {
     if (slot >= VELK_CELL_SLOTS || pc.env.w == 0xFFFFFFFFu) return;
     uint cell = pc.env.w + slot * VELK_CELL_WORDS;
-    if (probe_words.data[cell + VELK_CELL_KEY] == 0u) return;
+    if (velk_light.data[cell + VELK_CELL_KEY] == 0u) return;
     uint now = VELK_GLOBALS.present_counter;
-    if (now - probe_words.data[cell + VELK_CELL_READ] <= VELK_CELL_KEEP) return;
-    probe_words.data[cell + VELK_CELL_SAMPLES] = 0u;
-    probe_words.data[cell + VELK_CELL_UPDATED] = 0u;
-    probe_words.data[cell + VELK_CELL_CHECK] = 0u;
-    probe_words.data[cell + VELK_CELL_KEY] = 0u;
+    if (now - velk_light.data[cell + VELK_CELL_READ] <= VELK_CELL_KEEP) return;
+    velk_light.data[cell + VELK_CELL_SAMPLES] = 0u;
+    velk_light.data[cell + VELK_CELL_UPDATED] = 0u;
+    velk_light.data[cell + VELK_CELL_CHECK] = 0u;
+    velk_light.data[cell + VELK_CELL_KEY] = 0u;
 }
 
 void main()

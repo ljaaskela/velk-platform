@@ -1,4 +1,6 @@
 #version 450
+// The arenas are read only here; the composer of the light passes, which write the light arena,
+// puts VELK_LIGHT_WRITE after the #version line (with_defines).
 #include "velk.glsl"
 #include "velk-ui.glsl"
 

@@ -1,4 +1,3 @@
-#define VELK_LIGHT_WORDS velk_light_cell_words
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_SHADOW_SOFT_GLSL
 // The soft shadows' third pass, a group a listed tile, a thread a pixel: each light the first pass
@@ -44,7 +43,7 @@ uint velk_shadow_find(uint base, uint pixel, uint light)
     uint at = velk_shadow_pack_word(base, pixel);
     uint found = VELK_LIGHT_NONE;
     for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {
-        uint packed = velk_light_cell_words.data[at + j];
+        uint packed = velk_light.data[at + j];
         if (packed != VELK_LIGHT_NONE && velk_shadow_light(packed) == light) found = packed;
     }
     return found;
@@ -53,15 +52,15 @@ uint velk_shadow_find(uint base, uint pixel, uint light)
 void main()
 {
     uint base = pc.spare0;
-    uint width = velk_light_cell_words.data[base + VELK_SHADOW_WIDTH];
-    uint height = velk_light_cell_words.data[base + VELK_SHADOW_HEIGHT];
+    uint width = velk_light.data[base + VELK_SHADOW_WIDTH];
+    uint height = velk_light.data[base + VELK_SHADOW_HEIGHT];
     uint pixels = width * height;
     uint tiles_x = (width + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     uint tiles = tiles_x * ((height + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE);
-    uint listed = min(velk_light_cell_words.data[base + VELK_SHADOW_LISTED], tiles);
+    uint listed = min(velk_light.data[base + VELK_SHADOW_LISTED], tiles);
     // Past 65535 tiles, a group takes every 65535th.
     for (uint n = gl_WorkGroupID.x; n < listed; n += 65535u) {
-        uint tile = velk_light_cell_words.data[velk_shadow_list_word(base, pixels, tiles) + n];
+        uint tile = velk_light.data[velk_shadow_list_word(base, pixels, tiles) + n];
         ivec2 coord = ivec2(int(tile % tiles_x), int(tile / tiles_x)) * int(VELK_SHADOW_TILE) + ivec2(gl_LocalInvocationID.xy);
         if (uint(coord.x) >= width || uint(coord.y) >= height) continue;
         uint pixel = uint(coord.y) * width + uint(coord.x);
@@ -69,7 +68,7 @@ void main()
         bool any = false;
         uint at = velk_shadow_pack_word(base, pixel);
         for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {
-            own[j] = velk_light_cell_words.data[at + j];
+            own[j] = velk_light.data[at + j];
             any = any || own[j] != VELK_LIGHT_NONE;
         }
         if (!any) continue;
@@ -108,7 +107,7 @@ void main()
             uint theirs[VELK_SHADOW_LIGHTS];
             bool known = false;
             for (uint i = 0u; i < VELK_SHADOW_LIGHTS; ++i) {
-                theirs[i] = velk_light_cell_words.data[qat + i];
+                theirs[i] = velk_light.data[qat + i];
                 known = known || (theirs[i] != VELK_LIGHT_NONE && velk_shadow_code(theirs[i]) != 0u);
             }
             if (!known) continue;
@@ -184,6 +183,6 @@ void main()
             }
             result |= min(uint(seen / weight * 254.0 + 0.5), 254u) << (8u * j);
         }
-        velk_light_cell_words.data[velk_shadow_soft_word(base, pixels, pixel)] = result;
+        velk_light.data[velk_shadow_soft_word(base, pixels, pixel)] = result;
     }
 }

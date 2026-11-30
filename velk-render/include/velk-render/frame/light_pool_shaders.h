@@ -10,9 +10,13 @@
 
 namespace velk {
 
-// Reading the pool, for a shader that defines VELK_LIGHT_WORDS as the culling arena's buffer: its
-// constants, RGB9E5 colours, pages and records, blocker codes, points and roots, the pieces' grids,
-// a pixel's way down the pieces, the point lists and one values.
+// Reading the pool, in the light arena (velk_light, VELK_ARENA_LIGHT_GLSL, which it declares: a
+// shader that writes it defines VELK_LIGHT_WRITE or VELK_LIGHT_COHERENT first): its constants,
+// the light of records and quad tree nodes (velk_record_light, velk_node_light), RGB9E5 colours,
+// pages and records, blocker codes, points and roots, the pieces' grids, a pixel's way down the
+// pieces, the point lists and one values.
+#include <velk-render/glsl/arena_light.inc>
+#include <velk-render/glsl/light_tables.inc>
 #include <velk-render/glsl/light_pool_defs.inc>
 #include <velk-render/glsl/rgb9e5.inc>
 #include <velk-render/glsl/light_pool_pages.inc>
@@ -22,7 +26,8 @@ namespace velk {
 #include <velk-render/glsl/light_piece_way.inc>
 #include <velk-render/glsl/light_point_lists.inc>
 #include <velk-render/glsl/light_one_values.inc>
-#define VELK_LIGHT_POOL_GLSL VELK_LIGHT_POOL_HEADER_GLSL VELK_LIGHT_PAGE_HEADER_GLSL VELK_LIGHT_PIECE_PAGE_GLSL        \
+#define VELK_LIGHT_POOL_GLSL VELK_ARENA_LIGHT_GLSL VELK_LIGHT_POOL_HEADER_GLSL VELK_LIGHT_PAGE_HEADER_GLSL              \
+    VELK_LIGHT_PIECE_PAGE_GLSL VELK_LIGHT_TABLE_WORDS_GLSL VELK_LIGHT_TABLES_GLSL                                     \
     VELK_LIGHT_POOL_DEFS_GLSL VELK_RGB9E5_GLSL VELK_LIGHT_POOL_PAGES_GLSL VELK_LIGHT_BLOCKER_CODES_GLSL                 \
     VELK_LIGHT_POOL_POINTS_GLSL VELK_LIGHT_PIECE_GRID_GLSL VELK_LIGHT_PIECE_WAY_GLSL VELK_LIGHT_POINT_LISTS_GLSL       \
     VELK_LIGHT_ONE_VALUES_GLSL
@@ -64,8 +69,8 @@ namespace velk {
 /**
  * The light trace's sizing, a group that sizes the trace's two dispatches from what the claims
  * listed: their indirect args in the pool's header, and the points each list traces this frame
- * (velk_points_takes). A shader of its own, with no ray code; the culling arena is
- * velk_light_cell_words, pc.spare3 the pool and pc.spare1's low byte the most lanes a point
+ * (velk_points_takes). A shader of its own, with no ray code; pc.spare3 is the pool, in the light
+ * arena (velk_light), and pc.spare1's low byte the most lanes a point
  * spreads its rays over, as in the trace's push constants.
  */
 #include <velk-render/glsl/light_trace_args.inc>
@@ -76,7 +81,8 @@ inline constexpr string_view light_trace_args_src = VELK_LIGHT_TRACE_ARGS_GLSL;
  * 0, the one values on the trace list (light_claim_src lists them), a group of threads each, a
  * ray a light from its centre; 2, the points of light on the point lists: their due lights traced
  * over the lanes pc.spare1 gives each (velk_points_trace_point). Built on the light grid's code
- * (light_grid_src), whose velk_light_cell_words is the culling arena; pc.spare3 is the pool.
+ * (light_grid_src) on the deferred prelude, which declares the light arena writable; pc.spare3 is
+ * the pool.
  */
 #include <velk-render/glsl/light_trace_main.inc>
 
@@ -92,7 +98,7 @@ inline constexpr string_view light_trace_points_src = "#define VELK_LIGHT_TRACE_
  * and the nodes above it. A change of a light alters what uses that light; a box alters what it could shadow
  * or stop shadowing, a record whose way to one of its lights passes through the box. Light that
  * nothing changed is not traced again. Built on the deferred prelude with the light grid;
- * velk_light_cell_words is the culling arena, pc.spare3 the pool and pc.spare4 the change list.
+ * pc.spare3 is the pool and pc.spare4 the change list, in the light arena.
  */
 #include <velk-render/glsl/light_changes_main.inc>
 inline constexpr string_view light_changes_main_src = VELK_LIGHT_CHANGES_MAIN_GLSL;
@@ -117,12 +123,12 @@ inline constexpr string_view light_map_vertex_src = VELK_LIGHT_MAP_VERTEX_GLSL;
 #include <velk-render/glsl/light_map_fragment.inc>
 inline constexpr string_view light_map_fragment_src = VELK_LIGHT_MAP_FRAGMENT_GLSL;
 
-// A probe's light (VELK_PROBE_LIGHT), for a shader that defines VELK_LIGHT_WORDS as the buffer
-// the probes are in: read, written and seen from a normal.
+// A probe's light (VELK_PROBE_LIGHT), in the light arena, which it declares: read, written and
+// seen from a normal.
 #include <velk-render/glsl/probe.inc>
 
-// Writing a probe whole (VELK_PROBE), after VELK_PROBE_GLSL, for a shader whose VELK_LIGHT_WORDS
-// is writable.
+// Writing a probe whole (VELK_PROBE), after VELK_PROBE_GLSL, for a shader that declares the light
+// arena writable (VELK_LIGHT_WRITE).
 #include <velk-render/glsl/probe_write.inc>
 
 // The probes' cells (kProbeCellSlots), for a shader with VELK_PROBE_GLSL and VELK_PROBE_WRITE_GLSL:
@@ -207,7 +213,7 @@ inline constexpr string_view light_probes_filter_src = VELK_LIGHT_PROBES_FILTER_
  */
 // The claim's own code, shared by its pass over the visibility buffer's pixels (light_claim_src)
 // and its pass over blended surfaces' fragments (light_claim_blended_src). Who includes it has
-// `light_words` writable as VELK_LIGHT_WORDS, push constants `pc` with pool_word, light_pixels,
+// the light arena writable (VELK_LIGHT_WRITE), push constants `pc` with pool_word, light_pixels,
 // and lights, and says before it where the pixel is in its triangle (velk_claim_weights),
 // how long its triangle's longest edge is on screen (velk_claim_tri_px) and its instance's world
 // (velk_claim_world).
@@ -280,6 +286,22 @@ inline constexpr string_view light_pieces_src = VELK_LIGHT_PIECES_GLSL;
  */
 #include <velk-render/glsl/light_sweep.inc>
 inline constexpr string_view light_sweep_src = VELK_LIGHT_SWEEP_GLSL;
+
+/**
+ * Gives each place the view's kept cut wrote a record to this frame its light, from the record it
+ * was, as the cut's carry list (VELK_CARRY_LIST) names it: a thread an entry, an indirect dispatch
+ * the culling sized. After the culling's choose, before the mark (light_mark_src).
+ */
+#include <velk-render/glsl/light_carry.inc>
+inline constexpr string_view light_carry_src = VELK_LIGHT_CARRY_GLSL;
+
+/**
+ * Starts the view's light of a quad tree's nodes over where the tree was built or numbered again
+ * since the view last saw it (VELK_QUAD_TREE's generation), a work group an entry of the scene's
+ * partition table. Before anything reads the nodes' light this frame.
+ */
+#include <velk-render/glsl/light_node_reset.inc>
+inline constexpr string_view light_node_reset_src = VELK_LIGHT_NODE_RESET_GLSL;
 
 } // namespace velk
 

@@ -17,15 +17,18 @@ namespace velk {
 // occlusion test reads.
 #include <velk-render/glsl/arena_depth_pyramid.inc>
 
+// The pixels arena's binding (velk_pixels), which compute raster draws to and the depth pyramid's
+// first level reads.
+#include <velk-render/glsl/arena_pixels.inc>
+
 // The trace's shader side (kTraceNone and the rest above), in the debug arena.
 #include <velk-render/glsl/trace.inc>
 
 // The GPU check's compute side (kGpuCheckWords, the sites in velk.glsl), noted in the debug
-// arena. The shader declares cull_words, which the checks of culling words are limited by, and
-// sets g_check.
+// arena. The checks of culling words are limited by velk_culling; the shader sets g_check.
 #include <velk-render/glsl/gpu_check.inc>
 
-// Where a cut's parts are. The shader declares cull_words.
+// Where a cut's parts are, in the culling arena (velk_culling, which velk.glsl declares).
 #include <velk-render/glsl/cut.inc>
 
 // Sorting a ray tree's entries by where they are, in a work group's shared memory, for the tree
@@ -49,7 +52,7 @@ namespace velk {
  * each of its texels covers, depth being larger for what is nearer. The first level halves
  * the frame's depth texture, and later ones the level before. With compute_word set, the first
  * level takes each pixel's nearer of that texture and what compute raster drew there
- * (instance_tiny_draw_src, in the culling arena), so that those pixels hide what is behind them too.
+ * (instance_tiny_draw_src, in the pixels arena), so that those pixels hide what is behind them too.
  */
 #include <velk-render/glsl/depth_pyramid_compute.inc>
 inline constexpr string_view depth_pyramid_compute_src = VELK_DEPTH_PYRAMID_COMPUTE_GLSL;
@@ -67,7 +70,7 @@ inline constexpr string_view depth_pyramid_compute_src = VELK_DEPTH_PYRAMID_COMP
 // instance uses: those whose own error on screen is small enough and whose parent's is not. A
 // parent's sphere holds its children's and its error is not less than theirs, so going up from
 // any triangle the answer changes once, which is what picks one complete surface. The shader
-// declares cull_words, lod_nodes and
+// declares lod_nodes and
 //   void velk_lod_chosen(uint entry, uint c, uint slot, mat4 world, float scale, vec3 cam,
 //                        vec3 lod_cam, float pixels_per_unit, bool deforming);
 // first. `entry` is as at instance_cluster_runs_src. Clusters are found through the tree over
@@ -129,8 +132,9 @@ inline constexpr string_view instance_cut_pages_src = VELK_INSTANCE_CUT_PAGES_GL
  * from its partition's viewpoint. With `write` 0, counts them into the chunk's count and the
  * partition's, and lists the chunk's share of the partition's old records in the takeover table;
  * with 1, writes them from the chunk's first place in its partition's page table, which
- * instance_cut_place_src made of its count, and each takes over the light of the old record
- * that was the same (VELK_PART_OLD_COUNT). A mesh without clusters gives one record for the
+ * instance_cut_place_src made of its count, and each place written goes on the cut's carry list
+ * with the old record that was the same (VELK_PART_OLD_COUNT), or the coarser one it replaces,
+ * for the light to follow (light_carry_src). A mesh without clusters gives one record for the
  * whole instance. A work group per chunk,
  * whose threads share the work of all its members' trees: their tops are expanded together,
  * then each thread walks a few of the smaller trees below, so that no thread walks a large
@@ -165,8 +169,7 @@ inline constexpr string_view instance_cut_choose_src = VELK_INSTANCE_CUT_CHOOSE_
 #include <velk-render/glsl/instance_cut_place.inc>
 inline constexpr string_view instance_cut_place_src = VELK_INSTANCE_CUT_PLACE_GLSL;
 
-// Where a cut record is in the world, for the shader that declares cull_words and
-// cull_instances: a box around it, empty for a slot with no instance. `instances_base` and
+// Where a cut record is in the world, for the shader that declares cull_instances: a box around it, empty for a slot with no instance. `instances_base` and
 // `items_word` are as at instance_cut_choose_src; `pad` grows it.
 #include <velk-render/glsl/cut_box.inc>
 
@@ -350,13 +353,16 @@ inline constexpr string_view instance_tiny_args_src = VELK_INSTANCE_TINY_ARGS_GL
  */
 #include <velk-render/glsl/tiny_draw.inc>
 
-inline constexpr string_view instance_tiny_draw_src = "#version 450\n#include \"velk.glsl\"\n" VELK_TINY_DRAW_GLSL;
+inline constexpr string_view instance_tiny_draw_src =
+    "#version 450\n#define VELK_PIXELS_WRITE\n#include \"velk.glsl\"\n" VELK_TINY_DRAW_GLSL;
 
 inline constexpr string_view instance_tiny_draw_one_pass_src =
     "#version 450\n"
     "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
     "#extension GL_EXT_shader_atomic_int64 : require\n"
     "#define VELK_TINY_ONE_PASS 1\n"
+    "#define VELK_PIXELS_WRITE\n"
+    "#define VELK_PIXELS_WIDE\n"
     "#include \"velk.glsl\"\n" VELK_TINY_DRAW_GLSL;
 
 /**
@@ -390,7 +396,7 @@ inline constexpr string_view instance_cut_rename_src = VELK_INSTANCE_CUT_RENAME_
 /**
  * After a rename, makes each partition holding a record that did not carry over (kCutStale)
  * choose again this frame: its table entry's chunk word no longer matches, so the decide pass
- * chooses it from nothing, without taking over its old records' light, and has none should no
+ * chooses it from nothing, without finding its old records again, and has none should no
  * free pages be there for it. A work group per partition, over its records by its page table of
  * the last frame, which the decide pass then reads.
  */

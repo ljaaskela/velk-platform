@@ -14,7 +14,7 @@
 
 vec3 velk_cell_normal(uint cell)
 {
-    vec2 e = unpackSnorm2x16(VELK_LIGHT_WORDS.data[cell + VELK_CELL_NORMAL]);
+    vec2 e = unpackSnorm2x16(velk_light.data[cell + VELK_CELL_NORMAL]);
     vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
     if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
     return normalize(n);
@@ -67,9 +67,9 @@ uint velk_cell_lookup(uint table, uint key, uint check)
 {
     for (uint p = 0u; p < VELK_CELL_PROBES; ++p) {
         uint cell = table + ((key + p) & (VELK_CELL_SLOTS - 1u)) * VELK_CELL_WORDS;
-        uint k = VELK_LIGHT_WORDS.data[cell + VELK_CELL_KEY];
-        if (k == key && VELK_LIGHT_WORDS.data[cell + VELK_CELL_CHECK] == check) {
-            return VELK_LIGHT_WORDS.data[cell + VELK_CELL_SAMPLES] > 0u ? cell : 0xFFFFFFFFu;
+        uint k = velk_light.data[cell + VELK_CELL_KEY];
+        if (k == key && velk_light.data[cell + VELK_CELL_CHECK] == check) {
+            return velk_light.data[cell + VELK_CELL_SAMPLES] > 0u ? cell : 0xFFFFFFFFu;
         }
     }
     return 0xFFFFFFFFu;
@@ -96,16 +96,16 @@ uint velk_cell_find(uint table, uint key, uint check, out bool claimed)
     claimed = false;
     for (uint p = 0u; p < VELK_CELL_PROBES; ++p) {
         uint cell = table + ((key + p) & (VELK_CELL_SLOTS - 1u)) * VELK_CELL_WORDS;
-        uint k = VELK_LIGHT_WORDS.data[cell + VELK_CELL_KEY];
+        uint k = velk_light.data[cell + VELK_CELL_KEY];
         if (k == 0u) {
-            k = atomicCompSwap(VELK_LIGHT_WORDS.data[cell + VELK_CELL_KEY], 0u, key);
+            k = atomicCompSwap(velk_light.data[cell + VELK_CELL_KEY], 0u, key);
             if (k == 0u) {
-                VELK_LIGHT_WORDS.data[cell + VELK_CELL_CHECK] = check;
+                velk_light.data[cell + VELK_CELL_CHECK] = check;
                 claimed = true;
                 return cell;
             }
         }
-        if (k == key && VELK_LIGHT_WORDS.data[cell + VELK_CELL_CHECK] == check) return cell;
+        if (k == key && velk_light.data[cell + VELK_CELL_CHECK] == check) return cell;
     }
     return 0xFFFFFFFFu;
 }

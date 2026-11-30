@@ -1,4 +1,3 @@
-#define VELK_LIGHT_WORDS velk_light_cell_words
 #define VELK_LIGHT_BLOCKERS
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_SLOTS_GLSL
@@ -40,15 +39,15 @@ void main()
 {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     uint base = pc.spare0;
-    uint width = velk_light_cell_words.data[base + VELK_SHADOW_WIDTH];
-    uint height = velk_light_cell_words.data[base + VELK_SHADOW_HEIGHT];
+    uint width = velk_light.data[base + VELK_SHADOW_WIDTH];
+    uint height = velk_light.data[base + VELK_SHADOW_HEIGHT];
     uint pixels = width * height;
     if (gl_LocalInvocationIndex == 0u) s_tile_flags = 0u;
     if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u) {
-        velk_light_cell_words.data[base + VELK_SHADOW_ARGS] = 0u;
-        velk_light_cell_words.data[base + VELK_SHADOW_ARGS + 1u] = 1u;
-        velk_light_cell_words.data[base + VELK_SHADOW_ARGS + 2u] = 1u;
-        velk_light_cell_words.data[base + VELK_SHADOW_LISTED] = 0u;
+        velk_light.data[base + VELK_SHADOW_ARGS] = 0u;
+        velk_light.data[base + VELK_SHADOW_ARGS + 1u] = 1u;
+        velk_light.data[base + VELK_SHADOW_ARGS + 2u] = 1u;
+        velk_light.data[base + VELK_SHADOW_LISTED] = 0u;
     }
     barrier();
 
@@ -127,14 +126,14 @@ void main()
             }
         }
         uint at = velk_shadow_pack_word(base, pixel);
-        for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) velk_light_cell_words.data[at + j] = packed[j];
-        velk_light_cell_words.data[velk_shadow_soft_word(base, pixels, pixel)] = 0xFFFFFFFFu;
+        for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) velk_light.data[at + j] = packed[j];
+        velk_light.data[velk_shadow_soft_word(base, pixels, pixel)] = 0xFFFFFFFFu;
     }
     if (flags != 0u) atomicOr(s_tile_flags, flags);
     barrier();
     uint tiles_x = (width + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     uint tiles_y = (height + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     if (gl_LocalInvocationIndex == 0u && gl_WorkGroupID.x < tiles_x && gl_WorkGroupID.y < tiles_y) {
-        velk_light_cell_words.data[velk_shadow_tile_word(base, pixels, gl_WorkGroupID.y * tiles_x + gl_WorkGroupID.x)] = s_tile_flags;
+        velk_light.data[velk_shadow_tile_word(base, pixels, gl_WorkGroupID.y * tiles_x + gl_WorkGroupID.x)] = s_tile_flags;
     }
 }

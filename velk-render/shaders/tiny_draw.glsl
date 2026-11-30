@@ -9,22 +9,17 @@ struct TinyInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer TinyInstances { TinyInstance data[]; } tiny_instances;
-layout(set = 1, binding = 16, std430) buffer TinyWords { uint data[]; } tiny_words;
 
 layout(push_constant) uniform PC {
-    uint list_word;
-    uint planes_word;
+    uint list_word;    // the tiny list, in the culling arena
+    uint planes_word;  // the depth plane, then the pixels' records, in the pixels arena
     uint width;
     uint height;
     uint depth_id;  // the hardware's depth
     uint mode;
     uint most;
-    uint wide_word;  // one pass: the 64-bit words, a pixel each
+    uint wide_word;  // one pass: the 64-bit words, a pixel each, in the pixels arena
 } pc;
-
-#ifdef VELK_TINY_ONE_PASS
-layout(set = 1, binding = 16, std430) buffer TinyWide { uint64_t data[]; } tiny_wide;
-#endif
 
 uint tiny_tie(uint record_index, uint triangle)
 {
@@ -45,17 +40,17 @@ float tiny_edge(vec2 a, vec2 b, vec2 p)
 void main()
 {
     uint index = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    if (index >= tiny_words.data[pc.list_word + VELK_TINY_LIST_DRAWN]) return;
+    if (index >= velk_culling.data[pc.list_word + VELK_TINY_LIST_DRAWN]) return;
     uint record = pc.list_word + VELK_TINY_LIST_RECORDS + index * VELK_TINY_END;
-    uint draw = tiny_words.data[record + VELK_TINY_DRAW];
+    uint draw = velk_culling.data[record + VELK_TINY_DRAW];
     VelkDrawData d = velk_draw_data.data[draw];
-    uint cluster = tiny_words.data[record + VELK_TINY_CLUSTER];
-    TinyInstance inst = tiny_instances.data[d.instances_base + tiny_words.data[record + VELK_TINY_SLOT]];
+    uint cluster = velk_culling.data[record + VELK_TINY_CLUSTER];
+    TinyInstance inst = tiny_instances.data[d.instances_base + velk_culling.data[record + VELK_TINY_SLOT]];
     GlobalData g = velk_globals.data[d.globals_base];
     // The cluster's record says where its indices are, and the vertices they count from.
-    uint first = tiny_words.data[cluster + VELK_LOD_CLUSTER_INDEX];
-    uint vertices = tiny_words.data[cluster + VELK_LOD_CLUSTER_VERTEX];
-    uint count = tiny_words.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
+    uint first = velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX];
+    uint vertices = velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTEX];
+    uint count = velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
     vec2 size = vec2(float(pc.width), float(pc.height));
     uint plane = pc.width * pc.height;
 
@@ -99,15 +94,15 @@ void main()
                 if (texelFetch(velk_textures[nonuniformEXT(pc.depth_id)], ivec2(x, y), 0).r >= depth) continue;
                 uint pixel = uint(y) * pc.width + uint(x);
 #ifdef VELK_TINY_ONE_PASS
-                atomicMax(tiny_wide.data[pc.wide_word / 2u + pixel], (uint64_t(floatBitsToUint(depth)) << 32) | payload);
+                atomicMax(velk_pixels_wide.data[pc.wide_word / 2u + pixel], (uint64_t(floatBitsToUint(depth)) << 32) | payload);
 #else
                 uint bits = (floatBitsToUint(depth) & ~0xFFu) | tie;
                 if (pc.mode == 0u) {
-                    atomicMax(tiny_words.data[pc.planes_word + pixel], bits);
-                } else if (tiny_words.data[pc.planes_word + pixel] == bits) {
+                    atomicMax(velk_pixels.data[pc.planes_word + pixel], bits);
+                } else if (velk_pixels.data[pc.planes_word + pixel] == bits) {
                     uint ids = pc.planes_word + plane + pixel * VELK_PIXEL_RECORD_WORDS;
-                    tiny_words.data[ids] = (draw + 1u) | VELK_IDS_TINY | (t << VELK_IDS_TRIANGLE_SHIFT);
-                    tiny_words.data[ids + 1u] = record;
+                    velk_pixels.data[ids] = (draw + 1u) | VELK_IDS_TINY | (t << VELK_IDS_TRIANGLE_SHIFT);
+                    velk_pixels.data[ids + 1u] = record;
                 }
 #endif
             }

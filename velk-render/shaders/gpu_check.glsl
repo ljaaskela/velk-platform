@@ -20,7 +20,7 @@ void velk_check(uint site, uint value, uint limit, uint a, uint b)
 // Notes at `site` a run of `words` words from `word` that is not all in the culling arena.
 void velk_check_words(uint site, uint word, uint words, uint a, uint b)
 {
-    velk_check(site, word, velk_check_limit(uint(cull_words.data.length()), words), a, b);
+    velk_check(site, word, velk_check_limit(uint(velk_culling.data.length()), words), a, b);
 }
 #else
 // Without VELK_GPU_CHECK=1 the checks and the reads in their arguments are not compiled.

@@ -133,6 +133,11 @@ void ForwardPath::build_passes(IViewEntry& entry,
             }
         }
     }
+    // The draws name the view's quad list and the culling's records of batches drawn by their
+    // own pass, which culling makes again when batches change.
+    if (update_cut_draw_words(cache.cut_draw_words, cache.instance_cull)) {
+        cache.dirty = true;
+    }
 
     emit_cached_view_pass(
         cache.pass, cache.dirty, "forward", graph,
@@ -200,7 +205,7 @@ void ForwardPath::build_passes(IViewEntry& entry,
                     draw_calls,
                     *render_view.batches, *ctx.frame_buffer, *ctx.resources,
                     default_stream_buffers, render_view.view_globals_base,
-                    resolve, frustum_ptr);
+                    resolve, frustum_ptr, nullptr, nullptr, false, &cache.cut_draw_words);
             }
 
             RENDER_LOG("forward.rebuild view=%p draws=%zu depth=%d",
@@ -242,6 +247,8 @@ void ForwardPath::build_passes(IViewEntry& entry,
                 rec.writes.push_back(interface_pointer_cast<IGpuResource>(color_target));
             }
         });
+    // After the draw emission: culling writes the draw record words it names.
+    publish_draw_links(cache.instance_cull, cache.cut_draw_words, ctx);
 }
 
 } // namespace velk

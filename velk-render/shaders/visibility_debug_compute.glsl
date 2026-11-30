@@ -17,7 +17,6 @@ layout(push_constant) uniform PC {
     float light_pixels;   // kLightPixels
 } pc;
 
-#define VELK_LIGHT_WORDS velk_culling
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
 vec3 id_color(uint id)
@@ -99,20 +98,22 @@ vec3 light_color(uvec2 ids, ivec2 coord)
     GlobalData g = velk_globals.data[d.globals_base];
     mat4 vp = g.view_projection;
     float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
+    // Without the light's pool or tables (light_pool_layout.h), no light to show.
+    if (pc.pool_word == 0xFFFFFFFFu || !velk_light_tables(g)) return vec3(0.25);
     if (velk_culling.data[record + VELK_RECORD_ENTRY] == VELK_CUT_QUAD) {
-        uint node = velk_light_quad_node(velk_culling.data[record + VELK_RECORD_QUAD_TREE],
-                                         velk_culling.data[record + VELK_RECORD_QUAD_NODE], g.cam_pos.xyz, pixels_per_unit,
+        uint tree = velk_culling.data[record + VELK_RECORD_QUAD_TREE];
+        uint node = velk_light_quad_node(tree, velk_culling.data[record + VELK_RECORD_QUAD_NODE], g.cam_pos.xyz, pixels_per_unit,
                                          pc.light_pixels);
-        uint value = velk_culling.data[node + VELK_QUAD_NODE_LIGHT];
+        uint value = velk_light.data[velk_node_light(g, tree, node) + VELK_NODE_LIGHT_VALUE];
         if (value == VELK_LIGHT_NONE) return vec3(0.25);
         return (value & VELK_LIGHT_ONE_TRACED) == 0u ? vec3(1.0, 0.0, 1.0) : id_color(node);
     }
-    uint light = velk_culling.data[record + VELK_RECORD_LIGHT];
+    uint light = velk_light.data[velk_record_light(g, record) + VELK_RECORD_LIGHT_VALUE];
     if (light == VELK_LIGHT_NONE || light == VELK_LIGHT_PENDING) return vec3(0.25);
     if (light >= VELK_LIGHT_ONE_VALUE) {
         return (light & VELK_LIGHT_ONE_TRACED) == 0u ? vec3(1.0, 0.0, 1.0) : record_color(record) * 0.8;
     }
-    if (pc.pool_word == 0xFFFFFFFFu || light >= velk_culling.data[pc.pool_word + VELK_POOL_PAGES]) return vec3(1.0, 0.0, 0.0);
+    if (pc.pool_word == 0xFFFFFFFFu || light >= velk_light.data[pc.pool_word + VELK_POOL_PAGES]) return vec3(1.0, 0.0, 0.0);
     uint first = velk_light_page(pc.pool_word, light);
     vec3 base = record_color(record) * 0.35;
 
@@ -155,7 +156,7 @@ vec3 light_color(uvec2 ids, ivec2 coord)
         const vec3 kDepthColors[8] = vec3[8](
             vec3(1.0, 0.0, 0.0), vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0),
             vec3(0.0, 1.0, 1.0), vec3(0.0, 0.3, 1.0), vec3(0.6, 0.0, 1.0), vec3(1.0, 0.0, 0.7));
-        uint root = velk_culling.data[velk_light_root_word(pc.pool_word, first, r.slot)];
+        uint root = velk_light.data[velk_light_root_word(pc.pool_word, first, r.slot)];
         vec3 at = dir * (dot(normal, p[0]) / facing);
         float px_per_world = pixels_per_unit / max(length(at), 1e-4);
         float tri_px = tri_size * px_per_world;
@@ -167,9 +168,9 @@ vec3 light_color(uvec2 ids, ivec2 coord)
         float untraced = 0.0;
         float stale = 0.0;
         for (uint k = 0u; k < 3u; ++k) {
-            if (velk_culling.data[words[k]] == VELK_LIGHT_NONE) untraced += w[k];
+            if (velk_light.data[words[k]] == VELK_LIGHT_NONE) untraced += w[k];
             else if (velk_light_point_traces(pc.pool_word, first, way.piece == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : way.piece,
-                                             velk_culling.data[words[k] + 1u]) == 0u) {
+                                             velk_light.data[words[k] + 1u]) == 0u) {
                 stale += w[k];
             }
         }
@@ -188,8 +189,8 @@ vec3 light_color(uvec2 ids, ivec2 coord)
     float retracing = 0.0;
     for (uint k = 0u; k < read; ++k) {
         color += weights[k] * id_color(words[k] * 2654435761u);
-        uint traces = velk_light_point_traces(pc.pool_word, owners[k], VELK_LIGHT_NONE, velk_culling.data[words[k] + 1u]);
-        bool none = velk_culling.data[words[k]] == VELK_LIGHT_NONE;
+        uint traces = velk_light_point_traces(pc.pool_word, owners[k], VELK_LIGHT_NONE, velk_light.data[words[k] + 1u]);
+        bool none = velk_light.data[words[k]] == VELK_LIGHT_NONE;
         float trust = none ? 0.0 : float(traces);
         untrusted += weights[k] * (1.0 - trust);
         if (!none && traces == 0u) retracing += weights[k];

@@ -1,11 +1,10 @@
 #version 450
+#define VELK_LIGHT_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
 
-layout(set = 1, binding = 16, std430) buffer VelkLightCellWords { uint data[]; } velk_light_cell_words;
 #velk_include VELK_DEFERRED_PUSH_CONSTANTS_GLSL
-#define VELK_LIGHT_WORDS velk_light_cell_words
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_TRACE_COMMON_GLSL
 
@@ -15,15 +14,15 @@ layout(set = 1, binding = 16, std430) buffer VelkLightCellWords { uint data[]; }
 // due on average (VELK_POOL_LIST_RAYS): a ray each light it is due.
 void velk_points_takes(uint pool, out uint counts[VELK_LIGHT_LISTS], out uint takes[VELK_LIGHT_LISTS])
 {
-    uint budget = VELK_LIGHT_WORDS.data[pool + VELK_POOL_RAY_BUDGET];
-    uint left = budget - min(VELK_LIGHT_WORDS.data[pool + VELK_POOL_RAYS_LISTED], budget);
+    uint budget = velk_light.data[pool + VELK_POOL_RAY_BUDGET];
+    uint left = budget - min(velk_light.data[pool + VELK_POOL_RAYS_LISTED], budget);
     uint taken = 0u;
     uint costs[VELK_LIGHT_LISTS];
     for (uint k = 0u; k < VELK_LIGHT_LISTS; ++k) {
         uint list = velk_points_list(k);
-        uint listed = VELK_LIGHT_WORDS.data[pool + velk_light_list_count_word(list)];
+        uint listed = velk_light.data[pool + velk_light_list_count_word(list)];
         counts[k] = min(listed, VELK_LIGHT_POINT_CAPACITY);
-        uint rays = VELK_LIGHT_WORDS.data[pool + VELK_POOL_LIST_RAYS + list];
+        uint rays = velk_light.data[pool + VELK_POOL_LIST_RAYS + list];
         costs[k] = clamp((rays + max(listed, 1u) - 1u) / max(listed, 1u), 1u, VELK_LIGHT_SLOTS);
         takes[k] = min(counts[k], left / costs[k]);
         left -= takes[k] * costs[k];
@@ -59,11 +58,11 @@ void main()
         // device (a power of two up to most_lanes): fewer threads would leave it waiting on the
         // longest of them walking its rays in a row, more only repeat each point's setup.
         uint points = takes[0] + takes[1] + takes[2];
-        uint fill = VELK_LIGHT_WORDS.data[pool + VELK_POOL_FILL_THREADS];
+        uint fill = velk_light.data[pool + VELK_POOL_FILL_THREADS];
         uint lanes = 1u;
         while (lanes < most_lanes && points * lanes * 2u <= fill) lanes *= 2u;
         uint per_group = VELK_LIGHT_TRACE_THREADS / lanes;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_SPREAD_LANES] = lanes;
+        velk_light.data[pool + VELK_POOL_SPREAD_LANES] = lanes;
         // No more points than a dispatch's groups hold: those past it wait, the latest lists'.
         uint room = 65535u * per_group;
         for (uint k = 0u; k < VELK_LIGHT_LISTS; ++k) {
@@ -71,17 +70,17 @@ void main()
             room -= takes[k];
         }
         for (uint k = 0u; k < VELK_LIGHT_LISTS; ++k) {
-            VELK_LIGHT_WORDS.data[pool + velk_points_take_word(k)] = takes[k];
-            VELK_LIGHT_WORDS.data[pool + velk_points_count_word(k)] = counts[k];
+            velk_light.data[pool + velk_points_take_word(k)] = takes[k];
+            velk_light.data[pool + velk_points_count_word(k)] = counts[k];
         }
         uint spread = takes[0] + takes[1] + takes[2];
         uint spread_groups = (spread + per_group - 1u) / per_group;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_SPREAD_GROUPS] = spread_groups;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACE_ARGS] = min(VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACES], VELK_LIGHT_TRACE_CAPACITY);
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACE_ARGS + 1u] = 1u;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACE_ARGS + 2u] = 1u;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_POINT_ARGS] = spread_groups;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_POINT_ARGS + 1u] = 1u;
-        VELK_LIGHT_WORDS.data[pool + VELK_POOL_POINT_ARGS + 2u] = 1u;
+        velk_light.data[pool + VELK_POOL_SPREAD_GROUPS] = spread_groups;
+        velk_light.data[pool + VELK_POOL_TRACE_ARGS] = min(velk_light.data[pool + VELK_POOL_TRACES], VELK_LIGHT_TRACE_CAPACITY);
+        velk_light.data[pool + VELK_POOL_TRACE_ARGS + 1u] = 1u;
+        velk_light.data[pool + VELK_POOL_TRACE_ARGS + 2u] = 1u;
+        velk_light.data[pool + VELK_POOL_POINT_ARGS] = spread_groups;
+        velk_light.data[pool + VELK_POOL_POINT_ARGS + 1u] = 1u;
+        velk_light.data[pool + VELK_POOL_POINT_ARGS + 2u] = 1u;
     }
 }

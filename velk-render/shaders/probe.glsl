@@ -1,3 +1,5 @@
+#velk_include VELK_ARENA_LIGHT_GLSL
+// The probes, their list and their cells are in the light arena (velk_light).
 // The probe list's words (kProbeListHeaderWords, kProbeListEntryWords): how many probes cast rays,
 // the trace's dispatch arguments (a group for each four); the luminance of what the probes' rays
 // found this frame, before any ceiling, summed in VELK_PROBE_SUM_SCALE steps, and how many probes
@@ -29,12 +31,12 @@ struct VelkProbeLight {
 
 VelkProbeLight velk_probe_read(uint at)
 {
-    vec2 h0 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT]);
-    vec2 h1 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT + 1u]);
-    vec2 h2 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT + 2u]);
-    vec2 h3 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT + 3u]);
-    vec2 h4 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT + 4u]);
-    vec2 h5 = unpackHalf2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_LIGHT + 5u]);
+    vec2 h0 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT]);
+    vec2 h1 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT + 1u]);
+    vec2 h2 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT + 2u]);
+    vec2 h3 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT + 3u]);
+    vec2 h4 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT + 4u]);
+    vec2 h5 = unpackHalf2x16(velk_light.data[at + VELK_PROBE_LIGHT + 5u]);
     VelkProbeLight p;
     p.e = vec3(h0.x, h0.y, h1.x);
     p.r = vec3(h1.y, h2.x, h2.y);
@@ -46,7 +48,7 @@ VelkProbeLight velk_probe_read(uint at)
 // The probe's normal at `at`, octahedral.
 vec3 velk_probe_normal(uint at)
 {
-    vec2 e = unpackSnorm2x16(VELK_LIGHT_WORDS.data[at + VELK_PROBE_NORMAL]);
+    vec2 e = unpackSnorm2x16(velk_light.data[at + VELK_PROBE_NORMAL]);
     vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
     if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
     return normalize(n);
@@ -54,9 +56,9 @@ vec3 velk_probe_normal(uint at)
 
 vec3 velk_probe_position(uint at)
 {
-    return vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_PROBE_POSITION]),
-                uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_PROBE_POSITION + 1u]),
-                uintBitsToFloat(VELK_LIGHT_WORDS.data[at + VELK_PROBE_POSITION + 2u]));
+    return vec3(uintBitsToFloat(velk_light.data[at + VELK_PROBE_POSITION]),
+                uintBitsToFloat(velk_light.data[at + VELK_PROBE_POSITION + 1u]),
+                uintBitsToFloat(velk_light.data[at + VELK_PROBE_POSITION + 2u]));
 }
 
 // What a probe at normal `pn` with light `p` brings a surface facing `n`, unclamped: its light at

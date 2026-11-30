@@ -46,7 +46,7 @@ inline constexpr PixelFormat kGBufferFormats[static_cast<uint32_t>(GBufferAttach
     PixelFormat::RGBA8,    // Specular
 };
 
-/** @brief Words a pixel's record in the culling arena has: its ids, then two of its triangle
+/** @brief Words a pixel's record in the pixels arena has: its ids, then two of its triangle
  *  weights. Mirrors VELK_PIXEL_RECORD_WORDS (velk_pixel_ids). */
 inline constexpr uint32_t kPixelRecordWords = 4;
 

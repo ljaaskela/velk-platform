@@ -21,6 +21,7 @@ struct CasterInstance {
     uvec4 params;
 };
 VELK_INSTANCES(CasterInstance)
+#velk_include VELK_ARENA_LIGHT_GLSL
 #velk_include VELK_LIGHT_MAP_FACE_GLSL
 
 // light_map_layout.h, as the shader reads it.
@@ -46,11 +47,12 @@ vec3 velk_light_map_vec3(uint at)
 
 void main()
 {
-    // The face's command names the record by its place (its first instance).
+    // The face's command names the record by its place (its first instance), in the caster list in
+    // the light arena; what it names is in the culling arena.
     uint record = pc.casters + LIGHT_CASTERS_HEADER_WORDS + LIGHT_MAP_FACES * LIGHT_CASTER_CAPACITY * LIGHT_CASTER_COMMAND_WORDS
                 + uint(gl_InstanceIndex) * LIGHT_CASTER_RECORD_WORDS;
-    uint what = velk_culling.data[record];
-    uint cluster = velk_culling.data[record + 1u];
+    uint what = velk_light.data[record];
+    uint cluster = velk_light.data[record + 1u];
     uint corner = uint(gl_VertexIndex);
     vec3 world;
     v_patch = vec3(0.0, 0.0, -1.0);

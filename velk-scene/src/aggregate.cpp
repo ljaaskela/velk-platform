@@ -274,6 +274,8 @@ bool mesh_quad(const IMesh& mesh, MeshQuad& out)
 
 const string_view quad_tree_build_src = R"(
 #version 450
+#define VELK_CULLING_COHERENT
+#define VELK_CULLING_ROWS
 #include "velk.glsl"
 
 layout(local_size_x = 256) in;
@@ -287,8 +289,6 @@ struct BuildInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer BuildInstances { BuildInstance data[]; } build_instances;
-layout(set = 1, binding = 16, std430) coherent buffer BuildWords { uint data[]; } build_words;
-layout(set = 1, binding = 16, std430) readonly buffer BuildRows { vec4 data[]; } build_rows;
 
 layout(push_constant) uniform PC {
     uint jobs_word;
@@ -310,15 +310,15 @@ struct Quad {
 
 vec3 load3(uint w)
 {
-    return vec3(uintBitsToFloat(build_words.data[w]), uintBitsToFloat(build_words.data[w + 1u]),
-                uintBitsToFloat(build_words.data[w + 2u]));
+    return vec3(uintBitsToFloat(velk_culling.data[w]), uintBitsToFloat(velk_culling.data[w + 1u]),
+                uintBitsToFloat(velk_culling.data[w + 2u]));
 }
 
 void store3(uint w, vec3 x)
 {
-    build_words.data[w] = floatBitsToUint(x.x);
-    build_words.data[w + 1u] = floatBitsToUint(x.y);
-    build_words.data[w + 2u] = floatBitsToUint(x.z);
+    velk_culling.data[w] = floatBitsToUint(x.x);
+    velk_culling.data[w + 1u] = floatBitsToUint(x.y);
+    velk_culling.data[w + 2u] = floatBitsToUint(x.z);
 }
 
 Quad load_node(uint w)
@@ -327,9 +327,9 @@ Quad load_node(uint w)
     q.c = load3(w + VELK_QUAD_NODE_CENTER);
     q.u = load3(w + VELK_QUAD_NODE_U);
     q.v = load3(w + VELK_QUAD_NODE_V);
-    q.color = unpackUnorm4x8(build_words.data[w + VELK_QUAD_NODE_COLOR]);
-    q.surface = build_words.data[w + VELK_QUAD_NODE_SURFACE];
-    q.radius = uintBitsToFloat(build_words.data[w + VELK_QUAD_NODE_RADIUS]);
+    q.color = unpackUnorm4x8(velk_culling.data[w + VELK_QUAD_NODE_COLOR]);
+    q.surface = velk_culling.data[w + VELK_QUAD_NODE_SURFACE];
+    q.radius = uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_RADIUS]);
     return q;
 }
 
@@ -338,12 +338,9 @@ void store_node(uint w, Quad q)
     store3(w + VELK_QUAD_NODE_CENTER, q.c);
     store3(w + VELK_QUAD_NODE_U, q.u);
     store3(w + VELK_QUAD_NODE_V, q.v);
-    build_words.data[w + VELK_QUAD_NODE_COLOR] = packUnorm4x8(q.color);
-    build_words.data[w + VELK_QUAD_NODE_SURFACE] = q.surface;
-    build_words.data[w + VELK_QUAD_NODE_RADIUS] = floatBitsToUint(q.radius);
-    // Its light, none until a pixel under it is lit (light_claim_src).
-    build_words.data[w + VELK_QUAD_NODE_LIGHT] = kNone;
-    build_words.data[w + VELK_QUAD_NODE_RADIANCE] = kNone;
+    velk_culling.data[w + VELK_QUAD_NODE_COLOR] = packUnorm4x8(q.color);
+    velk_culling.data[w + VELK_QUAD_NODE_SURFACE] = q.surface;
+    velk_culling.data[w + VELK_QUAD_NODE_RADIUS] = floatBitsToUint(q.radius);
 }
 
 Quad no_quad()
@@ -365,9 +362,9 @@ Quad leaf(mat4 world, uint mesh_word)
     q.c = (world * vec4(load3(mesh_word + VELK_QUAD_NODE_CENTER), 1.0)).xyz;
     q.u = mat3(world) * load3(mesh_word + VELK_QUAD_NODE_U);
     q.v = mat3(world) * load3(mesh_word + VELK_QUAD_NODE_V);
-    uint color = build_words.data[mesh_word + VELK_QUAD_NODE_COLOR];
+    uint color = velk_culling.data[mesh_word + VELK_QUAD_NODE_COLOR];
     q.color = unpackUnorm4x8(color);
-    q.surface = build_words.data[mesh_word + VELK_QUAD_NODE_SURFACE];
+    q.surface = velk_culling.data[mesh_word + VELK_QUAD_NODE_SURFACE];
     q.radius = color == 0u ? -1.0 : length(q.u) + length(q.v);
     return q;
 }
@@ -435,23 +432,23 @@ Quad merge(Quad a, Quad b)
 
 mat4 resting(uint row, uint index)
 {
-    vec4 row0 = build_rows.data[row + index * 3u];
-    vec4 row1 = build_rows.data[row + index * 3u + 1u];
-    vec4 row2 = build_rows.data[row + index * 3u + 2u];
+    vec4 row0 = velk_culling_rows.data[row + index * 3u];
+    vec4 row1 = velk_culling_rows.data[row + index * 3u + 1u];
+    vec4 row2 = velk_culling_rows.data[row + index * 3u + 2u];
     return transpose(mat4(row0, row1, row2, vec4(0.0, 0.0, 0.0, 1.0)));
 }
 
 void main()
 {
     uint job = pc.jobs_word + gl_WorkGroupID.x * kJobWords;
-    uint members = build_words.data[job];
-    uint member_count = build_words.data[job + 1u];
-    uint tree = build_words.data[job + 2u];
-    uint leaves = build_words.data[job + 3u];
-    uint table = build_words.data[job + 4u];
-    uint rest_row = build_words.data[job + 5u];
-    uint instances_base = build_words.data[job + 6u];
-    uint mesh_count = build_words.data[job + 7u];
+    uint members = velk_culling.data[job];
+    uint member_count = velk_culling.data[job + 1u];
+    uint tree = velk_culling.data[job + 2u];
+    uint leaves = velk_culling.data[job + 3u];
+    uint table = velk_culling.data[job + 4u];
+    uint rest_row = velk_culling.data[job + 5u];
+    uint instances_base = velk_culling.data[job + 6u];
+    uint mesh_count = velk_culling.data[job + 7u];
 
     for (uint i = gl_LocalInvocationID.x; i < leaves; i += gl_WorkGroupSize.x) {
         Quad q = no_quad();
@@ -461,7 +458,7 @@ void main()
             store_node(tree + (leaves - 1u + i) * kNodeWords, q);
             continue;
         }
-        uint index = i < member_count ? build_words.data[members + i] : kNone;
+        uint index = i < member_count ? velk_culling.data[members + i] : kNone;
         if (index != kNone) {
             BuildInstance inst = build_instances.data[instances_base + index];
             uint mesh = inst.params.y;

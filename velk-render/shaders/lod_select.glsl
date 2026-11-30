@@ -17,16 +17,16 @@ bool velk_lod_out_of_view(vec3 center, float radius, mat4 vp)
 #endif
 vec3 velk_lod_center(uint word, mat4 world, vec3 cam)
 {
-    return mat3(world) * vec3(uintBitsToFloat(cull_words.data[word]), uintBitsToFloat(cull_words.data[word + 1u]),
-                              uintBitsToFloat(cull_words.data[word + 2u]))
+    return mat3(world) * vec3(uintBitsToFloat(velk_culling.data[word]), uintBitsToFloat(velk_culling.data[word + 1u]),
+                              uintBitsToFloat(velk_culling.data[word + 2u]))
         + (world[3].xyz - cam);
 }
 
 // `word` holds a sphere's center and radius, then an error.
 float velk_lod_pixels(uint word, mat4 world, float scale, vec3 cam, float pixels_per_unit)
 {
-    float away = length(velk_lod_center(word, world, cam)) - uintBitsToFloat(cull_words.data[word + 3u]) * scale;
-    return uintBitsToFloat(cull_words.data[word + 4u]) * scale * pixels_per_unit / max(away, 1e-3);
+    float away = length(velk_lod_center(word, world, cam)) - uintBitsToFloat(velk_culling.data[word + 3u]) * scale;
+    return uintBitsToFloat(velk_culling.data[word + 4u]) * scale * pixels_per_unit / max(away, 1e-3);
 }
 
 // What child `child` of a hierarchy node is to the choice (VELK_LOD_SKIP, VELK_LOD_DESCEND,
@@ -97,10 +97,10 @@ uint velk_lod_child(uint child, uint clusters, mat4 world, float scale, vec3 lod
 #ifdef VELK_LOD_LIGHT
     // Out of view, the light's level is all there is of it: rays and light use it, and it
     // is drawn if it comes into view before its partition chooses again.
-    vec3 at = mat3(world) * vec3(uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_SPHERE]),
-                                 uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_SPHERE + 1u]),
-                                 uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_SPHERE + 2u])) + world[3].xyz;
-    bool out_of_view = velk_lod_out_of_view(at, uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_SPHERE + 3u]) * scale, vp);
+    vec3 at = mat3(world) * vec3(uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_SPHERE]),
+                                 uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_SPHERE + 1u]),
+                                 uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_SPHERE + 2u])) + world[3].xyz;
+    bool out_of_view = velk_lod_out_of_view(at, uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_SPHERE + 3u]) * scale, vp);
     if (out_of_view) {
         limit = pc.light_pixels;
         g_out_of_view = true;
@@ -108,8 +108,8 @@ uint velk_lod_child(uint child, uint clusters, mat4 world, float scale, vec3 lod
 #endif
 #ifdef VELK_TRACE_WALK
     // The cluster's own error and its parent's, as stored and on screen.
-    velk_trace_numbers(c | 0x02000000u, uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_SPHERE + 4u]), own);
-    velk_trace_numbers(c | 0x01000000u, uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_PARENT_SPHERE + 4u]), parent);
+    velk_trace_numbers(c | 0x02000000u, uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_SPHERE + 4u]), own);
+    velk_trace_numbers(c | 0x01000000u, uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_PARENT_SPHERE + 4u]), parent);
     // Traced: chosen (2), for rays only (3), too coarse (6), or its parent will do (7).
     velk_trace_walk(clusters, c, world, scale,
                     own <= limit && parent > limit ? 2u
@@ -136,11 +136,11 @@ void velk_lod_walk(uint entry, uint start, uint slot, mat4 world, float scale, v
                    float max_pixels)
 {
     float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * height * 0.5;
-    uint clusters = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE];
-    uint nodes = cull_words.data[entry + VELK_CLUSTER_ENTRY_NODES];
+    uint clusters = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE];
+    uint nodes = velk_culling.data[entry + VELK_CLUSTER_ENTRY_NODES];
     // A deforming mesh's spheres are where its clusters are at rest, which says nothing
     // about whether they are hidden.
-    bool deforming = (cull_words.data[entry + VELK_CLUSTER_ENTRY_FLAGS] & VELK_LOD_DEFORMING) != 0u;
+    bool deforming = (velk_culling.data[entry + VELK_CLUSTER_ENTRY_FLAGS] & VELK_LOD_DEFORMING) != 0u;
     // The tree's nodes are among the mesh's nodes that rays walk, in lod_nodes. The tree is no
     // deeper than kLodMaxDepth.
     uint stack = gl_LocalInvocationIndex * 32u;

@@ -51,6 +51,8 @@ struct BvhBinding
     /// IBvh::get_plain_partitions.
     uint32_t plain_partitions = 0xFFFFFFFFu;
     uint32_t plain_partition_count = 0;
+    /// How many nodes the partitions' quad trees have together. See IBvh::get_quad_nodes.
+    uint32_t quad_nodes = 0;
 };
 
 /// Per-frame global data written by the renderer, read by all shaders.
@@ -78,9 +80,18 @@ struct FrameGlobals
     /// The word of the view's top tree for rays in the culling arena (kRayTopHeaderWords),
     /// which its render path writes after culling; 0xFFFFFFFF for none.
     uint32_t ray_top;
+    /// The word of the records of the view's kept cut in the culling arena (VELK_CUT_RECORD_POOL),
+    /// which the culling writes every frame; 0xFFFFFFFF for none.
+    uint32_t record_pool = 0xFFFFFFFFu;
+    /// The words of the view's light of its kept cut's records and of the quad trees' nodes in the
+    /// light arena (VELK_RECORD_LIGHT, VELK_NODE_LIGHT in light_pool_layout.h), which the light
+    /// writes every frame; 0xFFFFFFFF for none.
+    uint32_t record_light = 0xFFFFFFFFu;
+    uint32_t node_light = 0xFFFFFFFFu;
+    uint32_t pad = 0;  ///< Keeps the size a multiple of 16 bytes.
 };
 
-static_assert(sizeof(FrameGlobals) == 256, "FrameGlobals layout must match velk.glsl");
+static_assert(sizeof(FrameGlobals) == 272, "FrameGlobals layout must match velk.glsl");
 
 /// The GPU check (VELK_GPU_CHECK=1): what the culling's draw passes and the visibility pass read,
 /// and the draw arguments the CPU writes for it, checked against the buffer each is in or the

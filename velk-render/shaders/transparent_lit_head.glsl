@@ -12,6 +12,4 @@ layout(push_constant, scalar) uniform VelkPC {
 } pc;
 
 #define VELK_GLOBALS velk_globals.data[velk_draw_data.data[pc.draw_base].globals_base]
-layout(set = 1, binding = 16, std430) readonly buffer VelkLightCellWords { uint data[]; } velk_light_cell_words;
 #define CELLS_HEADER pc.cells_header
-#define VELK_LIGHT_WORDS velk_light_cell_words

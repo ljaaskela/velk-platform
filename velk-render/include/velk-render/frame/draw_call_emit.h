@@ -60,6 +60,17 @@ struct CutDrawWords
     /// The view's GPU check (kGpuCheckWords) in the debug arena, which the draws' CPU side notes
     /// in too, or kNoVisibleList.
     uint32_t check_word = kNoVisibleList;
+    /// What the draw emission tells the culling, which writes the draw record words it owns from
+    /// it (publish_draw_links): each batch whose header write_draw_data wrote, with its draw
+    /// record, and each whose header write failed. A batch a pass leaves out on purpose is in
+    /// neither.
+    struct DrawLink
+    {
+        const IBatch* batch;
+        uint32_t draw_record;
+    };
+    vector<DrawLink> links;
+    vector<const IBatch*> failures;
 };
 
 /// Notes @p value at the CPU's @p site (kGpuCheckIndexBuffer, kGpuCheckStagedArgs) when it is not
@@ -133,17 +144,10 @@ inline void write_draw_shade(IGpuResourceManager& resources, const IGpuArena& dr
     shade->update_at(at, words, kBytes);
 }
 
-/**
- * @brief Writes @p batch's draw record (DrawDataHeader) in its region of the shared draw data
- *        arena: where its instances, vertices, indices, texture and material are. What a pixel
- *        or a ray that names the draw reads (VelkDrawData). Also tells a batch drawn by cluster
- *        which record its clusters name (kClusterEntryDrawWord). Returns false for a batch with
- *        nothing to draw yet.
- */
-inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources, const DefaultStreams& defaults,
-                            uint32_t view_globals_base, IFrameSnippetRegistry* snippets,
-                            const FrameResolveContext* resolve_ctx, WrittenDrawData& out,
-                            const CutDrawWords* cut_words = nullptr)
+/// The header write of write_draw_data, without telling the culling.
+inline bool write_draw_header(const IBatch& batch, IGpuResourceManager& resources, const DefaultStreams& defaults,
+                              uint32_t view_globals_base, IFrameSnippetRegistry* snippets,
+                              const FrameResolveContext* resolve_ctx, WrittenDrawData& out, const CutDrawWords* cut_words)
 {
     const uint32_t quads_word = cut_words ? cut_words->quads_word : kNoVisibleList;
     // Instance data lives in the shared instance arena (set = 1 slot 3),
@@ -313,24 +317,30 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
         static_cast<uint32_t>(draw_data_offset / sizeof(DrawDataHeader));
     out.draw_base = draw_base;
     write_draw_shade(resources, *draw_arena, draw_base, interface_cast<IMaterial>(material_ptr.get()));
-    // The draw its clusters' entry names, for rays that hit one: its own, drawn by cluster or,
-    // with clusters for rays only (IBatch::get_ray_cull), drawn plain as it is.
-    InstanceCullInfo ray_info{};
-    const InstanceCullInfo* entry_info = cull_info.cluster_count != 0 ? &cull_info
-                                       : batch.get_ray_cull(ray_info) && ray_info.cluster_count != 0 ? &ray_info : nullptr;
-    if (entry_info) {
-        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
-            culling->update_at(uint64_t(entry_info->cluster_entry_word + kClusterEntryDrawWord) * sizeof(uint32_t),
-                               &draw_base, sizeof(draw_base));
-        }
-    }
-    // Likewise the quad draw, beside its list (kQuadListHeaderWords), for rays that hit a quad.
-    if (batch.draws_quads()) {
-        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
-            culling->update_at(uint64_t(quads_word + kQuadListDraw) * sizeof(uint32_t), &draw_base, sizeof(draw_base));
-        }
-    }
     return true;
+}
+
+/**
+ * @brief Writes @p batch's draw record (DrawDataHeader) in its region of the shared draw data
+ *        arena: where its instances, vertices, indices, texture and material are. What a pixel
+ *        or a ray that names the draw reads (VelkDrawData). Returns false for a batch with
+ *        nothing to draw yet. With @p cut_words, adds a link from the batch to its record when it
+ *        wrote the header, else a failure (CutDrawWords::links, failures).
+ */
+inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources, const DefaultStreams& defaults,
+                            uint32_t view_globals_base, IFrameSnippetRegistry* snippets,
+                            const FrameResolveContext* resolve_ctx, WrittenDrawData& out,
+                            CutDrawWords* cut_words = nullptr)
+{
+    const bool written = write_draw_header(batch, resources, defaults, view_globals_base, snippets, resolve_ctx, out, cut_words);
+    if (cut_words) {
+        if (written) {
+            cut_words->links.push_back({&batch, out.draw_base});
+        } else {
+            cut_words->failures.push_back(&batch);
+        }
+    }
+    return written;
 }
 
 /**
@@ -340,12 +350,12 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
  */
 inline void write_draw_data(const vector<IBatch::Ptr>& batches, IGpuResourceManager& resources,
                             const DefaultStreams& defaults, uint32_t view_globals_base, IFrameSnippetRegistry* snippets,
-                            const FrameResolveContext* resolve_ctx)
+                            const FrameResolveContext* resolve_ctx, CutDrawWords* cut_words)
 {
     for (const auto& batch : batches) {
         WrittenDrawData written;
         if (batch) {
-            write_draw_data(*batch, resources, defaults, view_globals_base, snippets, resolve_ctx, written);
+            write_draw_data(*batch, resources, defaults, view_globals_base, snippets, resolve_ctx, written, cut_words);
         }
     }
 }
@@ -389,7 +399,7 @@ inline void emit_draw_calls(
     IFrameSnippetRegistry* snippets = nullptr,
     const FrameResolveContext* resolve_ctx = nullptr,
     bool second_phase = false,
-    const CutDrawWords* cut_words = nullptr)
+    CutDrawWords* cut_words = nullptr)
 {
     VELK_PERF_SCOPE("renderer.emit_draw_calls");
     const uint32_t quads_word = cut_words ? cut_words->quads_word : kNoVisibleList;

@@ -1,4 +1,3 @@
-#define VELK_LIGHT_WORDS velk_light_cell_words
 // With VELK_LIGHT_MAPS, built only for a view with a moving light's shadow map this frame: which of
 // a pixel's lights its points have not traced yet (g_light_pending_slots), for those maps; and the
 // maps for a pixel whose points are not traced at all.
@@ -65,7 +64,7 @@ bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 r, out vec3 light, 
         // or without one.
         spread += tent;
         uint w = pc.spare1 + (uint(p.y) * across + uint(p.x)) * VELK_PROBE_WORDS;
-        if (uintBitsToFloat(velk_light_cell_words.data[w + VELK_PROBE_FRAMES]) <= 0.0) continue;
+        if (uintBitsToFloat(velk_light.data[w + VELK_PROBE_FRAMES]) <= 0.0) continue;
         vec3 pn = velk_probe_normal(w);
         vec3 ppos = velk_probe_position(w);
         float facing = pow(max(dot(pn, n), 0.0), 4.0);
@@ -91,7 +90,7 @@ bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 r, out vec3 light, 
 // Built only while VELK_LIGHT_READ names pixels (VELK_LIGHT_CODES).
 void velk_probe_indirect_read(ivec2 coord, vec3 pos, vec3 n, uint at)
 {
-    velk_light_cell_words.data[at] = VELK_GLOBALS.present_counter;
+    velk_light.data[at] = VELK_GLOBALS.present_counter;
     const float kProbe = 16.0;
     uint across = (pc.width + 15u) / 16u;
     uint down = (pc.height + 15u) / 16u;
@@ -105,7 +104,7 @@ void velk_probe_indirect_read(ivec2 coord, vec3 pos, vec3 n, uint at)
         if (pc.spare1 != 0xFFFFFFFFu && p.x >= 0 && p.y >= 0 && p.x < int(across) && p.y < int(down)) {
             index = uint(p.y) * across + uint(p.x);
             uint w = pc.spare1 + index * VELK_PROBE_WORDS;
-            if (uintBitsToFloat(velk_light_cell_words.data[w + VELK_PROBE_FRAMES]) > 0.0) {
+            if (uintBitsToFloat(velk_light.data[w + VELK_PROBE_FRAMES]) > 0.0) {
                 vec2 d = abs(place - vec2(p));
                 float tent = max(0.0, 1.0 - d.x / 1.5) * max(0.0, 1.0 - d.y / 1.5);
                 vec3 pn = velk_probe_normal(w);
@@ -116,9 +115,9 @@ void velk_probe_indirect_read(ivec2 coord, vec3 pos, vec3 n, uint at)
                 lum = dot(velk_probe_eval(velk_probe_read(w), pn, n), vec3(0.2126, 0.7152, 0.0722));
             }
         }
-        velk_light_cell_words.data[at + 1u + uint(k)] = index;
-        velk_light_cell_words.data[at + 10u + uint(k)] = floatBitsToUint(weight);
-        velk_light_cell_words.data[at + 19u + uint(k)] = floatBitsToUint(lum);
+        velk_light.data[at + 1u + uint(k)] = index;
+        velk_light.data[at + 10u + uint(k)] = floatBitsToUint(weight);
+        velk_light.data[at + 19u + uint(k)] = floatBitsToUint(lum);
     }
 }
 #endif
@@ -135,9 +134,9 @@ void main()
     // While VELK_LIGHT_READ names pixels, the pool's debug block (VELK_POOL_DEBUG), else none: the
     // frame the lighting ran in (VELK_DEBUG_READ_STAMP), which the next frame's sweep copies with
     // this frame's counts.
-    uint light_debug = pc.spare3 != VELK_LIGHT_NONE ? velk_light_cell_words.data[pc.spare3 + VELK_POOL_DEBUG] : VELK_LIGHT_NONE;
+    uint light_debug = pc.spare3 != VELK_LIGHT_NONE ? velk_light.data[pc.spare3 + VELK_POOL_DEBUG] : VELK_LIGHT_NONE;
     if (coord.x == 0 && coord.y == 0 && light_debug != VELK_LIGHT_NONE) {
-        velk_light_cell_words.data[light_debug + VELK_DEBUG_READ_STAMP] = VELK_GLOBALS.present_counter;
+        velk_light.data[light_debug + VELK_DEBUG_READ_STAMP] = VELK_GLOBALS.present_counter;
     }
 
     vec2 uv = (vec2(coord) + 0.5) / vec2(float(pc.width), float(pc.height));
@@ -221,7 +220,7 @@ void main()
         }
 #endif
         // Counted, for the log: a lit pixel whose light is not traced yet.
-        if (!points && pc.spare3 != VELK_LIGHT_NONE) atomicAdd(velk_light_cell_words.data[pc.spare3 + VELK_POOL_UNTRACED_PIXELS], 1u);
+        if (!points && pc.spare3 != VELK_LIGHT_NONE) atomicAdd(velk_light.data[pc.spare3 + VELK_POOL_UNTRACED_PIXELS], 1u);
         // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
         // each light their softening spread over its penumbra, in place of what the points keep.
         uint shadow_base = floatBitsToUint(pc.cam_pos.w);
@@ -246,7 +245,7 @@ void main()
                     if (velk_light_strength(velk_light_at(pc.lights_base + i), world_pos) > 0.0) ++pending;
                 }
             }
-            if (pending != 0u) atomicAdd(velk_light_cell_words.data[light_debug + VELK_DEBUG_PENDING], pending);
+            if (pending != 0u) atomicAdd(velk_light.data[light_debug + VELK_DEBUG_PENDING], pending);
         }
 #endif
 
@@ -302,7 +301,7 @@ void main()
         // it read it, as one record can cover the screen and its word is then read by them all.
         uint kept = VELK_LIGHT_NONE;
         if (radiance != VELK_LIGHT_NONE && (keeps || !probed || sure < 1.0)) {
-            kept = atomicOr(velk_light_cell_words.data[radiance], 0u);
+            kept = atomicOr(velk_light.data[radiance], 0u);
         }
         if (!probed || sure < 1.0) {
             vec3 stand_in = kept != VELK_LIGHT_NONE ? velk_rgb9e5(kept) : env_diffuse;
@@ -329,11 +328,11 @@ void main()
             // keep it, so that it is not made of itself. Pixels of one record race; any of them
             // will do.
             bool first = kept == VELK_LIGHT_NONE;
-            atomicExchange(velk_light_cell_words.data[radiance],
+            atomicExchange(velk_light.data[radiance],
                            velk_pack_rgb9e5(first ? indirect : mix(velk_rgb9e5(kept), indirect, 0.125)));
             if (radiance_dir != VELK_LIGHT_NONE) {
-                vec3 way = first ? N : mix(unpackSnorm4x8(velk_light_cell_words.data[radiance_dir]).xyz, N, 0.125);
-                velk_light_cell_words.data[radiance_dir] = packSnorm4x8(vec4(way, 0.0));
+                vec3 way = first ? N : mix(unpackSnorm4x8(velk_light.data[radiance_dir]).xyz, N, 0.125);
+                velk_light.data[radiance_dir] = packSnorm4x8(vec4(way, 0.0));
             }
         }
 
@@ -358,17 +357,17 @@ void main()
         if (light_debug != VELK_LIGHT_NONE) {
             uint here = uint(coord.x) | (uint(coord.y) << 16u);
             for (uint k = 0u; k < 4u; ++k) {
-                if (velk_light_cell_words.data[light_debug + VELK_DEBUG_READ_PIXELS + k] != here) continue;
+                if (velk_light.data[light_debug + VELK_DEBUG_READ_PIXELS + k] != here) continue;
                 uint at = light_debug + VELK_DEBUG_READ_TERMS + k * VELK_LIGHT_READ_WORDS;
                 vec3 terms[7] = vec3[7](albedo.rgb, direct, indirect, env_diffuse, highlights + F_env * env_specular + area_spec,
                                         area_irr, color);
                 for (uint t = 0u; t < 7u; ++t) {
-                    for (uint c = 0u; c < 3u; ++c) velk_light_cell_words.data[at + t * 3u + c] = floatBitsToUint(terms[t][c]);
+                    for (uint c = 0u; c < 3u; ++c) velk_light.data[at + t * 3u + c] = floatBitsToUint(terms[t][c]);
                 }
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_METALLIC] = floatBitsToUint(metallic);
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_FLAGS] = (points ? 1u : 0u) | (probed ? 2u : 0u)
+                velk_light.data[at + VELK_LIGHT_READ_METALLIC] = floatBitsToUint(metallic);
+                velk_light.data[at + VELK_LIGHT_READ_FLAGS] = (points ? 1u : 0u) | (probed ? 2u : 0u)
                     | (VELK_GLOBALS.present_counter << 8u);
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_MATCH] = floatBitsToUint(match);
+                velk_light.data[at + VELK_LIGHT_READ_MATCH] = floatBitsToUint(match);
 #ifdef VELK_LIGHT_CODES
                 velk_probe_indirect_read(coord, world_pos, N, light_debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS);
 #endif
@@ -376,7 +375,7 @@ void main()
                 velk_light_explain(pc.spare3, velk_pixel_ids(pc.spare4, pc.spare2, coord), velk_pixel_weights(pc.spare4, pc.spare2, coord),
                                    world_pos, position.w, explain);
                 for (uint e = 0u; e < VELK_LIGHT_EXPLAIN_WORDS; ++e) {
-                    velk_light_cell_words.data[at + VELK_LIGHT_READ_EXPLAIN + e] = explain[e];
+                    velk_light.data[at + VELK_LIGHT_READ_EXPLAIN + e] = explain[e];
                 }
                 uint first_light = points ? point_lights[0] : VELK_LIGHT_NONE;
                 float n_dot_l = 0.0;
@@ -386,12 +385,12 @@ void main()
                     vec3 to_light = first.flags.x == 0u ? -first.direction.xyz : first.position.xyz - world_pos;
                     n_dot_l = dot(N, normalize(to_light));
                 }
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT] = first_light;
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 1u] = floatBitsToUint(points ? point_through[0] : -1.0);
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 2u] = floatBitsToUint(n_dot_l);
-                velk_light_cell_words.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 3u] = velk_pixel_ids(pc.spare4, pc.spare2, coord).x;
-                for (uint c = 0u; c < 3u; ++c) velk_light_cell_words.data[at + VELK_LIGHT_READ_HIGHLIGHTS + c] = floatBitsToUint(highlights[c]);
-                for (uint c = 0u; c < 3u; ++c) velk_light_cell_words.data[at + VELK_LIGHT_READ_NORMAL + c] = floatBitsToUint(N[c]);
+                velk_light.data[at + VELK_LIGHT_READ_FIRST_LIGHT] = first_light;
+                velk_light.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 1u] = floatBitsToUint(points ? point_through[0] : -1.0);
+                velk_light.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 2u] = floatBitsToUint(n_dot_l);
+                velk_light.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 3u] = velk_pixel_ids(pc.spare4, pc.spare2, coord).x;
+                for (uint c = 0u; c < 3u; ++c) velk_light.data[at + VELK_LIGHT_READ_HIGHLIGHTS + c] = floatBitsToUint(highlights[c]);
+                for (uint c = 0u; c < 3u; ++c) velk_light.data[at + VELK_LIGHT_READ_NORMAL + c] = floatBitsToUint(N[c]);
             }
         }
     }

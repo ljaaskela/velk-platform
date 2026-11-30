@@ -1,4 +1,3 @@
-#define VELK_LIGHT_WORDS velk_light_cell_words
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_MAP_FACE_GLSL
@@ -7,10 +6,17 @@
 // kLightChangeSmall.
 #define VELK_CHANGE_SMALL 0x40000000u
 
+// Three floats at word `at` of the light arena (the change list), and of the culling arena.
 vec3 velk_change_vec3(uint at)
 {
-    return vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[at]), uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 1u]),
-                uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 2u]));
+    return vec3(uintBitsToFloat(velk_light.data[at]), uintBitsToFloat(velk_light.data[at + 1u]),
+                uintBitsToFloat(velk_light.data[at + 2u]));
+}
+
+vec3 velk_change_culling_vec3(uint at)
+{
+    return vec3(uintBitsToFloat(velk_culling.data[at]), uintBitsToFloat(velk_culling.data[at + 1u]),
+                uintBitsToFloat(velk_culling.data[at + 2u]));
 }
 
 // Whether the way from a sphere at `center` of `radius` to `light` passes through the box from
@@ -61,10 +67,10 @@ uint velk_change_slots(uint changes, vec3 center, float radius, uint slots[VELK_
     }
     uint altered = 0u;
     hard = 0u;
-    uint count = min(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_COUNT], VELK_CHANGES_MAX);
+    uint count = min(velk_light.data[changes + VELK_CHANGE_LIST_COUNT], VELK_CHANGES_MAX);
     for (uint k = 0u; k < count && hard != lit; ++k) {
         uint w = changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS;
-        uint word = VELK_LIGHT_WORDS.data[w + VELK_CHANGE_LIGHT];
+        uint word = velk_light.data[w + VELK_CHANGE_LIGHT];
         uint light = velk_change_light(word);
         if (light != VELK_LIGHT_NONE) {
             uint map = velk_light_map_of(light);
@@ -124,14 +130,14 @@ uint velk_change_stale(uint codes, uint bits)
 // cast it no more rays. True when a slot changed.
 bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slots[VELK_LIGHT_SLOTS])
 {
-    uint count = min(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_COUNT], VELK_CHANGES_MAX);
+    uint count = min(velk_light.data[changes + VELK_CHANGE_LIST_COUNT], VELK_CHANGES_MAX);
     // None chosen: not traced yet, or every light that could reach it was dark when its trace
     // chose. A change that now reaches it has them chosen here, as its trace chooses them, so that
     // a light coming on enters a record that had none.
     if (slots[0] == VELK_LIGHT_NONE) {
         bool reaches = false;
         for (uint k = 0u; k < count && !reaches; ++k) {
-            uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
+            uint light = velk_change_light(velk_light.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
             reaches = light != VELK_LIGHT_NONE && velk_light_strength_sphere(velk_light_at(pc.lights_base + light), center, radius) > 0.0;
         }
         if (!reaches) return false;
@@ -140,7 +146,7 @@ bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slot
     }
     bool entered = false;
     for (uint k = 0u; k < count; ++k) {
-        uint light = velk_change_light(VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
+        uint light = velk_change_light(velk_light.data[changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS + VELK_CHANGE_LIGHT]);
         if (light == VELK_LIGHT_NONE) continue;
         uint tier;
         float value;
@@ -195,17 +201,17 @@ bool velk_change_enters(uint changes, vec3 center, float radius, inout uint slot
 // A one value at `word` traced again on its next listing.
 void velk_change_one(uint word)
 {
-    uint value = VELK_LIGHT_WORDS.data[word];
-    if (value >= VELK_LIGHT_ONE_VALUE && value < VELK_LIGHT_PENDING) atomicAnd(VELK_LIGHT_WORDS.data[word], ~VELK_LIGHT_ONE_TRACED);
+    uint value = velk_light.data[word];
+    if (value >= VELK_LIGHT_ONE_VALUE && value < VELK_LIGHT_PENDING) atomicAnd(velk_light.data[word], ~VELK_LIGHT_ONE_TRACED);
 }
 
 // A coarse light (VELK_PAGE_COARSE) traced again on its next listing, from nothing: no pixel
 // reads it until it is traced, and light left in it would read as seeded (velk_light_seeded).
 void velk_change_coarse(uint word)
 {
-    uint value = VELK_LIGHT_WORDS.data[word];
+    uint value = velk_light.data[word];
     if (value >= VELK_LIGHT_ONE_VALUE && value < VELK_LIGHT_PENDING) {
-        atomicAnd(VELK_LIGHT_WORDS.data[word], ~(VELK_LIGHT_ONE_TRACED | VELK_LIGHT_ONE_SHADE_BITS));
+        atomicAnd(velk_light.data[word], ~(VELK_LIGHT_ONE_TRACED | VELK_LIGHT_ONE_SHADE_BITS));
     }
 }
 
@@ -215,25 +221,25 @@ void velk_change_coarse(uint word)
 // reach, tested as the record was.
 void velk_change_pieces(uint pool, uint changes, uint page)
 {
-    if (page >= VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES] || !velk_light_is_piece(pool, page)) return;
+    if (page >= velk_light.data[pool + VELK_POOL_PAGES] || !velk_light_is_piece(pool, page)) return;
     uint at = velk_light_page(pool, page);
-    uint owner = VELK_LIGHT_WORDS.data[at + VELK_PIECE_OWNER];
-    if ((owner & 0xFFFFFFu) >= VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES]) return;
+    uint owner = velk_light.data[at + VELK_PIECE_OWNER];
+    if ((owner & 0xFFFFFFu) >= velk_light.data[pool + VELK_POOL_PAGES]) return;
     uint first = velk_light_page(pool, owner & 0xFFFFFFu);
     GlobalData g = VELK_GLOBALS;
     uint now = g.present_counter & 0x0FFFFFFFu;
-    if (VELK_LIGHT_WORDS.data[first + VELK_PAGE_TOUCHED] != now) return;
-    uint instance = VELK_LIGHT_WORDS.data[first + VELK_PAGE_INSTANCE];
+    if (velk_light.data[first + VELK_PAGE_TOUCHED] != now) return;
+    uint instance = velk_light.data[first + VELK_PAGE_INSTANCE];
     uint slot = owner >> 24u;
     if (instance == VELK_LIGHT_NONE || slot >= velk_light_pieced(first)) return;
     ElementInstance inst = velk_instances.data[instance];
-    uint cluster = VELK_LIGHT_WORDS.data[first + VELK_PAGE_CLUSTER];
-    uint place = VELK_LIGHT_WORDS.data[at + VELK_PIECE_PLACE];
+    uint cluster = velk_light.data[first + VELK_PAGE_CLUSTER];
+    uint place = velk_light.data[at + VELK_PIECE_PLACE];
     uint n = velk_piece_level(place);
     uint triangle = slot;
-    if (triangle >= VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_TRIANGLES]) return;
-    uint vertex_word = VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_VERTEX];
-    uint first_index = VELK_LIGHT_WORDS.data[first + VELK_PAGE_INDEX] + VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_INDEX];
+    if (triangle >= velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES]) return;
+    uint vertex_word = velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTEX];
+    uint first_index = velk_light.data[first + VELK_PAGE_INDEX] + velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX];
     vec3 v[3];
     for (uint k = 0u; k < 3u; ++k) {
         uint vw = vertex_word + velk_mesh_words.data[first_index + triangle * 3u + k] * VELK_VERTEX3D_WORDS;
@@ -250,19 +256,19 @@ void velk_change_pieces(uint pool, uint changes, uint page)
     vec3 center = (p0 + p1 + p2) / 3.0;
     float radius = max(max(length(p0 - center), length(p1 - center)), length(p2 - center)) * (1.0 + 0.5 / float(n));
     uint slots[VELK_LIGHT_SLOTS];
-    for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s];
+    for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = velk_light.data[first + VELK_PAGE_SLOTS + s];
     uint hard;
     uint altered = velk_change_slots(changes, center, radius, slots, hard);
     if (altered == 0u) return;
     // All its lights, not all by small moves, or all its record's: its points stale, traced from
     // none again. Else those lights due at its points (velk_change_stale), which keep the rest.
-    if ((altered == velk_change_lit(slots) && hard != 0u) || VELK_LIGHT_WORDS.data[first + VELK_PAGE_CHANGED] == now) {
-        VELK_LIGHT_WORDS.data[velk_piece_changed_word(pool, page)] = now;
+    if ((altered == velk_change_lit(slots) && hard != 0u) || velk_light.data[first + VELK_PAGE_CHANGED] == now) {
+        velk_light.data[velk_piece_changed_word(pool, page)] = now;
         return;
     }
     for (uint q = 0u; q < VELK_PIECE_POINTS; ++q) {
         uint bw = velk_light_page_blocker(pool, page, 2u * q);
-        VELK_LIGHT_WORDS.data[bw] = velk_change_stale(VELK_LIGHT_WORDS.data[bw], altered);
+        velk_light.data[bw] = velk_change_stale(velk_light.data[bw], altered);
     }
 }
 
@@ -275,39 +281,42 @@ void main()
         return;
     }
     uint cut_entry = pc.spare1 + VELK_RAY_TOP_HEADER_WORDS + pc.spare2 * VELK_RAY_TOP_CUT_WORDS;
-    uint cut = VELK_LIGHT_WORDS.data[cut_entry + VELK_RAY_TOP_CUT_CUT];
-    uint instances_base = VELK_LIGHT_WORDS.data[cut_entry + VELK_RAY_TOP_CUT_INSTANCES_BASE];
-    uint items_word = VELK_LIGHT_WORDS.data[cut_entry + VELK_RAY_TOP_CUT_ITEMS];
+    uint cut = velk_culling.data[cut_entry + VELK_RAY_TOP_CUT_CUT];
+    uint instances_base = velk_culling.data[cut_entry + VELK_RAY_TOP_CUT_INSTANCES_BASE];
+    uint items_word = velk_culling.data[cut_entry + VELK_RAY_TOP_CUT_ITEMS];
     // A record of the pool a thread, a page a group (64 records): the prelude's groups are 8 by
     // 8. Only those a partition holds.
     uint record;
     uint state;
     uint at;
     if (!velk_cut_live_record(cut, gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex, record, state, at)) return;
-    uint entry = VELK_LIGHT_WORDS.data[record + VELK_RECORD_ENTRY];
-    uint cluster = VELK_LIGHT_WORDS.data[record + VELK_RECORD_CLUSTER];
-    uint slot = VELK_LIGHT_WORDS.data[record + VELK_RECORD_SLOT];
-    uint value = VELK_LIGHT_WORDS.data[record + VELK_RECORD_LIGHT];
-    bool all = VELK_LIGHT_WORDS.data[changes + VELK_CHANGE_LIST_ALL] != 0u;
-    vec3 cam = VELK_GLOBALS.cam_pos.xyz;
+    uint entry = velk_culling.data[record + VELK_RECORD_ENTRY];
+    uint cluster = velk_culling.data[record + VELK_RECORD_CLUSTER];
+    uint slot = velk_culling.data[record + VELK_RECORD_SLOT];
+    bool all = velk_light.data[changes + VELK_CHANGE_LIST_ALL] != 0u;
+    GlobalData g = VELK_GLOBALS;
+    if (!velk_light_tables(g)) return;
+    vec3 cam = g.cam_pos.xyz;
     uint slots[VELK_LIGHT_SLOTS];
 
     // A quad: its light is on the node above it as wide as the light spacing, wherever the
     // camera is, so its node and all above it.
     if (entry == VELK_CUT_QUAD) {
-        vec3 center = velk_change_vec3(cluster + VELK_QUAD_NODE_CENTER) - cam;
-        float radius = max(uintBitsToFloat(VELK_LIGHT_WORDS.data[cluster + VELK_QUAD_NODE_RADIUS]), 0.0);
+        vec3 center = velk_change_culling_vec3(cluster + VELK_QUAD_NODE_CENTER) - cam;
+        float radius = max(uintBitsToFloat(velk_culling.data[cluster + VELK_QUAD_NODE_RADIUS]), 0.0);
         velk_light_slots_at(center, radius, slots);
         if (!all && !velk_change_alters(changes, center, radius, slots)) return;
         uint tree = slot;
         uint i = (cluster - tree) / VELK_QUAD_NODE_WORDS;
         for (uint step = 0u; step < 32u; ++step) {
-            velk_change_one(tree + i * VELK_QUAD_NODE_WORDS + VELK_QUAD_NODE_LIGHT);
+            velk_change_one(velk_node_light(g, tree, tree + i * VELK_QUAD_NODE_WORDS) + VELK_NODE_LIGHT_VALUE);
             if (i == 0u) break;
             i = (i - 1u) / 2u;
         }
         return;
     }
+    uint light_word = velk_record_light(g, record) + VELK_RECORD_LIGHT_VALUE;
+    uint value = velk_light.data[light_word];
     // A patch for rays (its slot a tree's word, not an instance's) or one whose batch words did
     // not carry over: no instance or cluster of its own to look at.
     if (entry == VELK_CUT_RAY_QUAD || entry == VELK_CUT_STALE) return;
@@ -316,7 +325,7 @@ void main()
     bool own_points = false;
     uint first = 0u;
     if (value < VELK_LIGHT_ONE_VALUE) {
-        if (value >= VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES]) return;
+        if (value >= velk_light.data[pool + VELK_POOL_PAGES]) return;
         first = velk_light_page(pool, value);
         own_points = true;
     } else if (value >= VELK_LIGHT_PENDING) {
@@ -325,7 +334,7 @@ void main()
 
     // Where it is: its cluster's own sphere, or a whole mesh's, or an item's instance box.
     uint instance = instances_base + slot;
-    if (items_word != VELK_LIGHT_NONE) instance = VELK_LIGHT_WORDS.data[items_word + slot * VELK_PLAIN_ITEM_WORDS];
+    if (items_word != VELK_LIGHT_NONE) instance = velk_culling.data[items_word + slot * VELK_PLAIN_ITEM_WORDS];
     if (instance == VELK_LIGHT_NONE) return;
     ElementInstance inst = velk_instances.data[instance];
     mat3 to_world = mat3(inst.world_matrix);
@@ -337,15 +346,15 @@ void main()
         radius = 0.5 * length(to_world * inst.size.xyz);
     } else {
         uint sphere = entry != VELK_LIGHT_NONE
-                        ? VELK_LIGHT_WORDS.data[(entry & ~VELK_CUT_FOR_RAYS) + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE
+                        ? velk_culling.data[(entry & ~VELK_CUT_FOR_RAYS) + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE
                         : cluster;
-        local = velk_change_vec3(sphere);
-        radius = uintBitsToFloat(VELK_LIGHT_WORDS.data[sphere + 3u]) * scale;
+        local = velk_change_culling_vec3(sphere);
+        radius = uintBitsToFloat(velk_culling.data[sphere + 3u]) * scale;
     }
     vec3 center = velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, VELK_GLOBALS);
 
     if (own_points) {
-        for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s];
+        for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) slots[s] = velk_light.data[first + VELK_PAGE_SLOTS + s];
     } else {
         velk_light_slots_at(center, radius, slots);
     }
@@ -353,22 +362,22 @@ void main()
     // takes a slot, and all its points are traced again. One values choose theirs as they are read.
     bool entered = own_points && !all && velk_change_enters(changes, center, radius, slots);
     if (entered) {
-        for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s] = slots[s];
+        for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) velk_light.data[first + VELK_PAGE_SLOTS + s] = slots[s];
         // For the log, as the trace's choice counts: the lights it could have.
         uint could[VELK_LIGHT_SLOTS];
         velk_light_slots_at(center, radius, could);
-        atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_SLOT_CHOICES], 1u);
+        atomicAdd(velk_light.data[pool + VELK_POOL_SUM_SLOT_CHOICES], 1u);
         if (g_slots_left_out >= 0.1 * g_slots_strongest && g_slots_left_out > 0.0) {
-            atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_LEFT_OUT_TENTH], 1u);
+            atomicAdd(velk_light.data[pool + VELK_POOL_SUM_LEFT_OUT_TENTH], 1u);
         }
         if (g_slots_left_out >= 0.25 * g_slots_strongest && g_slots_left_out > 0.0) {
-            atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_LEFT_OUT_QUARTER], 1u);
+            atomicAdd(velk_light.data[pool + VELK_POOL_SUM_LEFT_OUT_QUARTER], 1u);
         }
     }
     uint hard = 0u;
     uint altered = all || entered ? velk_change_lit(slots) : velk_change_slots(changes, center, radius, slots, hard);
     if (!all && !entered && altered == 0u) return;
-    atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_CHANGED], 1u);
+    atomicAdd(velk_light.data[pool + VELK_POOL_SUM_CHANGED], 1u);
     uint lit = velk_change_lit(slots);
     if (own_points && !all && !entered && (altered != lit || hard == 0u)) {
         // Some of its lights, or all only by small moves: those due at its vertices' points
@@ -377,12 +386,12 @@ void main()
         // its points are trusted, and a coarse light's rays every frame a light moves would take
         // the budget from them.
         uint now = VELK_GLOBALS.present_counter & 0x0FFFFFFFu;
-        VELK_LIGHT_WORDS.data[first + VELK_PAGE_INSTANCE] = instance;
-        VELK_LIGHT_WORDS.data[first + VELK_PAGE_TOUCHED] = now;
+        velk_light.data[first + VELK_PAGE_INSTANCE] = instance;
+        velk_light.data[first + VELK_PAGE_TOUCHED] = now;
         uint points = velk_light_own_points(first);
         for (uint p = 0u; p < points; ++p) {
             uint bw = velk_light_blocker_word(pool, first, p);
-            VELK_LIGHT_WORDS.data[bw] = velk_change_stale(VELK_LIGHT_WORDS.data[bw], altered);
+            velk_light.data[bw] = velk_change_stale(velk_light.data[bw], altered);
         }
         return;
     }
@@ -396,15 +405,15 @@ void main()
         // which finds its instance here).
         velk_change_coarse(first + VELK_PAGE_COARSE);
         uint now = VELK_GLOBALS.present_counter & 0x0FFFFFFFu;
-        if (all || entered) VELK_LIGHT_WORDS.data[first + VELK_PAGE_RESET] = now;
+        if (all || entered) velk_light.data[first + VELK_PAGE_RESET] = now;
         if (all) {
-            for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s] = VELK_LIGHT_NONE;
+            for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) velk_light.data[first + VELK_PAGE_SLOTS + s] = VELK_LIGHT_NONE;
         } else if (!entered) {
-            VELK_LIGHT_WORDS.data[first + VELK_PAGE_INSTANCE] = instance;
-            VELK_LIGHT_WORDS.data[first + VELK_PAGE_CHANGED] = now;
-            VELK_LIGHT_WORDS.data[first + VELK_PAGE_TOUCHED] = now;
+            velk_light.data[first + VELK_PAGE_INSTANCE] = instance;
+            velk_light.data[first + VELK_PAGE_CHANGED] = now;
+            velk_light.data[first + VELK_PAGE_TOUCHED] = now;
         }
     } else {
-        velk_change_one(record + VELK_RECORD_LIGHT);
+        velk_change_one(light_word);
     }
 }

@@ -245,7 +245,7 @@ public:
         IRenderPass::Ptr reflect_pass;
         uint32_t lighting_shadow_word = 0;  ///< The soft shadows' word the lighting pass was recorded with.
         /// The soft shadows from the points of light (emit_shadow_soft_passes): their words in the
-        /// culling arena (VELK_SHADOW_SOFT_GLSL), for a G-buffer of `shadow_soft_size`, and
+        /// light arena (VELK_SHADOW_SOFT_GLSL), for a G-buffer of `shadow_soft_size`, and
         /// `shadow_soft_word` their first word while the lighting takes them this frame, else
         /// kLightNone.
         ArenaRegion shadow_soft;
@@ -256,21 +256,23 @@ public:
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
         IRenderPass::Ptr partition_bounds_pass;
-        /// The light header in the culling arena, whose word 18 is where the light grid is.
+        /// The light header in the light arena, whose word 18 is where the light grid is.
         /// See CELLS_HEADER.
         ArenaRegion light_header;
         /// The lights by where they reach, rebuilt each frame. See VELK_LIGHT_GRID_GLSL.
         ArenaRegion light_grid;
         IRenderPass::Ptr visibility_resolve_pass;
         /// Clusters whose triangles are too small on screen for the hardware, drawn in
-        /// compute: their list, with room for one a pixel (kTinyHeaderWords), and a word a
-        /// pixel for the depth compute drew, followed by every pixel's ids as the resolve
-        /// leaves them, two words a pixel (velk_pixel_ids). All in the culling arena.
+        /// compute: their list, with room for one a pixel (kTinyHeaderWords), in the culling
+        /// arena.
         ArenaRegion tiny_list;
         uint32_t tiny_capacity = 0;
         /// With 64-bit buffer atomics, compute raster's 64-bit word a pixel, cleared after each
-        /// frame (instance_tiny_draw_one_pass_src). Not there for the two dispatches.
+        /// frame (instance_tiny_draw_one_pass_src), in the pixels arena
+        /// (IRenderBackend::kGlobalPixels). Not there for the two dispatches.
         ArenaRegion tiny_wide;
+        /// A word a pixel for the depth compute drew, followed by every pixel's record as the
+        /// resolve leaves it (velk_pixel_ids, velk_pixel_weights), in the pixels arena.
         ArenaRegion pixel_words;
         uvec2 pixel_words_size{0, 0};
         IRenderPass::Ptr tiny_pass;
@@ -287,6 +289,28 @@ public:
         IRenderPass::Ptr depth_pyramid_pass;
         IRenderPass::Ptr depth_pyramid_compute_pass;  ///< Built again with compute raster's pixels.
         InstanceCullPass instance_cull;
+
+        /// The light of the kept cut's records (light_claim_src), in the light arena; each frame
+        /// its pages no record names are freed (emit_light_records_pass).
+        LightPool light_pool;
+        /// The light of the kept cut's records by place (VELK_RECORD_LIGHT), made again with the
+        /// cut: its entries, and the cut it was made for.
+        ArenaRegion record_light;
+        uint32_t record_light_entries = 0;
+        uint32_t record_light_cut = 0xFFFFFFFFu;
+        /// The light of the quad trees' nodes (VELK_NODE_LIGHT): its entries, and the partition
+        /// table entries it has a seen generation for.
+        ArenaRegion node_light;
+        uint32_t node_light_entries = 0;
+        uint32_t node_light_partitions = 0;
+        /// Whether the pool and both tables are there: the light's passes run only then.
+        bool light_ready = false;
+        /// The light's pass after the culling's (emit_light_records_pass), and what it was
+        /// recorded with.
+        IRenderPass::Ptr light_records_pass;
+        uint32_t light_records_recorded[10] = {};
+        IGpuBuffer* light_records_buffer = nullptr;
+        size_t light_records_buffer_size = 0;
 
         /// Cached lighting (compute + blit) pass. Rebuilt only when `lighting_dirty` is set
         /// by `on_render_state_changed` (camera / batch / lights change), by gbuffer /
@@ -343,18 +367,34 @@ private:
     /// the lighting that also counts the pixels' lights still waiting for their points' rays.
     IGpuPipeline::Ptr ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads, bool maps);
 
-    /// Allocates the screen probes' words, the pixel words, compute raster's list and the render
-    /// tests' in the culling arena, for a frame of @p size. From reserve.
+    /// Allocates the light changes and the screen probes' words in the light arena, the pixel
+    /// words in the pixels arena, compute raster's list in the culling arena and the render
+    /// tests' in the debug arena, for a frame of @p size. From reserve.
     void ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size);
     /// Makes the soft shadows' words (ViewState::shadow_soft) for a view of @p size with a light
-    /// that has a size, in reserve: growing the culling arena while passes are emitted would leave
+    /// that has a size, in reserve: growing the light arena while passes are emitted would leave
     /// those recorded before naming the old buffer.
     void ensure_shadow_soft(ViewState& vs, const RenderView& render_view, FrameContext& ctx, uvec2 size);
-    /// Builds the grid of lights by where they reach and writes it to the culling arena,
+    /// Builds the grid of lights by where they reach and writes it to the light arena,
     /// growing its region as needed. From reserve. See VELK_LIGHT_GRID_GLSL.
     void build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
     /// The depth pyramid's region in the depth pyramid arena, for a frame of @p size. From reserve.
     void ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 size);
+    /// The light pool and the light of the kept cut's records and of the quad trees' nodes, in
+    /// the light arena: made, grown or made again as the cut and the scene's trees ask. From
+    /// reserve, after the culling's.
+    void reserve_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
+    /// Tells the view's shaders where its records and their light, and its nodes' light, are
+    /// (FrameGlobals::record_pool, record_light, node_light), in its globals and its chooser's.
+    void publish_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
+    /// The light's pass after the culling's: the nodes' light of quad trees built or numbered
+    /// again started over (light_node_reset_src), each place the cut wrote given its light from
+    /// the record it was (light_carry_src), then the pages the records name marked
+    /// (light_mark_src), the pieces kept (light_pieces_src) and the rest freed (light_sweep_src).
+    void emit_light_records_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
+                                 uint32_t cull_globals);
+    /// The view's light pool's word for the passes, kLightNone while the light is not ready.
+    static uint32_t light_pool_word(const ViewState& vs);
 
     IRenderTextureGroup* ensure_gbuffer(ViewState& vs, int width, int height,
                                         FrameContext& ctx, IRenderGraph& graph);
@@ -377,7 +417,7 @@ private:
                               bool second_phase);
     void emit_visibility_resolve_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     void emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRenderGraph& graph, float tiny_pixels);
-    /// Where the pixels' ids start in the culling arena: see ViewState::pixel_words.
+    /// Where the pixels' ids start in the pixels arena: see ViewState::pixel_words.
     static uint32_t pixel_ids_word(const ViewState& vs);
     /// Builds the depth pyramid from the hardware's depth, or with @p with_compute from that and
     /// what compute raster drew, before the resolve clears it.

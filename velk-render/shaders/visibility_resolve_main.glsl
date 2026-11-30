@@ -9,12 +9,13 @@ layout(set = 0, binding = 0) uniform usampler2D velk_textures_uint[];
 #define RESOLVE_MATERIAL pc.env.z
 #define RESOLVE_EMISSIVE pc.env.w
 #define RESOLVE_SPECULAR pc.more.x
-// The resolve has no lights, so their count carries the word of the depth plane that compute raster drew to, a word a pixel
+// The resolve has no lights, so their count carries the word of the depth plane in the pixels arena that compute raster drew to, a word a pixel
 // (instance_tiny_draw_src). After it come the pixels' ids, two words a pixel
 // (velk_pixel_ids): compute raster's where it drew, the hardware's written here elsewhere.
 #define RESOLVE_TINY pc.light_count
 
-layout(set = 1, binding = 16, std430) buffer ResolveWords { uint data[]; } resolve_words;
+// The pixel words, which the RT prelude makes writable (VELK_PIXELS_WRITE).
+#velk_include VELK_ARENA_PIXELS_GLSL
 #velk_include VELK_ARENA_DEBUG_GLSL
 
 // Where the view ray through a point of the screen, in pixels, meets a triangle's plane. A
@@ -78,14 +79,14 @@ void main()
     if (inside) {
         uint pixel_index = uint(coord.y) * RESOLVE_WIDTH + uint(coord.x);
         ids_at = RESOLVE_TINY + RESOLVE_WIDTH * RESOLVE_HEIGHT + pixel_index * VELK_PIXEL_RECORD_WORDS;
-        bool tiny = resolve_words.data[RESOLVE_TINY + pixel_index] != 0u;
+        bool tiny = velk_pixels.data[RESOLVE_TINY + pixel_index] != 0u;
         if (tiny) {
-            resolve_words.data[RESOLVE_TINY + pixel_index] = 0u;
-            ids = uvec2(resolve_words.data[ids_at], resolve_words.data[ids_at + 1u]);
+            velk_pixels.data[RESOLVE_TINY + pixel_index] = 0u;
+            ids = uvec2(velk_pixels.data[ids_at], velk_pixels.data[ids_at + 1u]);
         } else {
             ids = texelFetch(velk_textures_uint[nonuniformEXT(RESOLVE_IDS)], coord, 0).xy;
-            resolve_words.data[ids_at] = ids.x;
-            resolve_words.data[ids_at + 1u] = ids.y;
+            velk_pixels.data[ids_at] = ids.x;
+            velk_pixels.data[ids_at + 1u] = ids.y;
         }
 #ifdef VELK_TRACE
         // The culling's trace (InstanceCullPass::trace, in the debug arena), at its pixel: which
@@ -165,8 +166,8 @@ void main()
         // (velk_pixel_weights), and the triangle's longest edge.
         vec3 b = clamp(weights, 0.0, 1.0);
         b /= max(b.x + b.y + b.z, 1e-6);
-        resolve_words.data[ids_at + 2u] = floatBitsToUint(b.y);
-        resolve_words.data[ids_at + 3u] = floatBitsToUint(b.z);
+        velk_pixels.data[ids_at + 2u] = floatBitsToUint(b.y);
+        velk_pixels.data[ids_at + 3u] = floatBitsToUint(b.z);
         vec3 e3 = v2.rel - v1.rel;
         tri_size = sqrt(max(max(dot(e1, e1), dot(e2, e2)), dot(e3, e3)));
 

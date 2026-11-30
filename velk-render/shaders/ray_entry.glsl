@@ -1,17 +1,17 @@
 void velk_store_box(uint at, vec3 lo, vec3 hi)
 {
-    cull_words.data[at] = floatBitsToUint(lo.x);
-    cull_words.data[at + 1u] = floatBitsToUint(lo.y);
-    cull_words.data[at + 2u] = floatBitsToUint(lo.z);
-    cull_words.data[at + 3u] = floatBitsToUint(hi.x);
-    cull_words.data[at + 4u] = floatBitsToUint(hi.y);
-    cull_words.data[at + 5u] = floatBitsToUint(hi.z);
+    velk_culling.data[at] = floatBitsToUint(lo.x);
+    velk_culling.data[at + 1u] = floatBitsToUint(lo.y);
+    velk_culling.data[at + 2u] = floatBitsToUint(lo.z);
+    velk_culling.data[at + 3u] = floatBitsToUint(hi.x);
+    velk_culling.data[at + 4u] = floatBitsToUint(hi.y);
+    velk_culling.data[at + 5u] = floatBitsToUint(hi.z);
 }
 
 vec3 velk_load_vec3(uint at)
 {
-    return vec3(uintBitsToFloat(cull_words.data[at]), uintBitsToFloat(cull_words.data[at + 1u]),
-                uintBitsToFloat(cull_words.data[at + 2u]));
+    return vec3(uintBitsToFloat(velk_culling.data[at]), uintBitsToFloat(velk_culling.data[at + 1u]),
+                uintBitsToFloat(velk_culling.data[at + 2u]));
 }
 
 // Writes the ray list entry at word `at` for the record at pool place `place`: the place and
@@ -20,7 +20,7 @@ void velk_write_ray_entry(uint at, uint place)
 {
     vec3 rlo, rhi;
     velk_cut_record_box(velk_cut_record_word(pc.cut_word, place), pc.instances_base, pc.items_word, pc.pad, rlo, rhi);
-    cull_words.data[at + VELK_CUT_RAY_INDEX] = place;
+    velk_culling.data[at + VELK_CUT_RAY_INDEX] = place;
     velk_store_box(at + VELK_CUT_RAY_MIN, rlo, rhi);
 }
 

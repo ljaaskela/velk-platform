@@ -187,8 +187,11 @@ target_include_directories(velk_render
 # GLSL built into the library: each source in shaders/ becomes a header defining it as a string
 # literal macro, VELK_<NAME>_GLSL, which the frame headers include as <velk-render/glsl/<name>.inc>.
 set(VELK_RENDER_GLSL_SOURCES
+    shaders/arena_culling.glsl
     shaders/arena_debug.glsl
     shaders/arena_depth_pyramid.glsl
+    shaders/arena_light.glsl
+    shaders/arena_pixels.glsl
     shaders/chooser_frustum_compute.glsl
     shaders/cut.glsl
     shaders/cut_box.glsl
@@ -228,6 +231,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_add.glsl
     shaders/light_area.glsl
     shaders/light_blocker_codes.glsl
+    shaders/light_carry.glsl
     shaders/light_changes_main.glsl
     shaders/light_claim.glsl
     shaders/light_claim_blended.glsl
@@ -242,6 +246,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_grid_only.glsl
     shaders/light_list.glsl
     shaders/light_mark.glsl
+    shaders/light_node_reset.glsl
     shaders/light_one_values.glsl
     shaders/light_piece_grid.glsl
     shaders/light_piece_way.glsl
@@ -256,6 +261,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_search.glsl
     shaders/light_slots.glsl
     shaders/light_sweep.glsl
+    shaders/light_tables.glsl
     shaders/light_trace_args.glsl
     shaders/light_trace_common.glsl
     shaders/light_trace_main.glsl

@@ -1,4 +1,5 @@
 #version 450
+#define VELK_LIGHT_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -12,7 +13,6 @@ struct LightInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer LightInstances { LightInstance data[]; } light_instances;
-layout(set = 1, binding = 16, std430) buffer LightWords { uint data[]; } light_words;
 
 layout(push_constant) uniform PC {
     uint ids_word;
@@ -24,8 +24,6 @@ layout(push_constant) uniform PC {
     uint position_id;  // the G-buffer's positions, with each triangle's longest edge
     uint mode;    // 0 the screen's pixels; after the search, 1 the dispatch of 2, which claims again
 } pc;
-
-#define VELK_LIGHT_WORDS light_words
 
 uvec2 g_coord;  // the thread's pixel
 // Claiming again after the search (mode 2): what is listed then, and nothing put on the search or
@@ -81,9 +79,9 @@ void velk_light_replay_later()
 {
     if (g_light_replay || g_replay_listed) return;
     g_replay_listed = true;
-    uint at = atomicAdd(light_words.data[pc.pool_word + VELK_POOL_REPLAY], 1u);
+    uint at = atomicAdd(velk_light.data[pc.pool_word + VELK_POOL_REPLAY], 1u);
     if (at >= VELK_LIGHT_REPLAY_CAPACITY) return;
-    light_words.data[light_words.data[pc.pool_word + VELK_POOL_REPLAY_WORD] + at] = (g_coord.y << 16u) | g_coord.x;
+    velk_light.data[velk_light.data[pc.pool_word + VELK_POOL_REPLAY_WORD] + at] = (g_coord.y << 16u) | g_coord.x;
 }
 
 // Claims the pixel at `coord` as the screen's pixels are claimed.
@@ -108,25 +106,25 @@ void main()
         // The dispatch that claims again: the pixels listed, or the screen when they were past the
         // list's room, then the blended fragments listed, as far as their room.
         if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u) return;
-        uint listed = light_words.data[pool + VELK_POOL_REPLAY];
+        uint listed = velk_light.data[pool + VELK_POOL_REPLAY];
         bool full = listed > VELK_LIGHT_REPLAY_CAPACITY;
         uint pixels = full ? pc.width * pc.height : listed;
-        uint asked = light_words.data[pool + VELK_POOL_REPLAY_BLENDED];
+        uint asked = velk_light.data[pool + VELK_POOL_REPLAY_BLENDED];
         uint fragments = min(asked, VELK_LIGHT_REPLAY_BLENDED_CAPACITY);
         uint groups = (pixels + fragments + 63u) / 64u;
-        light_words.data[pool + VELK_POOL_REPLAY_ARGS] = min(groups, VELK_REPLAY_ROW);
-        light_words.data[pool + VELK_POOL_REPLAY_ARGS + 1u] = (groups + VELK_REPLAY_ROW - 1u) / VELK_REPLAY_ROW;
-        light_words.data[pool + VELK_POOL_REPLAY_ARGS + 2u] = 1u;
-        light_words.data[pool + VELK_POOL_SUM_REPLAY] += pixels;
-        light_words.data[pool + VELK_POOL_SUM_REPLAY + 1u] += fragments;
-        light_words.data[pool + VELK_POOL_SUM_REPLAY + 2u] += full ? 1u : 0u;
-        light_words.data[pool + VELK_POOL_SUM_REPLAY + 3u] += asked - fragments;
+        velk_light.data[pool + VELK_POOL_REPLAY_ARGS] = min(groups, VELK_REPLAY_ROW);
+        velk_light.data[pool + VELK_POOL_REPLAY_ARGS + 1u] = (groups + VELK_REPLAY_ROW - 1u) / VELK_REPLAY_ROW;
+        velk_light.data[pool + VELK_POOL_REPLAY_ARGS + 2u] = 1u;
+        velk_light.data[pool + VELK_POOL_SUM_REPLAY] += pixels;
+        velk_light.data[pool + VELK_POOL_SUM_REPLAY + 1u] += fragments;
+        velk_light.data[pool + VELK_POOL_SUM_REPLAY + 2u] += full ? 1u : 0u;
+        velk_light.data[pool + VELK_POOL_SUM_REPLAY + 3u] += asked - fragments;
         return;
     }
     if (pc.mode == 2u) {
         g_light_replay = true;
         uint index = (gl_WorkGroupID.y * VELK_REPLAY_ROW + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
-        uint listed = light_words.data[pool + VELK_POOL_REPLAY];
+        uint listed = velk_light.data[pool + VELK_POOL_REPLAY];
         bool full = listed > VELK_LIGHT_REPLAY_CAPACITY;
         uint pixels = full ? pc.width * pc.height : listed;
         if (index < pixels) {
@@ -134,21 +132,21 @@ void main()
             if (full) {
                 coord = uvec2(index % pc.width, index / pc.width);
             } else {
-                uint packed = light_words.data[light_words.data[pool + VELK_POOL_REPLAY_WORD] + index];
+                uint packed = velk_light.data[velk_light.data[pool + VELK_POOL_REPLAY_WORD] + index];
                 coord = uvec2(packed & 0xFFFFu, packed >> 16u);
             }
             if (coord.x < pc.width && coord.y < pc.height) velk_claim_pixel(coord);
             return;
         }
         uint fragment = index - pixels;
-        if (fragment >= min(light_words.data[pool + VELK_POOL_REPLAY_BLENDED], VELK_LIGHT_REPLAY_BLENDED_CAPACITY)) return;
-        uint at = light_words.data[pool + VELK_POOL_REPLAY_BLENDED_WORD] + fragment * VELK_LIGHT_REPLAY_BLENDED_WORDS;
-        uvec2 ids = uvec2(light_words.data[at], light_words.data[at + 1u]);
+        if (fragment >= min(velk_light.data[pool + VELK_POOL_REPLAY_BLENDED], VELK_LIGHT_REPLAY_BLENDED_CAPACITY)) return;
+        uint at = velk_light.data[pool + VELK_POOL_REPLAY_BLENDED_WORD] + fragment * VELK_LIGHT_REPLAY_BLENDED_WORDS;
+        uvec2 ids = uvec2(velk_light.data[at], velk_light.data[at + 1u]);
         g_replay_blended = true;
-        g_replay_weights = vec3(uintBitsToFloat(light_words.data[at + 2u]), uintBitsToFloat(light_words.data[at + 3u]),
-                                uintBitsToFloat(light_words.data[at + 4u]));
-        g_replay_longest = uintBitsToFloat(light_words.data[at + 5u]);
-        g_replay_distance = uintBitsToFloat(light_words.data[at + 6u]);
+        g_replay_weights = vec3(uintBitsToFloat(velk_light.data[at + 2u]), uintBitsToFloat(velk_light.data[at + 3u]),
+                                uintBitsToFloat(velk_light.data[at + 4u]));
+        g_replay_longest = uintBitsToFloat(velk_light.data[at + 5u]);
+        g_replay_distance = uintBitsToFloat(velk_light.data[at + 6u]);
         VelkDrawData d = velk_draw_data.data[velk_ids_draw(ids)];
         uint record = velk_ids_record(d, ids);
         if (record == VELK_NO_RECORD) return;
@@ -157,7 +155,7 @@ void main()
     }
     uvec2 coord = gl_GlobalInvocationID.xy;
     // The scene's lights, for what the next frame's mark lists (light_mark_src).
-    if (coord.x == 0u && coord.y == 0u) light_words.data[pool + VELK_POOL_LIGHTS] = pc.lights;
+    if (coord.x == 0u && coord.y == 0u) velk_light.data[pool + VELK_POOL_LIGHTS] = pc.lights;
     if (coord.x >= pc.width || coord.y >= pc.height) return;
     velk_claim_pixel(coord);
 }

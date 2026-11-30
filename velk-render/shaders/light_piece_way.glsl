@@ -32,8 +32,8 @@ VelkLightRoot velk_light_root_of(uint first, uint t, vec3 b, float tri_size)
     r.size = tri_size;
     uint pieced = velk_light_pieced(first);
     if (pieced == 0u) return r;
-    uint cluster = VELK_LIGHT_WORDS.data[first + VELK_PAGE_CLUSTER];
-    if (t >= VELK_LIGHT_WORDS.data[cluster + VELK_LOD_CLUSTER_TRIANGLES]) return r;
+    uint cluster = velk_light.data[first + VELK_PAGE_CLUSTER];
+    if (t >= velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES]) return r;
     if (t >= pieced) return r;
     r.slot = t;
     return r;
@@ -45,7 +45,7 @@ VelkLightRoot velk_light_root_of(uint first, uint t, vec3 b, float tri_size)
 // `root_px` pixels across.
 VelkPieceWay velk_piece_way(uint pool, uint root, vec3 b, float tri_px, VelkLightRoot r, float root_px, float light_pixels)
 {
-    uint pages = VELK_LIGHT_WORDS.data[pool + VELK_POOL_PAGES];
+    uint pages = velk_light.data[pool + VELK_POOL_PAGES];
     VelkPieceWay w;
     w.piece = VELK_PIECE_VERTICES;
     w.depth = 0u;
@@ -59,7 +59,7 @@ VelkPieceWay velk_piece_way(uint pool, uint root, vec3 b, float tri_px, VelkLigh
     w.coarse_at = b;
     w.coarse_spacing = tri_px;
     if (root >= pages || tri_px <= light_pixels) return w;
-    w.root_level = velk_piece_level(VELK_LIGHT_WORDS.data[velk_light_page(pool, root) + VELK_PIECE_PLACE]);
+    w.root_level = velk_piece_level(velk_light.data[velk_light_page(pool, root) + VELK_PIECE_PLACE]);
     w.parent = VELK_PIECE_VERTICES;
     w.piece = root;
     w.at = r.at;
@@ -74,7 +74,7 @@ VelkPieceWay velk_piece_way(uint pool, uint root, vec3 b, float tri_px, VelkLigh
         if (w.spacing <= light_pixels || w.depth >= VELK_PIECE_DEEPEST) break;
         vec3 l = w.at;
         uint k = velk_piece_step(l);
-        uint child = VELK_LIGHT_WORDS.data[velk_light_page(pool, w.piece) + VELK_PIECE_CHILDREN + k];
+        uint child = velk_light.data[velk_light_page(pool, w.piece) + VELK_PIECE_CHILDREN + k];
         if (child >= pages) break;
         w.parent = w.piece;
         w.parent_at = w.at;
@@ -124,7 +124,7 @@ void velk_piece_around(uint pool, uint page, vec3 l, out uint words[3], out vec3
 {
     uvec2 places[3];
     uint first = velk_light_page(pool, page);
-    uint place = VELK_LIGHT_WORDS.data[first + VELK_PIECE_PLACE];
+    uint place = velk_light.data[first + VELK_PIECE_PLACE];
     velk_light_around(velk_piece_level(place), l, places, weights);
     for (uint k = 0u; k < 3u; ++k) words[k] = first + 2u * velk_piece_point(places[k].x, places[k].y);
 }
@@ -133,7 +133,7 @@ void velk_piece_around(uint pool, uint page, vec3 l, out uint words[3], out vec3
 // kept within its vertices.
 uint velk_way_vertex(uint first, uint corner)
 {
-    return min(corner, max(VELK_LIGHT_WORDS.data[first + VELK_PAGE_VERTICES], 1u) - 1u);
+    return min(corner, max(velk_light.data[first + VELK_PAGE_VERTICES], 1u) - 1u);
 }
 
 // The three points around weights `l` of level `page` of a pixel's way down (VelkPieceWay) and
@@ -179,19 +179,19 @@ uint velk_way_cell(uint pool, uint first, uvec3 corners, VelkPieceWay way, bool 
     // The record's lights, 4 bits each: a point's blocker code 0 under one is a light due.
     uint lit = 0u;
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-        if (VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s] != VELK_LIGHT_NONE) lit |= 15u << (4u * s);
+        if (velk_light.data[first + VELK_PAGE_SLOTS + s] != VELK_LIGHT_NONE) lit |= 15u << (4u * s);
     }
     for (uint k = 0u; k < 3u; ++k) {
-        uint s = VELK_LIGHT_WORDS.data[words[k]];
+        uint s = velk_light.data[words[k]];
         if (s == VELK_LIGHT_NONE) return 0u;
         if (fresh) {
-            uint codes = VELK_LIGHT_WORDS.data[velk_way_blocker(pool, first, corners, way.coarse, k, words[k])];
+            uint codes = velk_light.data[velk_way_blocker(pool, first, corners, way.coarse, k, words[k])];
             for (uint l = 0u; l < VELK_LIGHT_SLOTS; ++l) {
                 if (((lit >> (4u * l)) & 15u) != 0u && ((codes >> (4u * l)) & 15u) == VELK_LIGHT_BLOCKER_DUE) return 0u;
             }
         }
         uint piece = way.coarse == VELK_PIECE_VERTICES ? VELK_LIGHT_NONE : way.coarse;
-        bool old = velk_light_point_traces(pool, first, piece, VELK_LIGHT_WORDS.data[words[k] + 1u]) == 0u;
+        bool old = velk_light_point_traces(pool, first, piece, velk_light.data[words[k] + 1u]) == 0u;
         if (fresh && old) return 0u;
         stale = stale || old;
         if (k == 0u) shade = s;
@@ -201,7 +201,7 @@ uint velk_way_cell(uint pool, uint first, uvec3 corners, VelkPieceWay way, bool 
     if (!same || shade != (shade & 0x11111111u) * 15u) return 2u;
     if (fresh || !stale || way.coarse == VELK_PIECE_VERTICES) return 1u;
     uint at = velk_light_page(pool, way.coarse);
-    uint place = VELK_LIGHT_WORDS.data[at + VELK_PIECE_PLACE];
+    uint place = velk_light.data[at + VELK_PIECE_PLACE];
     uint n = velk_piece_level(place);
     uvec2 places[3];
     velk_light_around(n, way.coarse_at, places, w);
@@ -212,7 +212,7 @@ uint velk_way_cell(uint pool, uint first, uvec3 corners, VelkPieceWay way, bool 
             ivec2 q = ivec2(places[k]) + kAround[a];
             if (q.x < 0 || q.y < 0 || q.x + q.y > int(n)) continue;
             uint p = velk_piece_point(uint(q.x), uint(q.y));
-            uint s = VELK_LIGHT_WORDS.data[at + 2u * p];
+            uint s = velk_light.data[at + 2u * p];
             if (s != VELK_LIGHT_NONE && s != shade) return 2u;
         }
     }
@@ -234,5 +234,5 @@ void velk_way_stop_at_coarse(inout VelkPieceWay w)
 // The first page of the record whose triangle the piece at page `page` is in.
 uint velk_piece_record(uint pool, uint page)
 {
-    return VELK_LIGHT_WORDS.data[velk_light_page(pool, page) + VELK_PIECE_OWNER] & 0xFFFFFFu;
+    return velk_light.data[velk_light_page(pool, page) + VELK_PIECE_OWNER] & 0xFFFFFFu;
 }

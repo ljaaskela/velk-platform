@@ -12,12 +12,12 @@ namespace velk::impl {
  */
 inline constexpr string_view mesh_deform_prefix_src = R"(
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
 
 layout(set = 1, binding = 14, std430) buffer DeformVertices { uint data[]; } deform_vertices;
-layout(set = 1, binding = 16, std430) buffer DeformWords { uint data[]; } deform_words;
 
 layout(push_constant) uniform PC {
     uint rest_word;
@@ -28,7 +28,7 @@ layout(push_constant) uniform PC {
 
 float rest_word(uint base, uint i)
 {
-    return uintBitsToFloat(deform_words.data[base + i]);
+    return uintBitsToFloat(velk_culling.data[base + i]);
 }
 
 )";
@@ -48,12 +48,12 @@ void main()
     rest.tangent = vec4(rest_word(base, 8u), rest_word(base, 9u), rest_word(base, 10u), rest_word(base, 11u));
 
     uint t = pc.table_word;
-    vec4 params = vec4(uintBitsToFloat(deform_words.data[t]), uintBitsToFloat(deform_words.data[t + 1u]),
-                       uintBitsToFloat(deform_words.data[t + 2u]), uintBitsToFloat(deform_words.data[t + 3u]));
+    vec4 params = vec4(uintBitsToFloat(velk_culling.data[t]), uintBitsToFloat(velk_culling.data[t + 1u]),
+                       uintBitsToFloat(velk_culling.data[t + 2u]), uintBitsToFloat(velk_culling.data[t + 3u]));
     VelkVertex3D v = velk_mesh_deform(rest, index, params);
 
-    if (length(v.position - rest.position) > uintBitsToFloat(deform_words.data[t + 4u])) {
-        atomicAdd(deform_words.data[t + 5u], 1u);
+    if (length(v.position - rest.position) > uintBitsToFloat(velk_culling.data[t + 4u])) {
+        atomicAdd(velk_culling.data[t + 5u], 1u);
     }
 
     uint out_base = pc.vertex_word + index * VELK_VERTEX3D_WORDS;
@@ -82,6 +82,7 @@ void main()
  */
 inline constexpr string_view mesh_refit_src = R"(
 #version 450
+#define VELK_CULLING_COHERENT
 #include "velk.glsl"
 
 layout(local_size_x = 16) in;
@@ -89,7 +90,6 @@ layout(local_size_x = 16) in;
 layout(set = 1, binding = 12, std430) coherent buffer RefitNodes { VelkMeshNode data[]; } refit_nodes;
 layout(set = 1, binding = 13, std430) buffer RefitClusterWords { uint data[]; } refit_cluster_words;
 layout(set = 1, binding = 14, std430) readonly buffer RefitVertices { uint data[]; } refit_vertices;
-layout(set = 1, binding = 16, std430) coherent buffer RefitWords { uint data[]; } refit_words;
 
 layout(push_constant) uniform PC {
     uint node_base;
@@ -110,8 +110,8 @@ void main()
     uint leaf_index = gl_GlobalInvocationID.x;
     if (leaf_index >= pc.leaf_count) return;
 
-    uint leaf = pc.word_base + refit_words.data[pc.leaf_word + leaf_index * 2u];
-    uint link = refit_words.data[pc.leaf_word + leaf_index * 2u + 1u];
+    uint leaf = pc.word_base + velk_culling.data[pc.leaf_word + leaf_index * 2u];
+    uint link = velk_culling.data[pc.leaf_word + leaf_index * 2u + 1u];
     uint first_triangle = refit_cluster_words.data[leaf];
     uint counts = refit_cluster_words.data[leaf + 1u];
     uint triangle_count = counts & 0xFFFFu;
@@ -145,7 +145,7 @@ void main()
             refit_nodes.data[parent].c = vec4(lo.z, hi);
         }
         memoryBarrierBuffer();
-        if (atomicAdd(refit_words.data[pc.counter_word + (link >> 1u)], 1u) == 0u) return;
+        if (atomicAdd(velk_culling.data[pc.counter_word + (link >> 1u)], 1u) == 0u) return;
         memoryBarrierBuffer();
 
         VelkMeshNode node = refit_nodes.data[parent];
@@ -155,7 +155,7 @@ void main()
         vec3 right_max = node.c.yzw;
         lo = min(left_min, right_min);
         hi = max(left_max, right_max);
-        link = refit_words.data[pc.parent_word + (link >> 1u)];
+        link = velk_culling.data[pc.parent_word + (link >> 1u)];
     }
 }
 )";

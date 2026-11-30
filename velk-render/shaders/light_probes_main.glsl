@@ -1,6 +1,3 @@
-layout(set = 1, binding = 16, std430) buffer ProbeWords { uint data[]; } probe_words;
-#define VELK_LIGHT_WORDS probe_words
-#define velk_light_cell_words probe_words
 #define CELLS_HEADER pc.env.z
 #velk_include VELK_LIGHT_POOL_GLSL
 #define VELK_PROBE_PIXELS 16u
@@ -46,10 +43,10 @@ uint velk_probe_read_block(uvec2 square)
     return 0xFFFFFFFFu;
 #endif
     if (pc.shapes_base == 0xFFFFFFFFu) return 0xFFFFFFFFu;
-    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
     if (debug == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     for (uint k = 0u; k < 4u; ++k) {
-        uint pixel = probe_words.data[debug + VELK_DEBUG_READ_PIXELS + k];
+        uint pixel = velk_light.data[debug + VELK_DEBUG_READ_PIXELS + k];
         if (pixel == 0xFFFFFFFFu) continue;
         if ((pixel & 0xFFFFu) / VELK_PROBE_PIXELS == square.x && (pixel >> 16u) / VELK_PROBE_PIXELS == square.y) {
             return debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS;
@@ -66,10 +63,10 @@ void velk_probe_read_raw(uvec2 square, vec3 e, uint how, uint samples)
     return;
 #endif
     if (pc.shapes_base == 0xFFFFFFFFu) return;
-    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
     if (debug == 0xFFFFFFFFu) return;
     for (uint k = 0u; k < 4u; ++k) {
-        uint pixel = probe_words.data[debug + VELK_DEBUG_READ_PIXELS + k];
+        uint pixel = velk_light.data[debug + VELK_DEBUG_READ_PIXELS + k];
         if (pixel == 0xFFFFFFFFu) continue;
         vec2 place = (vec2(float(pixel & 0xFFFFu), float(pixel >> 16u)) + 0.5 - (float(VELK_PROBE_PIXELS) * 0.5 + 0.5))
                    / float(VELK_PROBE_PIXELS);
@@ -77,8 +74,8 @@ void velk_probe_read_raw(uvec2 square, vec3 e, uint how, uint samples)
         if (abs(d.x) > 1 || abs(d.y) > 1) continue;
         uint q = uint((d.y + 1) * 3 + (d.x + 1));
         uint block = debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS + VELK_PROBE_READ_RAW;
-        probe_words.data[block + q] = floatBitsToUint(dot(e, vec3(0.2126, 0.7152, 0.0722)));
-        probe_words.data[block + 9u + q] = how | (samples << 8u);
+        velk_light.data[block + q] = floatBitsToUint(dot(e, vec3(0.2126, 0.7152, 0.0722)));
+        velk_light.data[block + 9u + q] = how | (samples << 8u);
     }
 }
 
@@ -88,11 +85,11 @@ uint velk_probe_trace_block(uvec2 square, uint cell, bool add)
 {
     uint own = velk_probe_read_block(square);
     if (own != 0xFFFFFFFFu || !add || cell == 0xFFFFFFFFu) return own;
-    uint debug = probe_words.data[pc.shapes_base + VELK_POOL_DEBUG];
+    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
     for (uint k = 0u; k < 4u; ++k) {
         uint block = debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS;
-        if (probe_words.data[block + VELK_PROBE_READ_DECIDE] == VELK_GLOBALS.present_counter
-            && probe_words.data[block + VELK_PROBE_READ_DECIDE + 5u] == cell) {
+        if (velk_light.data[block + VELK_PROBE_READ_DECIDE] == VELK_GLOBALS.present_counter
+            && velk_light.data[block + VELK_PROBE_READ_DECIDE + 5u] == cell) {
             return block;
         }
     }
@@ -110,27 +107,27 @@ uint velk_light_grid_hash(ivec3 cube)
 uint velk_light_grid_count(vec3 world_at, out uint first)
 {
     first = 0u;
-    uint grid = probe_words.data[CELLS_HEADER + 18u];
+    uint grid = velk_light.data[CELLS_HEADER + 18u];
     if (grid == 0xFFFFFFFFu) return pc.light_count;
-    uint buckets = probe_words.data[grid];
-    float size = uintBitsToFloat(probe_words.data[grid + 1u]);
-    uint everywhere = probe_words.data[grid + 2u];
+    uint buckets = velk_light.data[grid];
+    float size = uintBitsToFloat(velk_light.data[grid + 1u]);
+    uint everywhere = velk_light.data[grid + 2u];
     uint b = grid + 4u + everywhere + (velk_light_grid_hash(ivec3(floor(world_at / size))) & (buckets - 1u)) * 2u;
-    uint count = probe_words.data[b + 1u];
-    if (count != 0u) first = grid + probe_words.data[b];
+    uint count = velk_light.data[b + 1u];
+    if (count != 0u) first = grid + velk_light.data[b];
     return everywhere + count;
 }
 float velk_light_grid_cell_size()
 {
-    uint grid = probe_words.data[CELLS_HEADER + 18u];
-    return grid == 0xFFFFFFFFu ? 0.0 : uintBitsToFloat(probe_words.data[grid + 1u]);
+    uint grid = velk_light.data[CELLS_HEADER + 18u];
+    return grid == 0xFFFFFFFFu ? 0.0 : uintBitsToFloat(velk_light.data[grid + 1u]);
 }
 uint velk_light_grid_at(uint first, uint k)
 {
-    uint grid = probe_words.data[CELLS_HEADER + 18u];
+    uint grid = velk_light.data[CELLS_HEADER + 18u];
     if (grid == 0xFFFFFFFFu) return k;
-    uint everywhere = probe_words.data[grid + 2u];
-    return k < everywhere ? probe_words.data[grid + 4u + k] : probe_words.data[first + k - everywhere];
+    uint everywhere = velk_light.data[grid + 2u];
+    return k < everywhere ? velk_light.data[grid + 4u + k] : velk_light.data[first + k - everywhere];
 }
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_ADD_GLSL
@@ -235,7 +232,7 @@ void velk_walk_counts_flush(uint lane, uint word)
 {
     if (lane >= 6u || pc.shapes_base == 0xFFFFFFFFu || s_walk[lane] == 0u) return;
     uint count = lane == 0u || lane == 2u ? s_walk[lane] : (s_walk[lane] + 15u) / 16u;
-    atomicAdd(probe_words.data[pc.shapes_base + word + lane], count);
+    atomicAdd(velk_light.data[pc.shapes_base + word + lane], count);
 }
 // A probe's rays alone, its cell read without rays, or its rays added to its cell.
 #define VELK_CELL_OWN 0u
@@ -253,15 +250,15 @@ bool velk_cell_changed(uint changes, vec3 pos, int level)
     if (changes == 0xFFFFFFFFu) return false;
     vec3 cam = VELK_GLOBALS.cam_pos.xyz;
     uint bit = 1u << uint(clamp(level + 3, 0, 31));
-    uint count = min(probe_words.data[changes + VELK_CHANGE_LIST_COUNT], 128u);
+    uint count = min(velk_light.data[changes + VELK_CHANGE_LIST_COUNT], 128u);
     for (uint k = 0u; k < count; ++k) {
         uint w = changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS;
-        if ((probe_words.data[w + VELK_CHANGE_WAKES] & bit) == 0u) continue;
-        vec3 lo = vec3(uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MIN]), uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MIN + 1u]),
-                       uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MIN + 2u])) - cam;
-        vec3 hi = vec3(uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MAX]), uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MAX + 1u]),
-                       uintBitsToFloat(probe_words.data[w + VELK_CHANGE_MAX + 2u])) - cam;
-        uint word = probe_words.data[w + VELK_CHANGE_LIGHT];
+        if ((velk_light.data[w + VELK_CHANGE_WAKES] & bit) == 0u) continue;
+        vec3 lo = vec3(uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MIN]), uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MIN + 1u]),
+                       uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MIN + 2u])) - cam;
+        vec3 hi = vec3(uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MAX]), uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MAX + 1u]),
+                       uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MAX + 2u])) - cam;
+        uint word = velk_light.data[w + VELK_CHANGE_LIGHT];
         if (word != 0xFFFFFFFFu) {
             // Its light, without the small move's mark (kLightChangeSmall).
             float range = velk_light_at(pc.lights_base + (word & ~0x40000000u)).params.x;
@@ -298,7 +295,7 @@ vec3 velk_probe_light(uint index, vec3 at, vec3 n, float stand_in, vec3 to_viewe
 }
 
 // Where a hit at `at` keeps its light: the word of its light, of its radiance and of the way the
-// pixels that gave that face (a record's only; a quad faces one way), and the place its one
+// pixels that gave that face (a record's only; a quad faces one way), in the light arena, and the place its one
 // value's lights are chosen at. Its record's, at the hit; for a quad, the node as wide as
 // kLightPixels over it, at the node's centre, as the lighting pass finds it. All VELK_LIGHT_NONE
 // for none. `ask` is whether a hit may ask for its one value to be traced (velk_probe_ask): a
@@ -312,32 +309,35 @@ void velk_probe_hit_words(RayHit hit, vec3 at, out uint light, out uint radiance
     center = at;
     radius = 0.0;
     ask = false;
-    if (hit.record == VELK_NO_RECORD) return;
-    uint entry = probe_words.data[hit.record + VELK_RECORD_ENTRY];
+    GlobalData g = VELK_GLOBALS;
+    // Without the light's tables (light_pool_layout.h) there is no light kept.
+    if (hit.record == VELK_NO_RECORD || !velk_light_tables(g)) return;
+    uint entry = velk_culling.data[hit.record + VELK_RECORD_ENTRY];
     if (entry == VELK_CUT_QUAD) {
-        GlobalData g = VELK_GLOBALS;
         mat4 vp = g.view_projection;
         float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
-        uint node = velk_light_quad_node(probe_words.data[hit.record + VELK_RECORD_QUAD_TREE],
-                                         probe_words.data[hit.record + VELK_RECORD_QUAD_NODE], g.cam_pos.xyz, pixels_per_unit,
-                                         VELK_LIGHT_PIXELS);
-        light = node + VELK_QUAD_NODE_LIGHT;
-        radiance = node + VELK_QUAD_NODE_RADIANCE;
-        center = vec3(uintBitsToFloat(probe_words.data[node + VELK_QUAD_NODE_CENTER]),
-                      uintBitsToFloat(probe_words.data[node + VELK_QUAD_NODE_CENTER + 1u]),
-                      uintBitsToFloat(probe_words.data[node + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
-        radius = max(uintBitsToFloat(probe_words.data[node + VELK_QUAD_NODE_RADIUS]), 0.0);
+        uint tree = velk_culling.data[hit.record + VELK_RECORD_QUAD_TREE];
+        uint node = velk_light_quad_node(tree, velk_culling.data[hit.record + VELK_RECORD_QUAD_NODE], g.cam_pos.xyz,
+                                         pixels_per_unit, VELK_LIGHT_PIXELS);
+        uint node_light = velk_node_light(g, tree, node);
+        light = node_light + VELK_NODE_LIGHT_VALUE;
+        radiance = node_light + VELK_NODE_LIGHT_RADIANCE;
+        center = vec3(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER]),
+                      uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 1u]),
+                      uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
+        radius = max(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_RADIUS]), 0.0);
         ask = true;
         return;
     }
     if (entry == VELK_CUT_RAY_QUAD || entry == VELK_CUT_STALE) return;
-    light = hit.record + VELK_RECORD_LIGHT;
+    uint record_light = velk_record_light(g, hit.record);
+    light = record_light + VELK_RECORD_LIGHT_VALUE;
     // A one value's lights are chosen for its record's sphere, as its trace chose them.
     if (hit.instance != 0xFFFFFFFFu) velk_light_one_sphere(hit.record, velk_instances.data[hit.instance], center, radius);
     // Kept indirect light only on a cluster, which bounds it (velk_light_direct).
     if (entry != 0xFFFFFFFFu) {
-        radiance = hit.record + VELK_RECORD_RADIANCE;
-        radiance_dir = hit.record + VELK_RECORD_RADIANCE_DIR;
+        radiance = record_light + VELK_RECORD_LIGHT_RADIANCE;
+        radiance_dir = record_light + VELK_RECORD_LIGHT_RADIANCE_DIR;
     }
     ask = true;
 }
@@ -347,13 +347,13 @@ void velk_probe_hit_words(RayHit hit, vec3 at, out uint light, out uint radiance
 // (light_mark_src). Light with pages, or being given them, is left as it is.
 void velk_probe_ask(uint word)
 {
-    uint value = probe_words.data[word];
+    uint value = velk_light.data[word];
     if (value == VELK_LIGHT_NONE) {
-        atomicCompSwap(probe_words.data[word], VELK_LIGHT_NONE, VELK_LIGHT_ONE_VALUE | VELK_LIGHT_ONE_ASKED);
+        atomicCompSwap(velk_light.data[word], VELK_LIGHT_NONE, VELK_LIGHT_ONE_VALUE | VELK_LIGHT_ONE_ASKED);
         return;
     }
     if (value < VELK_LIGHT_ONE_VALUE || value >= VELK_LIGHT_PENDING) return;
-    if ((value & (VELK_LIGHT_ONE_TRACED | VELK_LIGHT_ONE_ASKED)) == 0u) atomicOr(probe_words.data[word], VELK_LIGHT_ONE_ASKED);
+    if ((value & (VELK_LIGHT_ONE_TRACED | VELK_LIGHT_ONE_ASKED)) == 0u) atomicOr(velk_light.data[word], VELK_LIGHT_ONE_ASKED);
 }
 
 // The direct light a surface at `at`, facing `n`, gets as its light points there say, for a hit
@@ -369,7 +369,7 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, float radius, vec3 at
     g_probe_top = 0.0;
     g_probe_top_map = 0u;
     if (word == VELK_LIGHT_NONE || pool == 0xFFFFFFFFu) return vec3(0.0);
-    uint value = probe_words.data[word];
+    uint value = velk_light.data[word];
     if (value >= VELK_LIGHT_PENDING) return vec3(0.0);
     uint lights[VELK_LIGHT_SLOTS];
     vec2 sums[VELK_LIGHT_SLOTS];
@@ -381,7 +381,7 @@ vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, float radius, vec3 at
         if ((value & VELK_LIGHT_ONE_TRACED) == 0u) return vec3(0.0);
         velk_light_add_one(value, center, radius, lights, sums);
     } else {
-        if (value >= probe_words.data[pool + VELK_POOL_PAGES] || hit.corners.x == VELK_NO_CORNERS) return vec3(0.0);
+        if (value >= velk_light.data[pool + VELK_POOL_PAGES] || hit.corners.x == VELK_NO_CORNERS) return vec3(0.0);
         vec3 b = vec3(1.0 - hit.weights.x - hit.weights.y, hit.weights.x, hit.weights.y);
         // Where the hit knows its triangle: down its pieces to the deepest whose points around
         // it are traced and fresh (velk_light_add_points). Else its triangle's corners.
@@ -474,7 +474,7 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
         vec2 p = (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(width), float(height));
         if (all(greaterThanEqual(p, vec2(0.0))) && p.x < float(width) && p.y < float(height)) {
             uint before = was_store + ((uint(p.y) / VELK_PROBE_PIXELS) * across + uint(p.x) / VELK_PROBE_PIXELS) * VELK_PROBE_WORDS;
-            if (uintBitsToFloat(probe_words.data[before + VELK_PROBE_FRAMES]) > 0.0) {
+            if (uintBitsToFloat(velk_light.data[before + VELK_PROBE_FRAMES]) > 0.0) {
                 vec3 then_pos = velk_probe_position(before) - g.cam_moved;
                 vec3 then_n = velk_probe_normal(before);
                 if (dot(then_n, n) > 0.9 && abs(dot(then_n, at - then_pos)) < 0.05 * length(at) + 1e-3) {
@@ -485,8 +485,8 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
         }
     }
     if (radiance != VELK_LIGHT_NONE) {
-        uint kept = probe_words.data[radiance];
-        bool facing = radiance_dir == VELK_LIGHT_NONE || dot(n, unpackSnorm4x8(probe_words.data[radiance_dir]).xyz) > 0.5;
+        uint kept = velk_light.data[radiance];
+        bool facing = radiance_dir == VELK_LIGHT_NONE || dot(n, unpackSnorm4x8(velk_light.data[radiance_dir]).xyz) > 0.5;
         if (kept != VELK_LIGHT_NONE && facing) {
             g_probe_source = 3u;
             return velk_rgb9e5(kept);
@@ -550,7 +550,7 @@ void velk_probes_decide(uint probe)
     vec3 pos;
     vec3 n;
     if (!velk_probe_place(square, width, height, pos, n)) {
-        for (uint w = 0u; w < VELK_PROBE_WORDS; ++w) probe_words.data[raw + w] = 0u;
+        for (uint w = 0u; w < VELK_PROBE_WORDS; ++w) velk_light.data[raw + w] = 0u;
         velk_probe_read_raw(square, vec3(0.0), 3u, 0u);
         return;
     }
@@ -568,52 +568,52 @@ void velk_probes_decide(uint probe)
         cell = velk_cell_find(pc.more.x, key, check, claimed);
         if (cell != 0xFFFFFFFFu) {
             uint now = VELK_GLOBALS.present_counter;
-            probe_words.data[cell + VELK_CELL_READ] = now;
-            uint samples = claimed ? 0u : probe_words.data[cell + VELK_CELL_SAMPLES];
-            uint updated = probe_words.data[cell + VELK_CELL_UPDATED];
+            velk_light.data[cell + VELK_CELL_READ] = now;
+            uint samples = claimed ? 0u : velk_light.data[cell + VELK_CELL_SAMPLES];
+            uint updated = velk_light.data[cell + VELK_CELL_UPDATED];
             bool woken = updated < pc.more.y || velk_cell_changed(pc.more.z, pos, level);
             had = woken ? min(samples, VELK_CELL_WOKEN) : samples;
             cell_samples = samples;
             cell_woken = woken;
             if (samples >= VELK_CELL_SETTLED && !woken) {
                 mode = VELK_CELL_READ_ONLY;
-            } else if (updated != now && atomicCompSwap(probe_words.data[cell + VELK_CELL_UPDATED], updated, now) == updated) {
+            } else if (updated != now && atomicCompSwap(velk_light.data[cell + VELK_CELL_UPDATED], updated, now) == updated) {
                 mode = VELK_CELL_ADD;
             } else if (samples > 0u) {
                 mode = VELK_CELL_READ_ONLY;
             }
             if (woken && samples >= VELK_CELL_SETTLED && pc.shapes_base != 0xFFFFFFFFu) {
-                atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + 3u], 1u);
+                atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + 3u], 1u);
             }
         }
     }
     if (pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
     }
     uint read_block = velk_probe_read_block(square);
     if (read_block != 0xFFFFFFFFu) {
         uint d = read_block + VELK_PROBE_READ_DECIDE;
-        probe_words.data[d] = VELK_GLOBALS.present_counter;
-        probe_words.data[d + 1u] = mode;
-        probe_words.data[d + 2u] = cell_samples;
-        probe_words.data[d + 3u] = cell_woken ? 1u : 0u;
-        probe_words.data[d + 4u] = had;
-        probe_words.data[d + 5u] = cell;
+        velk_light.data[d] = VELK_GLOBALS.present_counter;
+        velk_light.data[d + 1u] = mode;
+        velk_light.data[d + 2u] = cell_samples;
+        velk_light.data[d + 3u] = cell_woken ? 1u : 0u;
+        velk_light.data[d + 4u] = had;
+        velk_light.data[d + 5u] = cell;
     }
     if (mode == VELK_CELL_READ_ONLY) {
         VelkProbeLight cell_light = velk_probe_read(cell + VELK_CELL_LIGHT);
-        uint read_samples = max(probe_words.data[cell + VELK_CELL_SAMPLES], 1u);
+        uint read_samples = max(velk_light.data[cell + VELK_CELL_SAMPLES], 1u);
         velk_probe_write(raw, cell_light, pos, velk_cell_normal(cell), float(read_samples));
         velk_probe_read_raw(square, cell_light.e, 1u, read_samples);
         return;
     }
     uint list = pc.more.w & 0x7FFFFFFFu;
-    uint slot = atomicAdd(probe_words.data[list + VELK_PROBE_LIST_COUNT], 1u);
-    if (slot % 4u == 0u) atomicAdd(probe_words.data[list + VELK_PROBE_LIST_ARGS], 1u);
+    uint slot = atomicAdd(velk_light.data[list + VELK_PROBE_LIST_COUNT], 1u);
+    if (slot % 4u == 0u) atomicAdd(velk_light.data[list + VELK_PROBE_LIST_ARGS], 1u);
     uint e = list + VELK_PROBE_LIST_ENTRIES + slot * 2u;
-    probe_words.data[e] = probe | (cell_woken ? VELK_PROBE_LIST_WOKEN : 0u) | (min(had, 127u) << 24u)
+    velk_light.data[e] = probe | (cell_woken ? VELK_PROBE_LIST_WOKEN : 0u) | (min(had, 127u) << 24u)
                         | (mode == VELK_CELL_ADD ? VELK_PROBE_LIST_ADD : 0u);
-    probe_words.data[e + 1u] = cell;
+    velk_light.data[e + 1u] = cell;
 }
 
 // The trace: four probes of the list a group of 16 threads, a ray a thread, each probe's light
@@ -624,7 +624,7 @@ void velk_probes_decide(uint probe)
 // VELK_PROBE_EMISSION_FLOOR. Scene light, so that it follows the scene and not the exposure.
 float velk_probe_emission_ceiling(uint list)
 {
-    float mean = uintBitsToFloat(probe_words.data[list + VELK_PROBE_LIST_MEAN]);
+    float mean = uintBitsToFloat(velk_light.data[list + VELK_PROBE_LIST_MEAN]);
     return max(VELK_PROBE_EMISSION_TIMES * mean, VELK_PROBE_EMISSION_FLOOR);
 }
 
@@ -637,9 +637,9 @@ void velk_probes_trace(uint lane)
     uint local = lane / VELK_PROBE_RAYS;
     uint ray = lane % VELK_PROBE_RAYS;
     uint slot = gl_WorkGroupID.x * 4u + local;
-    bool live = slot < probe_words.data[list + VELK_PROBE_LIST_COUNT];
-    uint entry = live ? probe_words.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u] : 0u;
-    uint cell = live ? probe_words.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u + 1u] : 0xFFFFFFFFu;
+    bool live = slot < velk_light.data[list + VELK_PROBE_LIST_COUNT];
+    uint entry = live ? velk_light.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u] : 0u;
+    uint cell = live ? velk_light.data[list + VELK_PROBE_LIST_ENTRIES + slot * 2u + 1u] : 0xFFFFFFFFu;
     uint probe = entry & VELK_PROBE_LIST_INDEX;
     bool woken = (entry & VELK_PROBE_LIST_WOKEN) != 0u;
     uint had = (entry >> 24u) & 0x7Fu;
@@ -718,18 +718,18 @@ void velk_probes_trace(uint lane)
     }
     if (read_block != 0xFFFFFFFFu) {
         uint r = read_block + VELK_PROBE_READ_RAYS + ray * VELK_PROBE_READ_RAY_WORDS;
-        probe_words.data[r] = read_flags;
-        probe_words.data[r + 1u] = floatBitsToUint(read_t);
+        velk_light.data[r] = read_flags;
+        velk_light.data[r + 1u] = floatBitsToUint(read_t);
         for (uint c = 0u; c < 3u; ++c) {
-            probe_words.data[r + 2u + c] = floatBitsToUint(read_emission[c]);
-            probe_words.data[r + 5u + c] = floatBitsToUint(read_direct[c]);
-            probe_words.data[r + 8u + c] = floatBitsToUint(read_indirect[c]);
+            velk_light.data[r + 2u + c] = floatBitsToUint(read_emission[c]);
+            velk_light.data[r + 5u + c] = floatBitsToUint(read_direct[c]);
+            velk_light.data[r + 8u + c] = floatBitsToUint(read_indirect[c]);
         }
-        probe_words.data[r + 11u] = g_probe_top_light;
-        probe_words.data[r + 12u] = floatBitsToUint(g_probe_top);
+        velk_light.data[r + 11u] = g_probe_top_light;
+        velk_light.data[r + 12u] = floatBitsToUint(g_probe_top);
         float far_from = g_probe_top_light != 0xFFFFFFFFu ? length(velk_light_at(pc.lights_base + g_probe_top_light).position.xyz - read_at) : 0.0;
-        probe_words.data[r + 13u] = floatBitsToUint(far_from);
-        probe_words.data[r + 14u] = g_probe_top_map;
+        velk_light.data[r + 13u] = floatBitsToUint(far_from);
+        velk_light.data[r + 14u] = g_probe_top_map;
     }
     s_light[lane] = light;
     s_dir[lane] = dir;
@@ -739,13 +739,13 @@ void velk_probes_trace(uint lane)
     // written once.
     if (velk_ray_deepest > 0) atomicMax(s_deepest, uint(velk_ray_deepest));
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
     }
     memoryBarrierShared();
     barrier();
     velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_PROBES);
     if (lane == 0u && pc.shapes_base != 0xFFFFFFFFu && s_deepest > 0u) {
-        atomicMax(probe_words.data[pc.shapes_base + VELK_POOL_DEEPEST_PROBES], s_deepest);
+        atomicMax(velk_light.data[pc.shapes_base + VELK_POOL_DEEPEST_PROBES], s_deepest);
     }
     if (!live || ray != 0u) return;
 
@@ -773,21 +773,21 @@ void velk_probes_trace(uint lane)
     float found = 0.0;
     for (uint k = 0u; k < VELK_PROBE_RAYS; ++k) found += s_uncapped[lane + k];
     found = min(found / float(VELK_PROBE_RAYS), VELK_PROBE_SUM_MOST);
-    atomicAdd(probe_words.data[list + VELK_PROBE_LIST_SUM], uint(found * VELK_PROBE_SUM_SCALE + 0.5));
-    atomicAdd(probe_words.data[list + VELK_PROBE_LIST_SUMMED], 1u);
+    atomicAdd(velk_light.data[list + VELK_PROBE_LIST_SUM], uint(found * VELK_PROBE_SUM_SCALE + 0.5));
+    atomicAdd(velk_light.data[list + VELK_PROBE_LIST_SUMMED], 1u);
     p.r = 1.5 * p.e.r * n + p.r * (4.0 / float(VELK_PROBE_RAYS));
     p.g = 1.5 * p.e.g * n + p.g * (4.0 / float(VELK_PROBE_RAYS));
     p.b = 1.5 * p.e.b * n + p.b * (4.0 / float(VELK_PROBE_RAYS));
     if (read_block != 0xFFFFFFFFu) {
         uint t = read_block + VELK_PROBE_READ_TRACE;
-        probe_words.data[t] = g.present_counter;
-        probe_words.data[t + 1u] = add ? 1u : 0u;
-        probe_words.data[t + 2u] = had;
-        probe_words.data[t + 3u] = cell;
+        velk_light.data[t] = g.present_counter;
+        velk_light.data[t + 1u] = add ? 1u : 0u;
+        velk_light.data[t + 2u] = had;
+        velk_light.data[t + 3u] = cell;
         vec3 before = add && had > 0u ? velk_probe_read(cell + VELK_CELL_LIGHT).e : vec3(0.0);
-        for (uint c = 0u; c < 3u; ++c) probe_words.data[t + 4u + c] = floatBitsToUint(before[c]);
-        probe_words.data[t + 10u] = probe;
-        probe_words.data[t + 11u] = floatBitsToUint(ceiling);
+        for (uint c = 0u; c < 3u; ++c) velk_light.data[t + 4u + c] = floatBitsToUint(before[c]);
+        velk_light.data[t + 10u] = probe;
+        velk_light.data[t + 11u] = floatBitsToUint(ceiling);
     }
     if (add) {
         // Into its cell, at the cell's normal: the mean of all the rays it holds, up to
@@ -812,23 +812,23 @@ void velk_probes_trace(uint lane)
             p.g = mix(c.g, p.g, w);
             p.b = mix(c.b, p.b, w);
         } else {
-            probe_words.data[cell + VELK_CELL_NORMAL] = velk_probe_oct_encode(cn);
+            velk_light.data[cell + VELK_CELL_NORMAL] = velk_probe_oct_encode(cn);
         }
         velk_probe_write_light(cell + VELK_CELL_LIGHT, p);
         memoryBarrierBuffer();
         uint samples = min(had + 1u, VELK_CELL_SETTLED);
-        probe_words.data[cell + VELK_CELL_SAMPLES] = samples;
+        velk_light.data[cell + VELK_CELL_SAMPLES] = samples;
         velk_probe_write(raw, p, pos, cn, float(samples));
         velk_probe_read_raw(square, p.e, 2u, samples);
         if (read_block != 0xFFFFFFFFu) {
-            for (uint c = 0u; c < 3u; ++c) probe_words.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
+            for (uint c = 0u; c < 3u; ++c) velk_light.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
         }
         return;
     }
     velk_probe_write(raw, p, pos, n, 1.0);
     velk_probe_read_raw(square, p.e, 0u, 1u);
     if (read_block != 0xFFFFFFFFu) {
-        for (uint c = 0u; c < 3u; ++c) probe_words.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
+        for (uint c = 0u; c < 3u; ++c) velk_light.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
     }
 }
 
@@ -1090,11 +1090,11 @@ void main()
     barrier();
     if (lane < 7u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
         uint word = lane < 6u ? VELK_POOL_SUM_REFLECT + lane : VELK_POOL_SUM_REFLECT_SCREEN;
-        atomicAdd(probe_words.data[pc.shapes_base + word], s_reflect[lane]);
+        atomicAdd(velk_light.data[pc.shapes_base + word], s_reflect[lane]);
     }
     velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_REFLECT);
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(probe_words.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
     }
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {

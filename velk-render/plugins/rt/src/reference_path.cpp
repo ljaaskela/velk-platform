@@ -63,7 +63,7 @@ IGpuPipeline::Ptr ReferencePath::ensure_pipeline(FrameContext& ctx)
     if (auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0})) {
         return found;
     }
-    const string source = compose_rt_compute(*ctx.snippets, rt_reference_main_src);
+    const string source = compose_rt_compute(*ctx.snippets, rt_reference_main_src, {});
     return ctx.render_ctx->pipelines().compile_compute(string_view(source), key);
 }
 
@@ -140,8 +140,11 @@ void ReferencePath::build_passes(IViewEntry& entry, const RenderView& render_vie
     // materials known, which the pipeline below is composed with.
     if (render_view.batches) {
         const FrameResolveContext resolve_ctx = ctx.make_resolve_context();
+        CutDrawWords cut_words = instance_cut_draw_words(vs.instance_cull);
         write_draw_data(*render_view.batches, *ctx.resources, default_streams(*ctx.render_ctx), render_view.view_globals_base,
-                        ctx.snippets, &resolve_ctx);
+                        ctx.snippets, &resolve_ctx, &cut_words);
+        // Culling writes the draw record words the records name.
+        publish_draw_links(vs.instance_cull, cut_words, ctx);
     }
 
     auto pipeline = ensure_pipeline(ctx);

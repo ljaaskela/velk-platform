@@ -58,8 +58,9 @@ struct BatchBufferLayout
 inline constexpr uint32_t kCullChosenHeaderWords = kChosenListRecords;
 inline constexpr uint32_t kCullChosenRecordWords = kChosenEnd;
 /// A cluster draw entry's words, kClusterEntryWords of them, are VELK_CLUSTER_ENTRY in
-/// cull_layout.h. Its draw data record (kClusterEntryDrawWord) is written when the draw is
-/// emitted, so that tiny clusters can name it too.
+/// cull_layout.h. Its draw data record (kClusterEntryDrawWord) is written by the culling
+/// (publish_draw_links) once the draw emission wrote the batch's header, so that rays and tiny
+/// clusters can name it.
 
 /**
  * @brief What GPU culling needs to know about a batch. Batches with the same @c key

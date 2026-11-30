@@ -27,8 +27,8 @@ Code that does not follow these rules yet is being moved under them; new code fo
 
 The build checks:
 
-- `IGpuResourceManager::shared_arena(slot, owner, ...)` is the only way to an arena, and a slot has one owner: a second owner gets null and an error. Other subsystems take a slot's buffer with `shared_buffer(slot)`, which cannot allocate.
-- `tools/check_set1_bindings.cmake` fails the build when slots 16 to 21 of set 1 are declared outside the places `tools/set1_bindings.txt` allows: a subsystem's include, or a `legacy` file not moved yet. Legacy lines are only removed, never added.
+- `IGpuResourceManager::shared_arena(slot, owner, ...)` is the only way to an arena, and a slot has one owner: a second owner gets null and an error. Other subsystems take a slot's buffer with `shared_buffer(slot)`, which cannot allocate, and its arena with `shared_view(slot)`, a const arena they can read on the CPU and take the buffer of, but cannot allocate from or write.
+- `tools/check_set1_bindings.cmake` fails the build when slots 16 to 20 of set 1 are declared anywhere but the subsystem include `tools/set1_bindings.txt` names for each slot.
 
 ## Review
 

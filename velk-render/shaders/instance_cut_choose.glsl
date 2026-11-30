@@ -1,4 +1,5 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 64) in;
@@ -12,7 +13,6 @@ struct CullInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer CullInstances { CullInstance data[]; } cull_instances;
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 layout(set = 1, binding = 12, std430) readonly buffer LodNodes { uint data[]; } lod_nodes;
 
 layout(push_constant) uniform PC {
@@ -47,7 +47,7 @@ uint g_state;
 uint g_table;     // the word of the partition's page table in the current one, while writing
 bool g_writing;
 uint g_at;        // its place in the partition's page table where this thread's next record goes, while writing
-bool g_takeover;  // writing records that take over the light of the old ones that were the same
+bool g_takeover;  // writing records that look for the old ones that were the same (velk_carry)
 uint g_took;      // how many did
 bool g_no_rays;   // the records being made are of a member in a patch for rays (VELK_CUT_RAY_QUAD)
 // The partition's quad tree (kQuadNodeWords), or none, its leaves, and this member's leaf.
@@ -96,8 +96,8 @@ uint velk_takeover_hash(uint entry, uint cluster, uint slot)
 // same place (VELK_LOD_CLUSTER).
 uint velk_takeover_mark(uint entry, uint cluster, bool own)
 {
-    uint word = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS;
-    return cull_words.data[word + (own ? VELK_LOD_CLUSTER_OWN_MARK : VELK_LOD_CLUSTER_MARK)];
+    uint word = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS;
+    return velk_culling.data[word + (own ? VELK_LOD_CLUSTER_OWN_MARK : VELK_LOD_CLUSTER_MARK)];
 }
 
 // A takeover table key for the old records made from group `mark`, apart from the records' own.
@@ -111,10 +111,10 @@ void velk_takeover_insert(uint table, uint mask, uint stamp, uint h, uint was)
 {
     for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
         uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        uint seen = cull_words.data[s + VELK_TAKEOVER_FRAME];
+        uint seen = velk_culling.data[s + VELK_TAKEOVER_FRAME];
         if (seen == stamp) continue;
-        if (atomicCompSwap(cull_words.data[s + VELK_TAKEOVER_FRAME], seen, stamp) == seen) {
-            cull_words.data[s + VELK_TAKEOVER_RECORD] = was;
+        if (atomicCompSwap(velk_culling.data[s + VELK_TAKEOVER_FRAME], seen, stamp) == seen) {
+            velk_culling.data[s + VELK_TAKEOVER_RECORD] = was;
             return;
         }
     }
@@ -125,12 +125,12 @@ void velk_takeover_insert(uint table, uint mask, uint stamp, uint h, uint was)
 // for those of finer detail to find their light (velk_takeover_parent).
 void velk_takeover_put(uint cut, uint was)
 {
-    uint table = cull_words.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = cull_words.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = cull_words.data[cut + VELK_CUT_TAKEOVER_FRAME];
-    uint entry = cull_words.data[was + VELK_RECORD_ENTRY];
-    uint cluster = cull_words.data[was + VELK_RECORD_CLUSTER];
-    uint slot = cull_words.data[was + VELK_RECORD_SLOT];
+    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
+    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
+    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
+    uint entry = velk_culling.data[was + VELK_RECORD_ENTRY];
+    uint cluster = velk_culling.data[was + VELK_RECORD_CLUSTER];
+    uint slot = velk_culling.data[was + VELK_RECORD_SLOT];
     velk_takeover_insert(table, mask, stamp, velk_takeover_hash(entry, cluster, slot), was);
     if (entry < VELK_CUT_FOR_RAYS) {
         uint mark = velk_takeover_mark(entry, cluster, false);
@@ -145,26 +145,26 @@ uint velk_takeover_parent(uint cut, uint entry, uint cluster, uint slot)
 {
     uint own = velk_takeover_mark(entry, cluster, true);
     if (own == 0xFFFFFFFFu) return 0xFFFFFFFFu;
-    uint table = cull_words.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = cull_words.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = cull_words.data[cut + VELK_CUT_TAKEOVER_FRAME];
-    uint clusters = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE];
+    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
+    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
+    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
+    uint clusters = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE];
     uint sphere = clusters + cluster * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-    vec3 at = vec3(uintBitsToFloat(cull_words.data[sphere]), uintBitsToFloat(cull_words.data[sphere + 1u]),
-                   uintBitsToFloat(cull_words.data[sphere + 2u]));
+    vec3 at = vec3(uintBitsToFloat(velk_culling.data[sphere]), uintBitsToFloat(velk_culling.data[sphere + 1u]),
+                   uintBitsToFloat(velk_culling.data[sphere + 2u]));
     uint h = velk_takeover_mark_hash(entry, own, slot);
     uint best = 0xFFFFFFFFu;
     float nearest = 3.4e38;
     for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
         uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        if (cull_words.data[s + VELK_TAKEOVER_FRAME] != stamp) break;
-        uint was = cull_words.data[s + VELK_TAKEOVER_RECORD];
-        if (cull_words.data[was + VELK_RECORD_ENTRY] != entry || cull_words.data[was + VELK_RECORD_SLOT] != slot) continue;
-        uint other = cull_words.data[was + VELK_RECORD_CLUSTER];
+        if (velk_culling.data[s + VELK_TAKEOVER_FRAME] != stamp) break;
+        uint was = velk_culling.data[s + VELK_TAKEOVER_RECORD];
+        if (velk_culling.data[was + VELK_RECORD_ENTRY] != entry || velk_culling.data[was + VELK_RECORD_SLOT] != slot) continue;
+        uint other = velk_culling.data[was + VELK_RECORD_CLUSTER];
         if (velk_takeover_mark(entry, other, false) != own) continue;
         uint other_sphere = clusters + other * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-        vec3 d = vec3(uintBitsToFloat(cull_words.data[other_sphere]), uintBitsToFloat(cull_words.data[other_sphere + 1u]),
-                      uintBitsToFloat(cull_words.data[other_sphere + 2u])) - at;
+        vec3 d = vec3(uintBitsToFloat(velk_culling.data[other_sphere]), uintBitsToFloat(velk_culling.data[other_sphere + 1u]),
+                      uintBitsToFloat(velk_culling.data[other_sphere + 2u])) - at;
         float dd = dot(d, d);
         if (dd < nearest) {
             nearest = dd;
@@ -177,24 +177,39 @@ uint velk_takeover_parent(uint cut, uint entry, uint cluster, uint slot)
 // The word of the old record that is (entry, cluster, slot), or 0xFFFFFFFF.
 uint velk_takeover_find(uint cut, uint entry, uint cluster, uint slot)
 {
-    uint table = cull_words.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = cull_words.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = cull_words.data[cut + VELK_CUT_TAKEOVER_FRAME];
+    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
+    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
+    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
     uint h = velk_takeover_hash(entry, cluster, slot);
     for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
         uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        if (cull_words.data[s + VELK_TAKEOVER_FRAME] != stamp) return 0xFFFFFFFFu;
-        uint was = cull_words.data[s + VELK_TAKEOVER_RECORD];
-        if (cull_words.data[was + VELK_RECORD_ENTRY] == entry && cull_words.data[was + VELK_RECORD_CLUSTER] == cluster
-            && cull_words.data[was + VELK_RECORD_SLOT] == slot) {
+        if (velk_culling.data[s + VELK_TAKEOVER_FRAME] != stamp) return 0xFFFFFFFFu;
+        uint was = velk_culling.data[s + VELK_TAKEOVER_RECORD];
+        if (velk_culling.data[was + VELK_RECORD_ENTRY] == entry && velk_culling.data[was + VELK_RECORD_CLUSTER] == cluster
+            && velk_culling.data[was + VELK_RECORD_SLOT] == slot) {
             return was;
         }
     }
     return 0xFFFFFFFFu;
 }
 
-// Counts a record, or writes it at this thread's next place, with the light of the old record
-// that was the same.
+// Notes on the cut's carry list (VELK_CARRY_LIST) that place `place` was written, its record coming
+// from the old record at word `source` as `kind` (VELK_CARRY_EXACT, VELK_CARRY_PARENT), or from
+// nothing (VELK_CARRY_NONE). No more entries than the cut has places.
+void velk_carry(uint place, uint source, uint kind)
+{
+    uint cut = pc.cut_word;
+    uint list = velk_culling.data[cut + VELK_CUT_CARRY_WORD];
+    uint i = atomicAdd(velk_culling.data[list + VELK_CARRY_LIST_COUNT], 1u);
+    if (i >= velk_culling.data[cut + VELK_CUT_CAPACITY]) return;
+    uint from = kind == VELK_CARRY_NONE ? 0u : (source - velk_culling.data[cut + VELK_CUT_RECORD_POOL]) / VELK_RECORD_END;
+    uint e = list + VELK_CARRY_LIST_ENTRIES + i * VELK_CARRY_WORDS;
+    velk_culling.data[e + VELK_CARRY_PLACE] = place;
+    velk_culling.data[e + VELK_CARRY_SOURCE] = from | (kind << VELK_CARRY_KIND_SHIFT);
+}
+
+// Counts a record, or writes it at this thread's next place and notes what it was before: the old
+// record that was the same, or for finer detail where coarser was, the coarser record it replaces.
 // Whether a record this thread wrote differs from the old one in its place (velk_keep_compare),
 // noted in VELK_PART_DIFFER once, at the end of the thread's records.
 bool g_differs = false;
@@ -207,19 +222,19 @@ bool g_differs = false;
 void velk_keep_compare(uint entry, uint cluster, uint slot, uint at)
 {
     uint state = g_state;
-    if (g_differs || cull_words.data[state + VELK_PART_MOVED_ONLY] == 0u) return;
-    uint old = cull_words.data[state + VELK_PART_OLD_COUNT];
-    if (old != cull_words.data[state + VELK_PART_COUNT]) return;
-    uint old_table = velk_cut_table(pc.cut_word, false) + cull_words.data[state + VELK_PART_LAST_TABLE_FIRST];
+    if (g_differs || velk_culling.data[state + VELK_PART_MOVED_ONLY] == 0u) return;
+    uint old = velk_culling.data[state + VELK_PART_OLD_COUNT];
+    if (old != velk_culling.data[state + VELK_PART_COUNT]) return;
+    uint old_table = velk_cut_table(pc.cut_word, false) + velk_culling.data[state + VELK_PART_LAST_TABLE_FIRST];
     uint old_place = velk_cut_place(old_table, at);
     uint was = velk_cut_record_word(pc.cut_word, old_place);
-    bool same = cull_words.data[was + VELK_RECORD_ENTRY] == entry && cull_words.data[was + VELK_RECORD_CLUSTER] == cluster
-             && cull_words.data[was + VELK_RECORD_SLOT] == slot;
+    bool same = velk_culling.data[was + VELK_RECORD_ENTRY] == entry && velk_culling.data[was + VELK_RECORD_CLUSTER] == cluster
+             && velk_culling.data[was + VELK_RECORD_SLOT] == slot;
     if (same) {
-        uint in_rays = cull_words.data[pc.cut_word + VELK_CUT_IN_RAYS_WORD];
-        bool was_taken = (cull_words.data[in_rays + (old_place >> 5u)] & (1u << (old_place & 31u))) != 0u;
-        vec3 now = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_FROM]), uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 1u]),
-                        uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 2u]));
+        uint in_rays = velk_culling.data[pc.cut_word + VELK_CUT_IN_RAYS_WORD];
+        bool was_taken = (velk_culling.data[in_rays + (old_place >> 5u)] & (1u << (old_place & 31u))) != 0u;
+        vec3 now = vec3(uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM]), uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM + 1u]),
+                        uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM + 2u]));
         same = was_taken == velk_ray_takes(entry, cluster, slot, g_no_rays, now, velk_ray_pixels_per_unit());
     }
     if (!same) g_differs = true;
@@ -230,50 +245,36 @@ void velk_cut_record(uint entry, uint cluster, uint slot)
     if (g_writing) {
         uint at = g_at++;
         // Never past the pages the count gave the partition.
-        if (at >= cull_words.data[g_state + VELK_PART_COUNT]) return;
+        if (at >= velk_culling.data[g_state + VELK_PART_COUNT]) return;
         uint place = velk_cut_place(g_table, at);
         uint record = velk_cut_record_word(pc.cut_word, place);
-        cull_words.data[record + VELK_RECORD_ENTRY] = entry;
-        cull_words.data[record + VELK_RECORD_CLUSTER] = cluster;
-        cull_words.data[record + VELK_RECORD_SLOT] = slot;
+        velk_culling.data[record + VELK_RECORD_ENTRY] = entry;
+        velk_culling.data[record + VELK_RECORD_CLUSTER] = cluster;
+        velk_culling.data[record + VELK_RECORD_SLOT] = slot;
         // Whether rays leave it out, for the tree pass.
-        uint mark = cull_words.data[pc.cut_word + VELK_CUT_RAY_MARKS_WORD] + (place >> 5u);
+        uint mark = velk_culling.data[pc.cut_word + VELK_CUT_RAY_MARKS_WORD] + (place >> 5u);
         uint bit = 1u << (place & 31u);
-        if (g_no_rays) atomicOr(cull_words.data[mark], bit);
-        else atomicAnd(cull_words.data[mark], ~bit);
+        if (g_no_rays) atomicOr(velk_culling.data[mark], bit);
+        else atomicAnd(velk_culling.data[mark], ~bit);
         velk_keep_compare(entry, cluster, slot, at);
-        uint light = 0xFFFFFFFFu;
-        uint radiance = 0xFFFFFFFFu;
-        uint radiance_dir = 0u;
+        uint source = 0xFFFFFFFFu;
+        uint kind = VELK_CARRY_NONE;
         if (g_takeover) {
             uint was = velk_takeover_find(pc.cut_word, entry, cluster, slot);
             if (was != 0xFFFFFFFFu) {
-                light = cull_words.data[was + VELK_RECORD_LIGHT];
-                radiance = cull_words.data[was + VELK_RECORD_RADIANCE];
-                radiance_dir = cull_words.data[was + VELK_RECORD_RADIANCE_DIR];
+                source = was;
+                kind = VELK_CARRY_EXACT;
                 ++g_took;
             } else if (entry < VELK_CUT_FOR_RAYS) {
-                // Finer detail where coarser was: its light starts from the coarser record's, a
-                // traced one value as it is, points by their page (kLightInherit), and its indirect
-                // light likewise.
+                // Finer detail where coarser was: its light starts from the coarser record's.
                 uint parent = velk_takeover_parent(pc.cut_word, entry, cluster, slot);
                 if (parent != 0xFFFFFFFFu) {
-                    // kLightOneValue with kLightOneTraced, under kLightPending; or a page, under
-                    // kLightInherit.
-                    uint had = cull_words.data[parent + VELK_RECORD_LIGHT];
-                    if (had >= 0x80000000u && had < 0xFFFFFFFEu && (had & 0x40000000u) != 0u) {
-                        light = had;
-                    } else if (had < 0x40000000u) {
-                        light = 0x40000000u | had;
-                    }
-                    radiance = cull_words.data[parent + VELK_RECORD_RADIANCE];
-                    radiance_dir = cull_words.data[parent + VELK_RECORD_RADIANCE_DIR];
+                    source = parent;
+                    kind = VELK_CARRY_PARENT;
                 }
             }
         }
-        cull_words.data[record + VELK_RECORD_LIGHT] = light;
-        cull_words.data[record + VELK_RECORD_RADIANCE] = radiance;
-        cull_words.data[record + VELK_RECORD_RADIANCE_DIR] = radiance_dir;
+        velk_carry(place, source, kind);
     }
     ++g_count;
 }
@@ -285,14 +286,14 @@ void velk_lod_chosen(uint entry, uint c, uint slot, mat4 world, float scale, vec
     // Traced: written, or left out past the count.
     GlobalData g = velk_globals.data[pc.globals_base];
     if (g_writing && velk_trace_on(g)) {
-        uint cluster = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + c * VELK_LOD_CLUSTER_WORDS;
+        uint cluster = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE] + c * VELK_LOD_CLUSTER_WORDS;
         uint own = cluster + VELK_LOD_CLUSTER_OWN_SPHERE;
-        vec3 center = mat3(world) * vec3(uintBitsToFloat(cull_words.data[own]), uintBitsToFloat(cull_words.data[own + 1u]),
-                                         uintBitsToFloat(cull_words.data[own + 2u]))
+        vec3 center = mat3(world) * vec3(uintBitsToFloat(velk_culling.data[own]), uintBitsToFloat(velk_culling.data[own + 1u]),
+                                         uintBitsToFloat(velk_culling.data[own + 2u]))
                     + (world[3].xyz - g.cam_pos.xyz);
-        float radius = uintBitsToFloat(cull_words.data[own + 3u]) * scale;
+        float radius = uintBitsToFloat(velk_culling.data[own + 3u]) * scale;
         if (velk_trace_sphere(g, center, radius)) {
-            velk_trace_note(g, VELK_TRACE_CHOOSE, g_at < cull_words.data[g_state + VELK_PART_COUNT] ? 0u : 1u, entry, c, slot);
+            velk_trace_note(g, VELK_TRACE_CHOOSE, g_at < velk_culling.data[g_state + VELK_PART_COUNT] ? 0u : 1u, entry, c, slot);
         }
     }
 #endif
@@ -319,12 +320,12 @@ void velk_trace_walk(uint clusters, uint c, mat4 world, float scale, uint what)
     bool named = velk_debug.data[g.trace + 4u] == g_walk_entry;
     if (!g_writing && !named) return;
     uint own =clusters + c * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-    vec3 center = mat3(world) * vec3(uintBitsToFloat(cull_words.data[own]), uintBitsToFloat(cull_words.data[own + 1u]),
-                                     uintBitsToFloat(cull_words.data[own + 2u]))
+    vec3 center = mat3(world) * vec3(uintBitsToFloat(velk_culling.data[own]), uintBitsToFloat(velk_culling.data[own + 1u]),
+                                     uintBitsToFloat(velk_culling.data[own + 2u]))
                 + (world[3].xyz - g.cam_pos.xyz);
     // On the ray, or of the entry traced wherever it is.
     if (velk_debug.data[g.trace + 4u] != g_walk_entry
-        && !velk_trace_sphere(g, center, uintBitsToFloat(cull_words.data[own + 3u]) * scale)) return;
+        && !velk_trace_sphere(g, center, uintBitsToFloat(velk_culling.data[own + 3u]) * scale)) return;
     velk_trace_note(g, 7u, what, g_walk_entry, c, g_state);
 }
 
@@ -344,7 +345,7 @@ void velk_trace_shape(uint ref, uint child)
 {
     GlobalData g = velk_globals.data[pc.globals_base];
     if (g.trace == VELK_TRACE_NONE || velk_debug.data[g.trace + 4u] != g_walk_entry) return;
-    uint offset =child - cull_words.data[g_walk_entry + VELK_CLUSTER_ENTRY_NODES];
+    uint offset =child - velk_culling.data[g_walk_entry + VELK_CLUSTER_ENTRY_NODES];
     velk_trace_note(g, 11u, 0u, ref, offset / VELK_LOD_NODE_STRIDE, (offset % VELK_LOD_NODE_STRIDE) / 8u);
 }
 
@@ -364,7 +365,7 @@ void velk_trace_node(vec3 at, float reach, uint node, uint what)
 // The instance a record's `named` is of: its item's.
 uint velk_cut_named_instance(uint named)
 {
-    return cull_words.data[pc.items_word + named * VELK_PLAIN_ITEM_WORDS];
+    return velk_culling.data[pc.items_word + named * VELK_PLAIN_ITEM_WORDS];
 }
 
 float velk_cut_scale(mat4 world)
@@ -424,8 +425,8 @@ uint velk_cut_expand(uint w, vec3 viewpoint, bool put, uint to)
     GlobalData globals = velk_globals.data[pc.globals_base];
     mat4 vp = globals.view_projection;
     float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * globals.viewport.y * 0.5;
-    uint clusters = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE];
-    uint at = cull_words.data[entry + VELK_CLUSTER_ENTRY_NODES] + node * VELK_LOD_NODE_STRIDE;
+    uint clusters = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE];
+    uint at = velk_culling.data[entry + VELK_CLUSTER_ENTRY_NODES] + node * VELK_LOD_NODE_STRIDE;
     uint no_rays = s_items[w + 3u] & VELK_CHOOSE_NO_RAYS;
     if (!put) ++g_visited;
     uint n = 0u;
@@ -448,8 +449,8 @@ uint velk_cut_expand(uint w, vec3 viewpoint, bool put, uint to)
 // The roots of an instance's choice; `named` is what its records name: its item.
 void velk_cut_choose(uint named, vec3 viewpoint, uint table)
 {
-    uint first_entry = cull_words.data[table + VELK_TABLE_FIRST_ENTRY];
-    uint entries = cull_words.data[table + VELK_TABLE_ENTRY_COUNT];
+    uint first_entry = velk_culling.data[table + VELK_TABLE_FIRST_ENTRY];
+    uint entries = velk_culling.data[table + VELK_TABLE_ENTRY_COUNT];
     if (entries == 0u) {
         velk_cut_root(VELK_CHOOSE_RECORD, named, 0xFFFFFFFFu, table, viewpoint);
         return;
@@ -485,15 +486,15 @@ uint velk_quad_over(vec3 viewpoint, float pixels_per_unit)
     uint chosen = 0xFFFFFFFFu;
     for (uint step = 0u; step < 32u; ++step) {
         uint w = g_tree + node * VELK_QUAD_NODE_WORDS;
-        float radius = uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_RADIUS]);
+        float radius = uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_RADIUS]);
         if (radius < 0.0) break;
-        vec3 center = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER]),
-                           uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER + 1u]),
-                           uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER + 2u]));
-        vec3 u = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U]), uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U + 1u]),
-                      uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U + 2u]));
-        vec3 v = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V]), uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V + 1u]),
-                      uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V + 2u]));
+        vec3 center = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 1u]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 2u]));
+        vec3 u = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U]), uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 2u]));
+        vec3 v = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V]), uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 2u]));
         float side = 2.0 * max(length(u), length(v));
         float near = length(center - viewpoint) - radius;
         // Out of view, no finer than the light's level.
@@ -518,15 +519,15 @@ uint velk_quad_patch(vec3 viewpoint, float pixels_per_unit)
     uint chosen = 0xFFFFFFFFu;
     for (uint step = 0u; step < 32u; ++step) {
         uint w = g_tree + node * VELK_QUAD_NODE_WORDS;
-        float radius = uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_RADIUS]);
+        float radius = uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_RADIUS]);
         if (radius < 0.0) break;
-        vec3 center = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER]),
-                           uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER + 1u]),
-                           uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_CENTER + 2u]));
-        vec3 u = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U]), uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U + 1u]),
-                      uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_U + 2u]));
-        vec3 v = vec3(uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V]), uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V + 1u]),
-                      uintBitsToFloat(cull_words.data[w + VELK_QUAD_NODE_V + 2u]));
+        vec3 center = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 1u]),
+                           uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_CENTER + 2u]));
+        vec3 u = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U]), uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_U + 2u]));
+        vec3 v = vec3(uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V]), uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 1u]),
+                      uintBitsToFloat(velk_culling.data[w + VELK_QUAD_NODE_V + 2u]));
         float near = length(center - viewpoint) - radius;
         if (near <= 0.0 || 2.0 * max(length(u), length(v)) * pixels_per_unit > spacing * near) break;
         chosen = node;
@@ -567,7 +568,7 @@ void velk_cut_member(uint member, vec3 viewpoint)
         if (quad == 0xFFFFFFFFu && g_leaves_only) quad = g_leaves - 1u + g_position;
         if (quad != 0xFFFFFFFFu) {
             if (velk_quad_first(quad) == g_position
-                && uintBitsToFloat(cull_words.data[g_tree + quad * VELK_QUAD_NODE_WORDS + VELK_QUAD_NODE_RADIUS]) >= 0.0) {
+                && uintBitsToFloat(velk_culling.data[g_tree + quad * VELK_QUAD_NODE_WORDS + VELK_QUAD_NODE_RADIUS]) >= 0.0) {
                 velk_cut_root(VELK_CHOOSE_RECORD, g_tree, VELK_CUT_QUAD, g_tree + quad * VELK_QUAD_NODE_WORDS, viewpoint);
             }
             return;
@@ -577,25 +578,25 @@ void velk_cut_member(uint member, vec3 viewpoint)
     // An instanced visual's object: its one item, by its id, through its visual's descriptor.
     uint at = pc.descriptors_word;
     for (uint k = 0u; k < pc.descriptor_count && k < 4096u; ++k) {
-        uint base = cull_words.data[at + VELK_ITEM_DESCRIPTOR_OBJECT_BASE];
-        if (base != 0xFFFFFFFFu && member >= base && member - base < cull_words.data[at + VELK_ITEM_DESCRIPTOR_SLOTS]) {
-            uint item = cull_words.data[at + VELK_ITEM_DESCRIPTOR_FIRST] + member - base;
+        uint base = velk_culling.data[at + VELK_ITEM_DESCRIPTOR_OBJECT_BASE];
+        if (base != 0xFFFFFFFFu && member >= base && member - base < velk_culling.data[at + VELK_ITEM_DESCRIPTOR_SLOTS]) {
+            uint item = velk_culling.data[at + VELK_ITEM_DESCRIPTOR_FIRST] + member - base;
             uint w = pc.items_word + item * VELK_PLAIN_ITEM_WORDS;
-            velk_cut_instance(item, cull_words.data[w + VELK_PLAIN_ITEM_INSTANCE], cull_words.data[w + VELK_PLAIN_ITEM_TABLE], viewpoint);
+            velk_cut_instance(item, velk_culling.data[w + VELK_PLAIN_ITEM_INSTANCE], velk_culling.data[w + VELK_PLAIN_ITEM_TABLE], viewpoint);
             return;
         }
-        at += VELK_ITEM_DESCRIPTOR_HEADER_WORDS + min(cull_words.data[at + VELK_ITEM_DESCRIPTOR_MESHES], 4096u) * VELK_ITEM_MESH_WORDS;
+        at += VELK_ITEM_DESCRIPTOR_HEADER_WORDS + min(velk_culling.data[at + VELK_ITEM_DESCRIPTOR_MESHES], 4096u) * VELK_ITEM_MESH_WORDS;
     }
     // A plain object: each of its items. An object has a few at most; the bound only keeps a
     // broken chain from running on.
     uint object_slot = member & 0x3FFFFFFu;
-    uint item = object_slot < pc.object_slots ? cull_words.data[pc.head_word + object_slot] : 0xFFFFFFFFu;
+    uint item = object_slot < pc.object_slots ? velk_culling.data[pc.head_word + object_slot] : 0xFFFFFFFFu;
     for (uint n = 0u; n < 64u && item != 0xFFFFFFFFu; ++n) {
-        if (cull_words.data[pc.objects_word + item] == member) {
+        if (velk_culling.data[pc.objects_word + item] == member) {
             uint at = pc.items_word + item * VELK_PLAIN_ITEM_WORDS;
-            velk_cut_instance(item, cull_words.data[at + VELK_PLAIN_ITEM_INSTANCE], cull_words.data[at + VELK_PLAIN_ITEM_TABLE], viewpoint);
+            velk_cut_instance(item, velk_culling.data[at + VELK_PLAIN_ITEM_INSTANCE], velk_culling.data[at + VELK_PLAIN_ITEM_TABLE], viewpoint);
         }
-        item = cull_words.data[pc.next_word + item];
+        item = velk_culling.data[pc.next_word + item];
     }
 }
 
@@ -603,20 +604,20 @@ void main()
 {
     uint cut = pc.cut_word;
     uint chunk_index = gl_WorkGroupID.x;
-    uint chunk = cull_words.data[cut + VELK_CUT_CHOOSE_WORD] + chunk_index * VELK_CHUNK_END;
+    uint chunk = velk_culling.data[cut + VELK_CUT_CHOOSE_WORD] + chunk_index * VELK_CHUNK_END;
     uint lane = gl_LocalInvocationIndex;
-    uint member = cull_words.data[cull_words.data[chunk + VELK_CHUNK_FIRST_SLOT] + lane];
-    uint state = velk_cut_state(cut, cull_words.data[chunk + VELK_CHUNK_PARTITION]);
-    uint chunk_word = cull_words.data[cut + VELK_CUT_CHUNK_COUNTS_WORD] + chunk_index;
+    uint member = velk_culling.data[velk_culling.data[chunk + VELK_CHUNK_FIRST_SLOT] + lane];
+    uint state = velk_cut_state(cut, velk_culling.data[chunk + VELK_CHUNK_PARTITION]);
+    uint chunk_word = velk_culling.data[cut + VELK_CUT_CHUNK_COUNTS_WORD] + chunk_index;
     // A work group is one chunk of one partition, so this is the same for all its threads. A
     // partition that found no room chooses on the next frame.
-    bool choosing = pc.write == 0u || cull_words.data[state + VELK_PART_CHOOSING] != 0u;
-    vec3 viewpoint = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_FROM]), uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 1u]),
-                          uintBitsToFloat(cull_words.data[state + VELK_PART_FROM + 2u]));
+    bool choosing = pc.write == 0u || velk_culling.data[state + VELK_PART_CHOOSING] != 0u;
+    vec3 viewpoint = vec3(uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM]), uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM + 1u]),
+                          uintBitsToFloat(velk_culling.data[state + VELK_PART_FROM + 2u]));
 
     g_count = 0u;
     g_state = state;
-    g_table = velk_cut_table(cut, true) + cull_words.data[state + VELK_PART_TABLE_FIRST];
+    g_table = velk_cut_table(cut, true) + velk_culling.data[state + VELK_PART_TABLE_FIRST];
     g_writing = false;
     g_no_rays = false;
     g_out_of_view = false;
@@ -628,14 +629,14 @@ void main()
     g_position = 0u;
     g_leaves_only = false;
     if (pc.partition_table != 0xFFFFFFFFu) {
-        uint entry = pc.partition_table + cull_words.data[chunk + VELK_CHUNK_PARTITION] * VELK_CULL_ENTRY_WORDS;
-        uint leaves = cull_words.data[entry + VELK_PARTITION_ENTRY_TREE_LEAVES] & ~VELK_QUAD_LEAVES_ONLY;
-        uint position = cull_words.data[chunk + VELK_CHUNK_FIRST_SLOT] - cull_words.data[entry + VELK_PARTITION_ENTRY_FIRST_CHUNK] + lane;
-        if (cull_words.data[entry + VELK_PARTITION_ENTRY_QUAD_TREE] != 0xFFFFFFFFu && position < leaves) {
-            g_tree = cull_words.data[entry + VELK_PARTITION_ENTRY_QUAD_TREE];
+        uint entry = pc.partition_table + velk_culling.data[chunk + VELK_CHUNK_PARTITION] * VELK_CULL_ENTRY_WORDS;
+        uint leaves = velk_culling.data[entry + VELK_PARTITION_ENTRY_TREE_LEAVES] & ~VELK_QUAD_LEAVES_ONLY;
+        uint position = velk_culling.data[chunk + VELK_CHUNK_FIRST_SLOT] - velk_culling.data[entry + VELK_PARTITION_ENTRY_FIRST_CHUNK] + lane;
+        if (velk_culling.data[entry + VELK_PARTITION_ENTRY_QUAD_TREE] != 0xFFFFFFFFu && position < leaves) {
+            g_tree = velk_culling.data[entry + VELK_PARTITION_ENTRY_QUAD_TREE];
             g_leaves = leaves;
             g_position = position;
-            g_leaves_only = (cull_words.data[entry + VELK_PARTITION_ENTRY_TREE_LEAVES] & VELK_QUAD_LEAVES_ONLY) != 0u;
+            g_leaves_only = (velk_culling.data[entry + VELK_PARTITION_ENTRY_TREE_LEAVES] & VELK_QUAD_LEAVES_ONLY) != 0u;
         }
     }
     // The same for all its threads: a work group is one chunk of one partition.
@@ -744,36 +745,36 @@ void main()
     uint total = s_total;
     for (uint i = 0u; i < 64u; ++i) total += s_counts[i];
     // Some of it chosen coarse for being out of view: the partition chooses again on a turn.
-    if (g_out_of_view) cull_words.data[state + VELK_PART_OUT_OF_VIEW] = 1u;
+    if (g_out_of_view) velk_culling.data[state + VELK_PART_OUT_OF_VIEW] = 1u;
 
     if (pc.write == 0u) {
         // The longest walk and the most records of one walk, for the log.
-        if (g_visited != 0u) atomicMax(cull_words.data[cut + VELK_CUT_LONGEST_WALK], g_visited);
-        if (most != 0u) atomicMax(cull_words.data[cut + VELK_CUT_MOST_CHOSEN], most);
+        if (g_visited != 0u) atomicMax(velk_culling.data[cut + VELK_CUT_LONGEST_WALK], g_visited);
+        if (most != 0u) atomicMax(velk_culling.data[cut + VELK_CUT_MOST_CHOSEN], most);
         if (lane == 0u) {
-            cull_words.data[chunk_word] = total;
-            if (total != 0u) atomicAdd(cull_words.data[state + VELK_PART_COUNT], total);
+            velk_culling.data[chunk_word] = total;
+            if (total != 0u) atomicAdd(velk_culling.data[state + VELK_PART_COUNT], total);
         }
         // This chunk's share of the partition's old records goes in the takeover table, for its
         // records written next to find: on its old pages, by its old page table in the last one
         // (VELK_PART_LAST_TABLE_FIRST, OLD_COUNT).
-        uint old = cull_words.data[state + VELK_PART_OLD_COUNT];
+        uint old = velk_culling.data[state + VELK_PART_OLD_COUNT];
         if (old != 0u) {
-            uint chunks = cull_words.data[state + VELK_PART_CHUNKS];
+            uint chunks = velk_culling.data[state + VELK_PART_CHUNKS];
             uint per = (old + chunks - 1u) / chunks;
-            uint from = (chunk_index - cull_words.data[state + VELK_PART_CHUNK_START]) * per;
+            uint from = (chunk_index - velk_culling.data[state + VELK_PART_CHUNK_START]) * per;
             uint to = min(from + per, old);
-            uint old_table = velk_cut_table(cut, false) + cull_words.data[state + VELK_PART_LAST_TABLE_FIRST];
+            uint old_table = velk_cut_table(cut, false) + velk_culling.data[state + VELK_PART_LAST_TABLE_FIRST];
             for (uint i = from + lane; i < to; i += 64u) velk_takeover_put(cut, velk_cut_record_word(cut, velk_cut_place(old_table, i)));
         }
         return;
     }
 
     // Written: each item from its place in the chunk's range, then the members alone. Each record
-    // takes over the light of the old record that was the same.
-    uint first = cull_words.data[chunk_word];
+    // names on the carry list the old record that was the same, which the light follows.
+    uint first = velk_culling.data[chunk_word];
     g_writing = true;
-    g_takeover = cull_words.data[state + VELK_PART_OLD_COUNT] != 0u;
+    g_takeover = velk_culling.data[state + VELK_PART_OLD_COUNT] != 0u;
     g_took = 0u;
     g_count = 0u;
     for (uint i = lane; i < items; i += 64u) {
@@ -791,7 +792,7 @@ void main()
         g_at = first + alone_at;
         velk_cut_member(member, viewpoint);
     }
-    if (g_count != 0u) atomicAdd(cull_words.data[cut + VELK_CUT_REWRITTEN], g_count);
-    if (g_took != 0u) atomicAdd(cull_words.data[cut + VELK_CUT_TOOK_OVER], g_took);
-    if (g_differs) atomicOr(cull_words.data[state + VELK_PART_DIFFER], 1u);
+    if (g_count != 0u) atomicAdd(velk_culling.data[cut + VELK_CUT_REWRITTEN], g_count);
+    if (g_took != 0u) atomicAdd(velk_culling.data[cut + VELK_CUT_TOOK_OVER], g_took);
+    if (g_differs) atomicOr(velk_culling.data[state + VELK_PART_DIFFER], 1u);
 }

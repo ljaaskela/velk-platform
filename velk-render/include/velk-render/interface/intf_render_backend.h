@@ -417,15 +417,14 @@ public:
         kGlobalCulling    = 16,
         /// The depth pyramid the culling tests occlusion against, as raw 32-bit words.
         kGlobalDepthPyramid = 17,
-        /// The compute raster's pixel words (depth plane and ids) and tiny lists.
+        /// The compute raster's pixel words (depth plane and ids) and its 64-bit words (tiny_wide).
         kGlobalPixels     = 18,
-        /// The light pool, light grid and header, light map table, casters and changes.
+        /// The light pool, light grid and header, light map table, casters and changes, probes and
+        /// their rays, lists and cells, and the soft shadows.
         kGlobalLight      = 19,
-        /// Light probes, their rays, lists and cells, and the soft shadows.
-        kGlobalProbes     = 20,
         /// Debug words: the culling trace, the GPU check and the test words.
-        kGlobalDebug      = 21,
-        kGlobalBufferSlotCount = 22,
+        kGlobalDebug      = 20,
+        kGlobalBufferSlotCount = 21,
     };
 
     /// Binds @p buffer at slot @p binding of the current frame's set = 1

@@ -1,7 +1,9 @@
 #include "shader/velk_glsl.h"
 
 #include <velk-render/frame/cull_layout.h>
+#include <velk-render/glsl/arena_culling.inc>
 #include <velk-render/glsl/arena_debug.inc>
+#include <velk-render/glsl/arena_pixels.inc>
 
 namespace velk {
 
@@ -194,6 +196,10 @@ struct GlobalData {
     mat4 prev_view_projection;
     vec3 cam_moved;          // how far the camera moved since the previous frame
     uint ray_top;            // the view's top tree for rays in the culling arena, or 0xFFFFFFFF
+    uint record_pool;        // the view's kept cut's records in the culling arena, or 0xFFFFFFFF
+    uint record_light;       // the light of those records in the light arena (velk_record_light), or 0xFFFFFFFF
+    uint node_light;         // the light of the quad trees' nodes in the light arena (velk_node_light), or 0xFFFFFFFF
+    uint pad;
 };
 
 // Shaders position things relative to the camera, so that large world coordinates
@@ -502,7 +508,7 @@ struct VelkDrawData {
 #define VELK_DRAW_OPACITY_TEXTURE_SHIFT 16u
 
 layout(set = 1, binding = 15, std430) readonly buffer VelkDrawDataBuf { VelkDrawData data[]; } velk_draw_data;
-layout(set = 1, binding = 16, std430) readonly buffer VelkCulling { uint data[]; } velk_culling;
+)" VELK_ARENA_CULLING_GLSL R"(
 
 // A cluster is the word of its record in its hierarchy's table, in the culling arena, or
 // VELK_NO_CLUSTER for what is not drawn by cluster. The record says where the cluster's
@@ -722,9 +728,10 @@ uint velk_checked_slot(uint draw_base, uint instance)
 #endif
 
 )"
+VELK_ARENA_PIXELS_GLSL
 R"(
 // What each pixel shows, VELK_PIXEL_RECORD_WORDS words a pixel, row by row from `ids_word` in
-// the culling arena, as the deferred path's visibility resolve leaves it. Its first two words,
+// the pixels arena, as the deferred path's visibility resolve leaves it. Its first two words,
 // its ids: 0 for nothing, else its draw data record plus one. Drawn by the hardware, the second
 // word is the position in the draw's visible list shifted up by its triangle bits, over the
 // triangle. Drawn in compute (instance_tiny_draw_src), the first word also has VELK_IDS_TINY and
@@ -739,7 +746,7 @@ R"(
 uvec2 velk_pixel_ids(uint ids_word, uint width, ivec2 coord)
 {
     uint at = ids_word + VELK_PIXEL_RECORD_WORDS * (uint(coord.y) * width + uint(coord.x));
-    return uvec2(velk_culling.data[at], velk_culling.data[at + 1u]);
+    return uvec2(velk_pixels.data[at], velk_pixels.data[at + 1u]);
 }
 
 // Where a pixel that shows something is in its triangle, as weights of its three corners,
@@ -748,7 +755,7 @@ uvec2 velk_pixel_ids(uint ids_word, uint width, ivec2 coord)
 vec3 velk_pixel_weights(uint ids_word, uint width, ivec2 coord)
 {
     uint at = ids_word + VELK_PIXEL_RECORD_WORDS * (uint(coord.y) * width + uint(coord.x));
-    vec2 w = vec2(uintBitsToFloat(velk_culling.data[at + 2u]), uintBitsToFloat(velk_culling.data[at + 3u]));
+    vec2 w = vec2(uintBitsToFloat(velk_pixels.data[at + 2u]), uintBitsToFloat(velk_pixels.data[at + 3u]));
     return vec3(1.0 - w.x - w.y, w.x, w.y);
 }
 

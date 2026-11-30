@@ -1,4 +1,5 @@
 #version 450
+#define VELK_CULLING_WRITE
 #include "velk.glsl"
 
 layout(local_size_x = 256) in;
@@ -12,7 +13,6 @@ struct CullInstance {
 };
 
 layout(set = 1, binding = 3, scalar) readonly buffer CullInstances { CullInstance data[]; } cull_instances;
-layout(set = 1, binding = 16, std430) buffer CullWords { uint data[]; } cull_words;
 // The clusters' triangle trees and their ray headers, for a cluster's box (velk_cut_record_box).
 layout(set = 1, binding = 12, std430) readonly buffer LodNodes { uint data[]; } lod_nodes;
 layout(set = 1, binding = 13, std430) readonly buffer ClusterWords { uint data[]; } cluster_words;
@@ -55,10 +55,10 @@ void main()
     // kRayQueueFrom entries or fewer is left to instance_cut_tree_src's mode 1, as its partition's
     // own group would sort and build it.
     if (pc.mode == 1u) {
-        if (lane != 0u || gl_WorkGroupID.x >= cull_words.data[g_large + VELK_CUT_LARGE_LISTS]) return;
+        if (lane != 0u || gl_WorkGroupID.x >= velk_culling.data[g_large + VELK_CUT_LARGE_LISTS]) return;
         uint list = velk_large_list_word(gl_WorkGroupID.x);
-        uint first_block = cull_words.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK];
-        uint blocks = (cull_words.data[list + VELK_CUT_LARGE_LIST_RECORDS] + VELK_CUT_LARGE_BLOCK_ENTRIES - 1u) / VELK_CUT_LARGE_BLOCK_ENTRIES;
+        uint first_block = velk_culling.data[list + VELK_CUT_LARGE_LIST_FIRST_BLOCK];
+        uint blocks = (velk_culling.data[list + VELK_CUT_LARGE_LIST_RECORDS] + VELK_CUT_LARGE_BLOCK_ENTRIES - 1u) / VELK_CUT_LARGE_BLOCK_ENTRIES;
         uint count = 0u;
         vec3 draw_lo = vec3(1e30);
         vec3 draw_hi = vec3(-1e30);
@@ -69,32 +69,32 @@ void main()
         uint quads = 0u;
         for (uint b = 0u; b < blocks; ++b) {
             uint at = g_counts_word + (first_block + b) * 256u;
-            cull_words.data[at + VELK_CUT_LARGE_BLOCK_FIRST] = count;
-            count += cull_words.data[at + VELK_CUT_LARGE_BLOCK_COUNT];
+            velk_culling.data[at + VELK_CUT_LARGE_BLOCK_FIRST] = count;
+            count += velk_culling.data[at + VELK_CUT_LARGE_BLOCK_COUNT];
             draw_lo = min(draw_lo, velk_load_vec3(at + VELK_CUT_LARGE_BLOCK_DRAW_MIN));
             draw_hi = max(draw_hi, velk_load_vec3(at + VELK_CUT_LARGE_BLOCK_DRAW_MAX));
             centre_lo = min(centre_lo, velk_load_vec3(at + VELK_CUT_LARGE_BLOCK_CENTRE_MIN));
             centre_hi = max(centre_hi, velk_load_vec3(at + VELK_CUT_LARGE_BLOCK_CENTRE_MAX));
-            always |= cull_words.data[at + VELK_CUT_LARGE_BLOCK_ALWAYS];
-            for_rays += cull_words.data[at + VELK_CUT_LARGE_BLOCK_FOR_RAYS];
-            quads += cull_words.data[at + VELK_CUT_LARGE_BLOCK_QUADS];
+            always |= velk_culling.data[at + VELK_CUT_LARGE_BLOCK_ALWAYS];
+            for_rays += velk_culling.data[at + VELK_CUT_LARGE_BLOCK_FOR_RAYS];
+            quads += velk_culling.data[at + VELK_CUT_LARGE_BLOCK_QUADS];
         }
-        uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
+        uint state = velk_culling.data[list + VELK_CUT_LARGE_LIST_STATE];
         velk_store_box(state + VELK_PART_BOX, draw_lo, draw_hi);
-        cull_words.data[state + VELK_PART_ALWAYS] = always;
-        cull_words.data[state + VELK_PART_FOR_RAYS] = for_rays;
-        cull_words.data[state + VELK_PART_QUADS] = quads;
-        cull_words.data[state + VELK_PART_RAY_COUNT] = count;
-        cull_words.data[list + VELK_CUT_LARGE_LIST_COUNT] = count;
+        velk_culling.data[state + VELK_PART_ALWAYS] = always;
+        velk_culling.data[state + VELK_PART_FOR_RAYS] = for_rays;
+        velk_culling.data[state + VELK_PART_QUADS] = quads;
+        velk_culling.data[state + VELK_PART_RAY_COUNT] = count;
+        velk_culling.data[list + VELK_CUT_LARGE_LIST_COUNT] = count;
         velk_store_box(list + VELK_CUT_LARGE_LIST_LO, centre_lo, centre_hi);
-        cull_words.data[list + VELK_CUT_LARGE_LIST_SMALL] = count <= kRayQueueFrom ? 1u : 0u;
+        velk_culling.data[list + VELK_CUT_LARGE_LIST_SMALL] = count <= kRayQueueFrom ? 1u : 0u;
         return;
     }
     // The rest: a group a block of a list's records, a thread a record.
     uint list, first;
     if (!velk_large_block_slot(list, first)) return;
-    uint records = cull_words.data[list + VELK_CUT_LARGE_LIST_RECORDS];
-    uint table = cull_words.data[list + VELK_CUT_LARGE_LIST_TABLE];
+    uint records = velk_culling.data[list + VELK_CUT_LARGE_LIST_RECORDS];
+    uint table = velk_culling.data[list + VELK_CUT_LARGE_LIST_TABLE];
     uint block = g_counts_word + gl_WorkGroupID.x * 256u;
     uint r = first + lane;
     bool here = r < records;
@@ -112,7 +112,7 @@ void main()
         uint for_rays = 0u;
         uint quads = 0u;
         if (here) {
-            uint state = cull_words.data[list + VELK_CUT_LARGE_LIST_STATE];
+            uint state = velk_culling.data[list + VELK_CUT_LARGE_LIST_STATE];
             uint place = velk_cut_place(table, r);
             uint record = velk_cut_record_word(cut, place);
             bool taken = velk_ray_record(record, place, velk_ray_viewpoint(state), velk_ray_pixels_per_unit());
@@ -144,7 +144,7 @@ void main()
         uint count = 0u;
         for (uint k = 0u; k < 8u; ++k) {
             count += bitCount(s_mask[k]);
-            cull_words.data[block + VELK_CUT_LARGE_BLOCK_MASK + k] = s_mask[k];
+            velk_culling.data[block + VELK_CUT_LARGE_BLOCK_MASK + k] = s_mask[k];
         }
         for (uint i = 1u; i < 256u; ++i) {
             draw_lo = min(draw_lo, s_draw_lo[i]);
@@ -155,12 +155,12 @@ void main()
             for_rays += s_for_rays[i];
             quads += s_quads[i];
         }
-        cull_words.data[block + VELK_CUT_LARGE_BLOCK_COUNT] = count;
+        velk_culling.data[block + VELK_CUT_LARGE_BLOCK_COUNT] = count;
         velk_store_box(block + VELK_CUT_LARGE_BLOCK_DRAW_MIN, draw_lo, draw_hi);
         velk_store_box(block + VELK_CUT_LARGE_BLOCK_CENTRE_MIN, centre_lo, centre_hi);
-        cull_words.data[block + VELK_CUT_LARGE_BLOCK_ALWAYS] = always;
-        cull_words.data[block + VELK_CUT_LARGE_BLOCK_FOR_RAYS] = for_rays;
-        cull_words.data[block + VELK_CUT_LARGE_BLOCK_QUADS] = quads;
+        velk_culling.data[block + VELK_CUT_LARGE_BLOCK_ALWAYS] = always;
+        velk_culling.data[block + VELK_CUT_LARGE_BLOCK_FOR_RAYS] = for_rays;
+        velk_culling.data[block + VELK_CUT_LARGE_BLOCK_QUADS] = quads;
         return;
     }
     // 2: each record rays trace, written as its entry after the block's first (mode 1) and the
@@ -169,11 +169,11 @@ void main()
         if (!here) return;
         uint word = lane >> 5u;
         uint bit = lane & 31u;
-        uint mask = cull_words.data[block + VELK_CUT_LARGE_BLOCK_MASK + word];
+        uint mask = velk_culling.data[block + VELK_CUT_LARGE_BLOCK_MASK + word];
         if ((mask & (1u << bit)) == 0u) return;
         uint rank = bitCount(mask & ((1u << bit) - 1u));
-        for (uint k = 0u; k < word; ++k) rank += bitCount(cull_words.data[block + VELK_CUT_LARGE_BLOCK_MASK + k]);
-        uint at = cull_words.data[block + VELK_CUT_LARGE_BLOCK_FIRST] + rank;
+        for (uint k = 0u; k < word; ++k) rank += bitCount(velk_culling.data[block + VELK_CUT_LARGE_BLOCK_MASK + k]);
+        uint at = velk_culling.data[block + VELK_CUT_LARGE_BLOCK_FIRST] + rank;
         velk_write_ray_entry(velk_cut_ray_word(cut, velk_cut_place(table, at)), velk_cut_place(table, r));
     }
 }

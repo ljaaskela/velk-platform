@@ -1,6 +1,6 @@
-// Reading a moving light's shadow map (light_map_layout.h), for a shader whose VELK_LIGHT_WORDS is
-// the culling arena and CELLS_HEADER the light header, with the lights (velk_light_at), the
-// textures and the blocker codes, after VELK_LIGHT_MAP_FACE_GLSL.
+// Reading a moving light's shadow map (light_map_layout.h), its table in the light arena
+// (velk_light), for a shader whose CELLS_HEADER is the light header, with the lights
+// (velk_light_at), the textures and the blocker codes, after VELK_LIGHT_MAP_FACE_GLSL.
 
 // light_map_layout.h, as the shaders read it.
 #define VELK_LIGHT_HEADER_MAP_TABLE 19u
@@ -39,16 +39,16 @@
 // light points, as its caster list overflowed or holds what no map draws.
 uint velk_light_map_of(uint i)
 {
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
-    if (table == VELK_LIGHT_NONE || i >= VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_LIGHTS]) return VELK_LIGHT_NONE;
-    uint word = VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_INDEX + i];
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    if (table == VELK_LIGHT_NONE || i >= velk_light.data[table + VELK_LIGHT_MAP_TABLE_LIGHTS]) return VELK_LIGHT_NONE;
+    uint word = velk_light.data[table + VELK_LIGHT_MAP_TABLE_INDEX + i];
     if (word == VELK_LIGHT_NONE) return VELK_LIGHT_NONE;
-    uint casters = VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_HEADER_WORDS + (word & 255u) * VELK_LIGHT_MAP_ENTRY_WORDS
+    uint casters = velk_light.data[table + VELK_LIGHT_MAP_TABLE_HEADER_WORDS + (word & 255u) * VELK_LIGHT_MAP_ENTRY_WORDS
                                          + VELK_LIGHT_MAP_ENTRY_CASTERS];
-    if (VELK_LIGHT_WORDS.data[casters + VELK_LIGHT_MAP_CASTERS_OVERFLOW] != 0u
-        || VELK_LIGHT_WORDS.data[casters + VELK_LIGHT_MAP_CASTERS_COUNT] > VELK_LIGHT_MAP_CAPACITY
-        || VELK_LIGHT_WORDS.data[casters + VELK_LIGHT_MAP_CASTERS_MESHES] != 0u
-        || VELK_LIGHT_WORDS.data[casters + VELK_LIGHT_MAP_CASTERS_SHAPES] != 0u) {
+    if (velk_light.data[casters + VELK_LIGHT_MAP_CASTERS_OVERFLOW] != 0u
+        || velk_light.data[casters + VELK_LIGHT_MAP_CASTERS_COUNT] > VELK_LIGHT_MAP_CAPACITY
+        || velk_light.data[casters + VELK_LIGHT_MAP_CASTERS_MESHES] != 0u
+        || velk_light.data[casters + VELK_LIGHT_MAP_CASTERS_SHAPES] != 0u) {
         return VELK_LIGHT_NONE;
     }
     return word;
@@ -58,14 +58,14 @@ uint velk_light_map_of(uint i)
 // slots do not hold a light that moves, which is lit by its map alone.
 uint velk_light_map_lights()
 {
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
-    if (table == VELK_LIGHT_NONE || VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_LIGHTS] == 0u) return 0u;
-    return min(VELK_LIGHT_WORDS.data[table], 32u);
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    if (table == VELK_LIGHT_NONE || velk_light.data[table + VELK_LIGHT_MAP_TABLE_LIGHTS] == 0u) return 0u;
+    return min(velk_light.data[table], 32u);
 }
 uint velk_light_map_light(uint k)
 {
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
-    return VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_HEADER_WORDS + k * VELK_LIGHT_MAP_ENTRY_WORDS];
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    return velk_light.data[table + VELK_LIGHT_MAP_TABLE_HEADER_WORDS + k * VELK_LIGHT_MAP_ENTRY_WORDS];
 }
 
 // Whether a light whose map word is `map` (velk_light_map_of) takes its shadows from the map where
@@ -80,8 +80,8 @@ bool velk_light_map_used(uint map, bool pending)
 void velk_light_map_count_pending(uint map)
 {
     if ((map & VELK_LIGHT_MAP_STATE_MASK) != VELK_LIGHT_MAP_RELEASING) return;
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
-    atomicAdd(VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_PENDING], 1u);
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    atomicAdd(velk_light.data[table + VELK_LIGHT_MAP_TABLE_PENDING], 1u);
 }
 
 // Where the tile of face `face` of the map in slot `slot` starts in the atlas, in pixels
@@ -120,11 +120,11 @@ float velk_light_map_taps(uint atlas, vec2 origin, vec2 size, vec2 at, float dis
 void velk_light_map_cascade(uint entry, uint k, out vec3 middle, out float half_width, out float half_depth)
 {
     uint at = entry + VELK_LIGHT_MAP_ENTRY_CASCADES + k * VELK_LIGHT_MAP_CASCADE_WORDS;
-    middle = vec3(uintBitsToFloat(VELK_LIGHT_WORDS.data[at]), uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 1u]),
-                  uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 2u]))
+    middle = vec3(uintBitsToFloat(velk_light.data[at]), uintBitsToFloat(velk_light.data[at + 1u]),
+                  uintBitsToFloat(velk_light.data[at + 2u]))
            - VELK_GLOBALS.cam_pos.xyz;
-    half_width = uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 3u]);
-    half_depth = uintBitsToFloat(VELK_LIGHT_WORDS.data[at + 4u]);
+    half_width = uintBitsToFloat(velk_light.data[at + 3u]);
+    half_depth = uintBitsToFloat(velk_light.data[at + 4u]);
 }
 
 // Whether `rel`, from the middle of a cascade box `half_width` wide and `half_depth` deep across
@@ -143,7 +143,7 @@ bool velk_light_map_holds(uint i, uint map, vec3 center, float radius)
 {
     Light l = velk_light_at(pc.lights_base + i);
     if (l.flags.x != 0u) return true;
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
     uint entry = table + VELK_LIGHT_MAP_TABLE_HEADER_WORDS + (map & 255u) * VELK_LIGHT_MAP_ENTRY_WORDS;
     vec3 f = l.direction.xyz;
     vec3 r;
@@ -201,8 +201,8 @@ float velk_light_map_sun_through(uint table, uint atlas, uint slot, Light l, vec
 float velk_light_map_through(uint i, uint map, vec3 p, vec3 n, out uint code)
 {
     code = VELK_LIGHT_BLOCKER_CLEAR;
-    uint table = VELK_LIGHT_WORDS.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
-    uint atlas = VELK_LIGHT_WORDS.data[table + VELK_LIGHT_MAP_TABLE_ATLAS];
+    uint table = velk_light.data[CELLS_HEADER + VELK_LIGHT_HEADER_MAP_TABLE];
+    uint atlas = velk_light.data[table + VELK_LIGHT_MAP_TABLE_ATLAS];
     if (atlas == VELK_LIGHT_NONE) return 1.0;
     Light l = velk_light_at(pc.lights_base + i);
     if (l.flags.x == 0u) return velk_light_map_sun_through(table, atlas, map & 255u, l, p, n, code);

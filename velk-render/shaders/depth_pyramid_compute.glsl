@@ -4,6 +4,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
+#velk_include VELK_ARENA_PIXELS_GLSL
 
 layout(push_constant) uniform PC {
     uint depth_id;       // the depth texture, when source_word is 0xFFFFFFFF
@@ -13,7 +14,7 @@ layout(push_constant) uniform PC {
     uint target_word;    // the level written, in the depth pyramid arena
     uint width;
     uint height;
-    uint compute_word;   // compute raster's depth plane in the culling arena, a word a pixel, or 0xFFFFFFFF for none
+    uint compute_word;   // compute raster's depth plane in the pixels arena, a word a pixel, or 0xFFFFFFFF for none
     uint farthest_word;  // the pyramid's kDepthPyramidFarthest, in the depth pyramid arena
     uint farthest_step;  // 0 the first level, which finds it; 1 the second, which keeps it; 2 neither
     uint nearest_shift;  // how far past a level's words the frame's nearest depth's are (kDepthPyramidNearestNow)
@@ -33,7 +34,7 @@ float read_source(ivec2 at)
         float depth = texelFetch(velk_textures[nonuniformEXT(pc.depth_id)], at, 0).r;
         if (pc.compute_word != 0xFFFFFFFFu) {
             // Its lowest bits break ties, not part of the depth.
-            uint drawn = velk_culling.data[pc.compute_word + uint(at.y) * pc.source_width + uint(at.x)];
+            uint drawn = velk_pixels.data[pc.compute_word + uint(at.y) * pc.source_width + uint(at.x)];
             depth = max(depth, uintBitsToFloat(drawn & ~0xFFu));
         }
         return depth;

@@ -13,6 +13,7 @@
 #include <velk-render/frame/compute_shaders.h>
 #include <velk-render/frame/draw_call_emit.h>
 #include <velk-render/frame/light_map_layout.h>
+#include <velk-render/frame/light_pool_pass.h>
 #include <velk-render/frame/raster_shaders.h>
 #include "path/deferred_gbuffer.h"
 #include "path/ltc_table.h"
@@ -303,8 +304,9 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
         return p;
     }
 
-    string src;
-    src += deferred_compute_prelude_src;
+    // Its users are the light passes (lighting, changes, trace, soft shadows), which write the
+    // light arena.
+    string src = with_defines(deferred_compute_prelude_src, "#define VELK_LIGHT_WRITE\n");
     // The analytic area-light path is compiled in only for views that have an
     // area light. It never executes elsewhere, but its polygon arrays claim
     // registers in every branch the compiler must allocate for, and the lost
@@ -432,6 +434,12 @@ VELK_GPU_STRUCT RtPushC {
 
 namespace {
 
+// The light arena (IRenderBackend::kGlobalLight), which the light owns.
+IGpuArena::Ptr light_arena(FrameContext& ctx)
+{
+    return ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalLight, "light", sizeof(uint32_t)) : nullptr;
+}
+
 // A grid cube's bucket, before masking to the buckets there are. Mirrors velk_light_grid_hash.
 uint32_t light_grid_hash(int32_t x, int32_t y, int32_t z)
 {
@@ -447,7 +455,7 @@ uint32_t light_grid_hash(int32_t x, int32_t y, int32_t z)
 
 void DeferredPath::build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+    auto arena = light_arena(ctx);
     if (!arena) return;
     const auto& lights = render_view.lights;
     const auto ranged = [](const GpuLight& l) {
@@ -548,7 +556,7 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
         sized = l.flags[0] <= static_cast<uint32_t>(LightType::Area) && l.params[3] > 0.f;
     }
     if (!sized || (vs.shadow_soft.valid() && vs.shadow_soft_size == size)) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+    auto arena = light_arena(ctx);
     if (!arena) return;
     const uint32_t tiles_x = (size.x + kShadowTile - 1u) / kShadowTile;
     const uint32_t tiles_y = (size.y + kShadowTile - 1u) / kShadowTile;
@@ -570,9 +578,10 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         }
     }
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    if (!arena) return;
+    auto light = light_arena(ctx);
+    if (!arena || !light) return;
     if (!vs.light_changes.valid()) {
-        vs.light_changes = arena->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
+        vs.light_changes = light->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
     }
     // The screen probes' two stores and their ray store, a probe per kLightProbePixels square of
     // the G-buffer.
@@ -582,18 +591,18 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         vs.light_probe_count = 0;
         ArenaRegion* stores[3] = {&vs.light_probes[0], &vs.light_probes[1], &vs.light_probe_rays};
         for (ArenaRegion* store : stores) {
-            *store = probes != 0 ? arena->alloc(uint64_t(probes) * kLightProbeWords * sizeof(uint32_t)) : ArenaRegion{};
+            *store = probes != 0 ? light->alloc(uint64_t(probes) * kLightProbeWords * sizeof(uint32_t)) : ArenaRegion{};
             if (store->valid()) {
                 vector<uint32_t> empty;
                 empty.resize(size_t(probes) * kLightProbeWords, 0u);
-                arena->write_at(store->offset(), empty.data(), empty.size() * sizeof(uint32_t));
+                light->write_at(store->offset(), empty.data(), empty.size() * sizeof(uint32_t));
             }
         }
         // The list of probes that cast rays, empty, its trace's dispatch one group high and deep.
-        vs.light_probe_list = probes != 0 ? arena->alloc(uint64_t(kProbeListHeaderWords + probes * kProbeListEntryWords) * sizeof(uint32_t)) : ArenaRegion{};
+        vs.light_probe_list = probes != 0 ? light->alloc(uint64_t(kProbeListHeaderWords + probes * kProbeListEntryWords) * sizeof(uint32_t)) : ArenaRegion{};
         if (vs.light_probe_list.valid()) {
             const uint32_t header[kProbeListHeaderWords] = {0u, 0u, 1u, 1u, 0u, 0u, 0u, 0u};
-            arena->write_at(vs.light_probe_list.offset(), header, sizeof(header));
+            light->write_at(vs.light_probe_list.offset(), header, sizeof(header));
         }
         if (vs.light_probes[0].valid() && vs.light_probes[1].valid() && vs.light_probe_rays.valid() && vs.light_probe_list.valid()) {
             vs.light_probe_count = probes;
@@ -601,25 +610,26 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
     }
     // The probes' cells, once, all free.
     if (!vs.probe_cells.valid()) {
-        vs.probe_cells = arena->alloc(uint64_t(kProbeCellSlots) * kProbeCellWords * sizeof(uint32_t));
+        vs.probe_cells = light->alloc(uint64_t(kProbeCellSlots) * kProbeCellWords * sizeof(uint32_t));
         if (vs.probe_cells.valid()) {
             vector<uint32_t> empty;
             empty.resize(size_t(kProbeCellSlots) * kProbeCellWords, 0u);
-            arena->write_at(vs.probe_cells.offset(), empty.data(), empty.size() * sizeof(uint32_t));
+            light->write_at(vs.probe_cells.offset(), empty.data(), empty.size() * sizeof(uint32_t));
         }
     }
 
-    // The list of clusters drawn in compute and the words of each pixel, made again when the
-    // frame's size changes. The depth plane compute raster draws to starts clear, and the
-    // resolve clears it again after it.
+    // The list of clusters drawn in compute, in the culling arena, and the words of each pixel,
+    // in the pixels arena, made again when the frame's size changes. The depth plane compute
+    // raster draws to starts clear, and the resolve clears it again after it.
+    auto pixel_arena = ctx.resources->shared_arena(IRenderBackend::kGlobalPixels, "pixels", sizeof(uint32_t));
     const uint64_t pixels = uint64_t(size.x) * size.y;
-    if (pixels > 0 && (!vs.pixel_words.valid() || vs.pixel_words_size != size)) {
-        vs.pixel_words = arena->alloc(pixels * (1u + kPixelRecordWords) * sizeof(uint32_t));
+    if (pixel_arena && pixels > 0 && (!vs.pixel_words.valid() || vs.pixel_words_size != size)) {
+        vs.pixel_words = pixel_arena->alloc(pixels * (1u + kPixelRecordWords) * sizeof(uint32_t));
         vs.pixel_words_size = size;
         if (vs.pixel_words.valid()) {
             vector<uint32_t> clear;
             clear.resize(size_t(pixels));
-            arena->write_at(vs.pixel_words.offset(), clear.data(), clear.size() * sizeof(uint32_t));
+            pixel_arena->write_at(vs.pixel_words.offset(), clear.data(), clear.size() * sizeof(uint32_t));
         }
         // In one pass, as many clusters as its 64-bit words can tell apart, and those words, a
         // pixel each from an even word, clear.
@@ -634,14 +644,191 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         }
         vs.tiny_wide = {};
         if (one_pass) {
-            vs.tiny_wide = arena->alloc((2u * pixels + 1u) * sizeof(uint32_t));
+            vs.tiny_wide = pixel_arena->alloc((2u * pixels + 1u) * sizeof(uint32_t));
             if (vs.tiny_wide.valid()) {
                 vector<uint32_t> clear;
                 clear.resize(size_t(2u * pixels + 1u));
-                arena->write_at(vs.tiny_wide.offset(), clear.data(), clear.size() * sizeof(uint32_t));
+                pixel_arena->write_at(vs.tiny_wide.offset(), clear.data(), clear.size() * sizeof(uint32_t));
             }
         }
     }
+}
+
+uint32_t DeferredPath::light_pool_word(const ViewState& vs)
+{
+    return vs.light_ready ? vs.light_pool.word() : kLightNone;
+}
+
+void DeferredPath::reserve_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx)
+{
+    vs.light_ready = false;
+    reserve_light_pool(vs.light_pool, vs.instance_cull, ctx);
+    auto arena = light_arena(ctx);
+    if (!arena) return;
+    // The light of the records: a word holding how many entries, an entry a place of the cut's
+    // pool, and one for a record outside it; made again with the cut, each without light, which
+    // the carry pass gives the places the cut writes.
+    const InstanceCullPass::Cut* cut = instance_plain_cut(vs.instance_cull);
+    const uint32_t cut_word = cut ? static_cast<uint32_t>(cut->region.offset() / sizeof(uint32_t)) : kCullNoSlot;
+    if (!cut) {
+        vs.record_light = {};
+        vs.record_light_entries = 0;
+        vs.record_light_cut = kCullNoSlot;
+    } else if (!vs.record_light.valid() || cut_word != vs.record_light_cut || cut->capacity != vs.record_light_entries) {
+        const uint32_t entries = cut->capacity;
+        vector<uint32_t> words;
+        words.resize(1u + size_t(entries + 1u) * kRecordLightWords, 0u);
+        words[0] = entries;
+        for (uint32_t e = 0; e <= entries; ++e) {
+            uint32_t* at = words.data() + 1u + size_t(e) * kRecordLightWords;
+            at[kRecordLightValue] = kLightNone;
+            at[kRecordLightRadiance] = kLightNone;
+            at[kRecordLightRadianceDir] = 0u;
+        }
+        vs.record_light = arena->alloc(words.size() * sizeof(uint32_t));
+        vs.record_light_entries = vs.record_light.valid() ? entries : 0u;
+        vs.record_light_cut = vs.record_light.valid() ? cut_word : kCullNoSlot;
+        if (vs.record_light.valid()) {
+            arena->write_at(vs.record_light.offset(), words.data(), words.size() * sizeof(uint32_t));
+        }
+    }
+    // The light of the quad trees' nodes: room for the scene's nodes and a quarter more, an entry
+    // for a node outside them, and a seen generation for each entry of the partition table, 0,
+    // which no tree has: the light pass starts every tree's nodes over in its first frame.
+    const uint32_t nodes = render_view.bvh.quad_nodes;
+    const uint32_t partitions = render_view.bvh.plain_partitions != kCullNoSlot ? render_view.bvh.plain_partition_count : 0u;
+    if (!vs.node_light.valid() || nodes > vs.node_light_entries || partitions != vs.node_light_partitions) {
+        const uint32_t entries = nodes + nodes / 4u + 64u;
+        const uint64_t spare = 1u + uint64_t(entries) * kNodeLightWords;
+        vs.node_light = arena->alloc((spare + kNodeLightWords + partitions) * sizeof(uint32_t));
+        vs.node_light_entries = vs.node_light.valid() ? entries : 0u;
+        vs.node_light_partitions = vs.node_light.valid() ? partitions : 0u;
+        if (vs.node_light.valid()) {
+            arena->write_at(vs.node_light.offset(), &entries, sizeof(entries));
+            vector<uint32_t> tail;
+            tail.resize(kNodeLightWords + size_t(partitions), 0u);
+            tail[kNodeLightValue] = kLightNone;
+            tail[kNodeLightRadiance] = kLightNone;
+            arena->write_at(vs.node_light.offset() + spare * sizeof(uint32_t), tail.data(), tail.size() * sizeof(uint32_t));
+        }
+    }
+    vs.light_ready = !vs.light_pool.segments.empty() && vs.record_light.valid() && vs.node_light.valid();
+}
+
+void DeferredPath::publish_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx)
+{
+    if (!ctx.globals_arena) return;
+    const uint32_t tables[2] = {
+        vs.light_ready ? static_cast<uint32_t>(vs.record_light.offset() / sizeof(uint32_t)) : kLightNone,
+        vs.light_ready ? static_cast<uint32_t>(vs.node_light.offset() / sizeof(uint32_t)) : kLightNone};
+    static_assert(offsetof(FrameGlobals, node_light) == offsetof(FrameGlobals, record_light) + sizeof(uint32_t),
+                  "written as one run");
+    // The view's globals, and its chooser's, which its culling and the light's pass after it read.
+    const uint32_t bases[2] = {render_view.view_globals_base, render_view.cull_globals_base};
+    const uint32_t count = render_view.chosen_by_other && render_view.cull_globals_base != render_view.view_globals_base ? 2u : 1u;
+    for (uint32_t k = 0; k < count; ++k) {
+        publish_record_pool(vs.instance_cull, bases[k], ctx);
+        ctx.globals_arena->update_at(uint64_t(bases[k]) * sizeof(FrameGlobals) + offsetof(FrameGlobals, record_light), tables,
+                                     sizeof(tables));
+    }
+}
+
+void DeferredPath::emit_light_records_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
+                                           uint32_t cull_globals)
+{
+    const InstanceCullPass::Cut* cut = instance_plain_cut(vs.instance_cull);
+    if (!vs.light_ready || !cut || !ctx.backend || !ctx.render_ctx || !ctx.resources) return;
+    // The carry and the mark take their sizes from the cut, in the culling arena.
+    IGpuBuffer* culling_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalCulling);
+    if (!culling_buffer) return;
+    const auto pipeline_for = [&](string_view src, uint64_t key) {
+        auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
+        return found ? found : ctx.render_ctx->pipelines().compile_compute(src, key);
+    };
+    auto reset_pipeline = pipeline_for(light_node_reset_src, 0x4c69'6768'744e'5273ULL);
+    auto carry_pipeline = pipeline_for(light_carry_src, 0x4c69'6768'7443'7279ULL);
+    auto mark_pipeline = pipeline_for(light_mark_src, 0x4c69'6768'744d'726bULL);
+    auto sweep_pipeline = pipeline_for(light_sweep_src, 0x4c69'6768'7453'7770ULL);
+    auto pieces_pipeline = pipeline_for(light_pieces_src, 0x4c69'6768'7450'6363ULL);
+    if (!reset_pipeline || !carry_pipeline || !mark_pipeline || !sweep_pipeline || !pieces_pipeline) return;
+
+    LightPool& pool = vs.light_pool;
+    const uint32_t cut_word = static_cast<uint32_t>(cut->region.offset() / sizeof(uint32_t));
+    const uint32_t partitions = render_view.bvh.plain_partitions != kCullNoSlot ? vs.node_light_partitions : 0u;
+    // What the recording names: the cut, its carry list and items, the pool and its pages, the
+    // partition table, the globals, and the culling arena's buffer the dispatches' sizes are in.
+    const uint32_t recorded[10] = {cut_word,  cut->carry_word, instance_items_word(vs.instance_cull), pool.word(),
+                                   pool.pages(), render_view.bvh.plain_partitions, partitions, cull_globals, 0u, 0u};
+    static_assert(sizeof(recorded) == sizeof(vs.light_records_recorded), "What the pass was recorded with");
+    bool dirty = std::memcmp(recorded, vs.light_records_recorded, sizeof(recorded)) != 0 || culling_buffer != vs.light_records_buffer
+              || culling_buffer->size_bytes() != vs.light_records_buffer_size;
+    std::memcpy(vs.light_records_recorded, recorded, sizeof(recorded));
+    vs.light_records_buffer = culling_buffer;
+    vs.light_records_buffer_size = culling_buffer->size_bytes();
+    pool.recorded_pages = pool.pages();
+    emit_cached_view_pass(vs.light_records_pass, dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.light_records", "other:deferred.light_records"),
+                          graph, [&](CachedPassRecording& rec) {
+        auto cmd = ctx.backend->create_command_buffer();
+        if (!cmd) return;
+        const auto dispatch = [&](IGpuPipeline* used, const void* pc, uint32_t pc_size, uint32_t groups, uint32_t args_word) {
+            DispatchCall dc{};
+            dc.pipeline = used;
+            dc.groups_x = groups;
+            dc.groups_y = 1;
+            dc.groups_z = 1;
+            dc.root_constants_size = pc_size;
+            std::memcpy(dc.root_constants, pc, pc_size);
+            if (args_word != kCullNoSlot) {
+                cmd->record_dispatch_indirect(dc, culling_buffer, uint64_t(args_word) * sizeof(uint32_t));
+            } else {
+                cmd->record_dispatch(dc);
+            }
+        };
+        const auto order = [&]() { cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect); };
+        const uint32_t pool_word = pool.word();
+        cmd->begin_recording();
+        cmd->push_label("DeferredPath: light records");
+        // The nodes of trees built or numbered again start over, before anything reads them.
+        if (partitions != 0u) {
+            const uint32_t reset_pc[3] = {render_view.bvh.plain_partitions, partitions, cull_globals};
+            dispatch(reset_pipeline.get(), reset_pc, sizeof(reset_pc), partitions, kCullNoSlot);
+            order();
+        }
+        // The places the cut wrote this frame take the light of the records they were.
+        const uint32_t carry_pc[2] = {cut_word, cull_globals};
+        dispatch(carry_pipeline.get(), carry_pc, sizeof(carry_pc), 1u, cut->carry_word + kCarryListGroups);
+        order();
+        // The records are what they are this frame: the light pages none of them names are free
+        // again.
+        const uint32_t begin_pc[2] = {pool_word, 1u};
+        dispatch(sweep_pipeline.get(), begin_pc, sizeof(begin_pc), 1u, kCullNoSlot);
+        order();
+        const uint32_t mark_pc[5] = {cut_word, pool_word, 0u, instance_items_word(vs.instance_cull), cull_globals};
+        dispatch(mark_pipeline.get(), mark_pc, sizeof(mark_pc), 1u, cut_word + kCutDrawGroups);
+        order();
+        // The pieces: what no pixel reads unlinked, then those still linked marked.
+        const uint32_t piece_groups = (pool.pages() + 63u) / 64u;
+        const uint32_t unlink_pc[2] = {pool_word, 0u};
+        dispatch(pieces_pipeline.get(), unlink_pc, sizeof(unlink_pc), piece_groups, kCullNoSlot);
+        order();
+        const uint32_t keep_pc[2] = {pool_word, 1u};
+        dispatch(pieces_pipeline.get(), keep_pc, sizeof(keep_pc), piece_groups, kCullNoSlot);
+        order();
+        const uint32_t sweep_pc[2] = {pool_word, 0u};
+        dispatch(sweep_pipeline.get(), sweep_pc, sizeof(sweep_pc), (pool.pages() / 32u + 63u) / 64u, kCullNoSlot);
+        cmd->pop_label();
+        cmd->end_recording();
+        rec.cmd = std::move(cmd);
+        rec.held.push_back(std::move(reset_pipeline));
+        rec.held.push_back(std::move(carry_pipeline));
+        rec.held.push_back(std::move(mark_pipeline));
+        rec.held.push_back(std::move(sweep_pipeline));
+        rec.held.push_back(std::move(pieces_pipeline));
+        // It reads what the culling wrote and the sizes it left, and the headers written for the
+        // frame; it writes only the light arena.
+        rec.declare(GpuWork::Compute | GpuWork::Indirect, {{GpuWork::Compute | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
+    });
 }
 
 uint32_t DeferredPath::pixel_ids_word(const ViewState& vs)
@@ -863,6 +1050,7 @@ void DeferredPath::reserve(IViewEntry& entry, const RenderView& render_view, Fra
     vs.instance_cull.trace_entry = trace_entry_from_env();
     reserve_instance_cull(vs.instance_cull, render_view.batches, ctx, render_view.bvh.plain_partitions,
                           render_view.bvh.plain_partition_count);
+    reserve_light(vs, render_view, ctx);
 }
 
 void DeferredPath::build_passes(IViewEntry& entry,
@@ -909,7 +1097,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
     // holds only for the camera that chooses (occlusion, compute raster, far instances) is off.
     const bool chosen = render_view.chosen_by_other;
     vs.instance_cull.chosen_by_other = chosen;
-    vs.instance_cull.light_trace_ms = camera_state ? camera_state->light_trace_ms : 4.f;
+    vs.light_pool.target_ms = camera_state ? camera_state->light_trace_ms : 4.f;
     // Traced reflections switched on or off: off, the lighting reads none; on again, they start
     // over rather than from what was traced before.
     const bool traced_reflections = !camera_state || camera_state->traced_reflections;
@@ -935,6 +1123,10 @@ void DeferredPath::build_passes(IViewEntry& entry,
                             chosen, render_view.bvh.plain_partitions, render_view.bvh.plain_partition_count);
     publish_ray_top(vs.instance_cull, render_view.view_globals_base, ctx);
     publish_trace(vs.instance_cull, render_view.view_globals_base, ctx);
+    // The light's pass after the culling's: the records' and the nodes' light follow what the
+    // culling chose, and the pages no record names are freed.
+    publish_light(vs, render_view, ctx);
+    emit_light_records_pass(vs, render_view, ctx, graph, cull_globals);
     if (vs.instance_cull.arena_generation != culling_generation) {
         vs.visibility_dirty = true;
         vs.transparent_dirty = true;
@@ -958,17 +1150,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
     }
     // The draws name the view's quad list, the records of items drawn by their own pass and
     // which of those are drawn by their clusters, which culling makes again when batches change.
-    CutDrawWords cut_draw_words = instance_cut_draw_words(vs.instance_cull);
-    if (cut_draw_words.quads_word != vs.cut_draw_words.quads_word
-        || cut_draw_words.quad_capacity != vs.cut_draw_words.quad_capacity
-        || cut_draw_words.check_word != vs.cut_draw_words.check_word
-        || cut_draw_words.own_records.size() != vs.cut_draw_words.own_records.size()
-        || !std::equal(cut_draw_words.own_records.begin(), cut_draw_words.own_records.end(),
-                       vs.cut_draw_words.own_records.begin())
-        || cut_draw_words.own_clusters.size() != vs.cut_draw_words.own_clusters.size()
-        || !std::equal(cut_draw_words.own_clusters.begin(), cut_draw_words.own_clusters.end(),
-                       vs.cut_draw_words.own_clusters.begin())) {
-        vs.cut_draw_words = std::move(cut_draw_words);
+    if (update_cut_draw_words(vs.cut_draw_words, vs.instance_cull)) {
         vs.visibility_dirty = true;
         vs.transparent_dirty = true;
     }
@@ -994,7 +1176,10 @@ void DeferredPath::build_passes(IViewEntry& entry,
     emit_light_maps_pass(vs, render_view, ctx, graph);
     emit_light_claim_pass(vs, render_view, ctx, graph);
 
-    if (vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
+    if (vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) {
+        publish_draw_links(vs.instance_cull, vs.cut_draw_words, ctx);
+        return;
+    }
     ensure_deferred_output(vs, static_cast<int>(vs.gbuffer_size.x), static_cast<int>(vs.gbuffer_size.y), graph);
     // A debug view covers every pixel, so nothing is lit under it.
     if (visibility_mode == 0) {
@@ -1026,6 +1211,8 @@ void DeferredPath::build_passes(IViewEntry& entry,
     if (visibility_mode == 0) {
         emit_transparent_pass(entry, vs, render_view, color_target, ctx, graph);
     }
+    // Every draw emission is done: culling writes the draw record words it names.
+    publish_draw_links(vs.instance_cull, vs.cut_draw_words, ctx);
 }
 
 void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx,
@@ -1272,7 +1459,7 @@ void DeferredPath::emit_visibility_resolve_pass(ViewState& vs, const RenderView&
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!pipeline) {
         pipeline = ctx.render_ctx->pipelines().compile_compute(
-            string_view(compose_rt_compute(*ctx.snippets, visibility_resolve_main_src)), key);
+            string_view(compose_rt_compute(*ctx.snippets, visibility_resolve_main_src, "#define VELK_PIXELS_WRITE\n")), key);
     }
     if (!pipeline) return;
 
@@ -1322,19 +1509,21 @@ void DeferredPath::emit_visibility_resolve_pass(ViewState& vs, const RenderView&
 
 void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    const LightPool& pool = vs.instance_cull.light_pool;
+    const LightPool& pool = vs.light_pool;
     const vector<uint32_t>& cuts = vs.instance_cull.ray_top_cuts;
     vs.lights_moved = false;
     vs.light_changes_all = false;
     vs.light_changes_sun = false;
     vs.light_changes_listed = false;
-    if (pool.segments.empty() || !vs.light_changes.valid() || !vs.light_header.valid() || cuts.empty()
+    if (!vs.light_ready || !vs.light_changes.valid() || !vs.light_header.valid() || cuts.empty()
         || !vs.instance_cull.ray_top.valid()) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
-    if (!arena_buffer) return;
+    // The change list is in the light arena; the dispatch over each cut's records takes its size
+    // from the cut, in the culling arena.
+    auto arena = light_arena(ctx);
+    IGpuBuffer* arena_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalCulling);
+    if (!arena || !arena_buffer) return;
 
     vector<uint32_t> words(kLightChangeHeaderWords, 0u);
     uint32_t count = 0;
@@ -1583,8 +1772,8 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
 
 void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    const LightPool& pool = vs.instance_cull.light_pool;
-    if (!vs.visibility || !vs.gbuffer || pool.segments.empty() || !vs.pixel_words.valid()) return;
+    const LightPool& pool = vs.light_pool;
+    if (!vs.visibility || !vs.gbuffer || !vs.light_ready || !vs.pixel_words.valid()) return;
 
     constexpr uint64_t kKey = 0x4c69'6768'7443'6c6dULL;
     auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{kKey, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -1655,10 +1844,9 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     // Recorded every frame: the trace follows the view's globals and lights.
     std::memcpy(vs.light_claim_recorded, &pc, sizeof(pc));
     const bool other = vs.instance_cull.chosen_by_other;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
+    IGpuBuffer* arena_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalLight);
     // One dispatch of a chain: of groups_x by groups_y groups, or with args_word one whose size
-    // the culling arena holds at that word. Each after the first reads what the one before wrote.
+    // the light arena holds at that word. Each after the first reads what the one before wrote.
     // With a mark, the pass's time up to the end of this step shows under that label.
     struct Step
     {
@@ -1811,7 +1999,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
 
 void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    const LightPool& pool = vs.instance_cull.light_pool;
+    const LightPool& pool = vs.light_pool;
     if (!vs.gbuffer || !ctx.snippets || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
     // Its stores come from ensure_arena_words, before anything is recorded.
     const uint32_t probes = vs.light_probe_count;
@@ -1842,22 +2030,21 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         if (reads) main_src += "#define VELK_PROBE_READS\n";
         main_src += light_probes_main_src;
-        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads)), key);
+        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
     if (!pipeline) return;
     // The filter traces nothing: the RT prelude and the filter alone.
     constexpr uint64_t kFilterKey = 0x4c50'4649'4c54'0001ULL;
     auto filter_pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{kFilterKey, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!filter_pipeline) {
-        string src;
-        src += rt_compute_prelude_src;
+        string src = with_defines(rt_compute_prelude_src, "#define VELK_LIGHT_WRITE\n");
         src += light_probes_filter_src;
         filter_pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(src), kFilterKey);
     }
     if (!filter_pipeline) return;
 
     RtPushC pc{};
-    pc.shapes_base = pool.segments.empty() ? kLightNone : pool.word();
+    pc.shapes_base = light_pool_word(vs);
     pc.globals_base = render_view.view_globals_base;
     pc.light_count = static_cast<uint32_t>(render_view.lights.size());
     pc.lights_base = render_view.lights_base;
@@ -1885,8 +2072,8 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     pc.more[3] = list_word;
     RtPushC trace_pc = pc;
     trace_pc.more[3] = list_word | 0x80000000u;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
+    // The probe list, whose count sizes the trace, is in the light arena.
+    IGpuBuffer* arena_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalLight);
     if (!arena_buffer) return;
     // The filter: the ray store into this frame's store; then the cells no probe reads any more.
     RtPushC filter_pc = pc;
@@ -1956,7 +2143,6 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
 
 void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    const LightPool& pool = vs.instance_cull.light_pool;
     if (!vs.traced_reflections || !vs.gbuffer || !ctx.snippets || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
     const uint32_t width = vs.gbuffer_size.x;
     const uint32_t height = vs.gbuffer_size.y;
@@ -2005,7 +2191,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
         main_src += "#define VELK_REFLECT 1\n";
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         main_src += light_probes_main_src;
-        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kReflectGroupThreads)), key);
+        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kReflectGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
     if (!pipeline) return;
     constexpr uint64_t kResolveKey = 0x5245'464c'5253'0001ULL;
@@ -2025,7 +2211,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
     const uint32_t material_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::MaterialParams));
 
     RtPushC pc{};
-    pc.shapes_base = pool.segments.empty() ? kLightNone : pool.word();
+    pc.shapes_base = light_pool_word(vs);
     pc.globals_base = render_view.view_globals_base;
     pc.light_count = static_cast<uint32_t>(render_view.lights.size());
     pc.lights_base = render_view.lights_base;
@@ -2131,13 +2317,12 @@ void DeferredPath::emit_visibility_debug_pass(ViewState& vs, const RenderView& r
             uint32_t ids_id, output_id, width, height, mode, pyramid_word, chooser_globals, dim_outside, pool_word;
             float light_pixels;
         };
-        const LightPool& pool = vs.instance_cull.light_pool;
         const PushC pc{pixel_ids_word(vs),
                        static_cast<uint32_t>(vs.deferred_output->get_gpu_handle(GpuResourceKey::Default)),
                        vs.visibility_size.x, vs.visibility_size.y, mode,
                        static_cast<uint32_t>(vs.depth_pyramid.offset() / sizeof(uint32_t)),
                        render_view.chosen_by_other ? render_view.cull_globals_base : render_view.view_globals_base,
-                       render_view.chosen_by_other ? 1u : 0u, pool.segments.empty() ? kCullNoSlot : pool.word(), kLightPixels};
+                       render_view.chosen_by_other ? 1u : 0u, light_pool_word(vs), kLightPixels};
         DispatchCall dc{};
         dc.pipeline = pipeline.get();
         dc.groups_x = (vs.visibility_size.x + 7u) / 8u;
@@ -2532,8 +2717,7 @@ void DeferredPath::ensure_deferred_output(ViewState& vs, int w, int h, IRenderGr
 void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
     vs.shadow_soft_word = kLightNone;
-    const LightPool& pool = vs.instance_cull.light_pool;
-    if (!vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0 || pool.segments.empty() || !vs.pixel_words.valid()
+    if (!vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0 || !vs.light_ready || !vs.pixel_words.valid()
         || !vs.light_header.valid()) {
         return;
     }
@@ -2545,14 +2729,12 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         sized =l.flags[0] <= static_cast<uint32_t>(LightType::Area) && l.params[3] > 0.f;
     }
     if (!sized) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    if (!arena) return;
 
     const uint32_t width = vs.gbuffer_size.x;
     const uint32_t height = vs.gbuffer_size.y;
     const uint32_t tiles_x = (width + kShadowTile - 1u) / kShadowTile;
     const uint32_t tiles_y = (height + kShadowTile - 1u) / kShadowTile;
-    // Made in reserve (ensure_shadow_soft): growing the culling arena here would leave the passes
+    // Made in reserve (ensure_shadow_soft): growing the light arena here would leave the passes
     // recorded before this one naming the old buffer.
     if (!vs.shadow_soft.valid() || vs.shadow_soft_size != vs.gbuffer_size) return;
 
@@ -2582,7 +2764,7 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     pc.lights_base = render_view.lights_base;
     pc.cells_header = static_cast<uint32_t>(vs.light_header.offset() / sizeof(uint32_t));
     // As the lighting reads the points of light: the pool, the pixel ids and kLightPixels.
-    pc.spare3 = pool.word();
+    pc.spare3 = light_pool_word(vs);
     pc.spare4 = pixel_ids_word(vs);
     pc.spare2 = vs.visibility_size.x;
     std::memcpy(&pc.spare5, &kLightPixels, sizeof(float));
@@ -2597,8 +2779,8 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd.record_dispatch(dc);
     };
-    // The arena's buffer after the allocation above, which may have replaced it.
-    IGpuBuffer* arena_buffer = arena->buffer();
+    // The light arena's buffer, which holds the softening's size.
+    IGpuBuffer* arena_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalLight);
     if (!arena_buffer) return;
     bool recorded = false;
     bool dirty = true;
@@ -2684,7 +2866,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     }
 
     const bool maps = vs.light_map_count != 0;
-    auto lighting_pipeline = ensure_pipeline(ctx, has_area_light, vs.instance_cull.light_pool.reads, maps);
+    auto lighting_pipeline = ensure_pipeline(ctx, has_area_light, vs.light_pool.reads, maps);
     if (!lighting_pipeline) return;
     if (maps != vs.lighting_maps) {
         vs.lighting_maps = maps;
@@ -2726,8 +2908,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.env_params[0] = render_view.env.intensity;
     pc.env_params[1] = render_view.env.rotation_rad;
     // Direct light from the points of light: the pool, the pixel ids and kLightPixels.
-    const LightPool& pool = vs.instance_cull.light_pool;
-    pc.spare3 = pool.segments.empty() || !vs.pixel_words.valid() ? kLightNone : pool.word();
+    pc.spare3 = vs.pixel_words.valid() ? light_pool_word(vs) : kLightNone;
     pc.spare4 = vs.pixel_words.valid() ? pixel_ids_word(vs) : 0u;
     pc.spare2 = vs.visibility_size.x;
     std::memcpy(&pc.spare5, &kLightPixels, sizeof(float));
@@ -2824,9 +3005,8 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
     for (const auto& l : render_view.lights) {
         if (l.flags[0] == static_cast<uint32_t>(LightType::Area)) has_area_light = true;
     }
-    const LightPool& pool = vs.instance_cull.light_pool;
     TransparentLitPushC lit_pc{};
-    lit_pc.pool_word = pool.segments.empty() ? kLightNone : pool.word();
+    lit_pc.pool_word = light_pool_word(vs);
     lit_pc.light_pixels = kLightPixels;
     lit_pc.cells_header = lit ? static_cast<uint32_t>(vs.light_header.offset() / sizeof(uint32_t)) : 0u;
     lit_pc.light_count = static_cast<uint32_t>(render_view.lights.size());

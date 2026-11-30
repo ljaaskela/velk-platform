@@ -17,6 +17,9 @@
 // view shows a level of.
 #include <velk-render/glsl/arena_depth_pyramid.inc>
 
+// The pixels arena's binding (VELK_ARENA_PIXELS_GLSL), whose pixel words the resolve writes.
+#include <velk-render/glsl/arena_pixels.inc>
+
 #include <cstdio>
 #include <cstring>
 
@@ -81,8 +84,8 @@ inline constexpr string_view ray_tree_bounds_compute_src = VELK_RAY_TREE_BOUNDS_
 #include <velk-render/glsl/visibility_debug_compute.inc>
 inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBUG_COMPUTE_GLSL;
 
-// What the points of light's shaders take of the light code, built on the deferred prelude: the
-// culling arena (written by the trace), the light grid, whose word is in the light header at
+// What the points of light's shaders take of the light code, built on the deferred prelude, which
+// declares the light arena writable: the light grid, whose word is in the light header at
 // CELLS_HEADER (pc.cells_header), word 18, and the area lights' axes.
 #include <velk-render/glsl/light_grid_only.inc>
 
@@ -98,13 +101,13 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 #include <velk-render/glsl/shadow_apply.inc>
 
 // The lights by where they reach, rebuilt each frame (DeferredPath::build_light_grid), in the
-// culling arena at the light header's word 18, 0xFFFFFFFF if there is none. Its words: how many
+// light arena at the light header's word 18, 0xFFFFFFFF if there is none. Its words: how many
 // buckets, a power of two; the size of its cubes, a float; how many lights are listed
 // everywhere, and a spare word; those lights; then two words a bucket, where its lights start
 // from the grid's first word and how many; then the buckets' lights. A light is listed in the
 // cubes its range's box covers, or everywhere. A bucket holds the lights of the cubes that hash
 // to it, so it can list lights that do not reach a place in its cube. Follows the declaration
-// of velk_light_cell_words and CELLS_HEADER.
+// of CELLS_HEADER.
 #include <velk-render/glsl/light_grid.inc>
 
 /// The light code the points of light's passes are built with (the lighting pass and
@@ -277,28 +280,44 @@ inline void append_rt_intersect_shape(string& src, const IFrameSnippetRegistry& 
     append_literal("}\n");
 }
 
+/// @p prelude with @p defines put right after its #version line, before anything it includes.
+/// A composer grants the arena writes its shader needs this way (VELK_LIGHT_WRITE,
+/// VELK_PIXELS_WRITE, ...): the arenas' includes are read only without them.
+inline string with_defines(string_view prelude, string_view defines)
+{
+    string src;
+    const size_t version = prelude.find(string_view("#version"));
+    const size_t line_end = version != string_view::npos ? prelude.find('\n', version) : string_view::npos;
+    if (defines.empty() || line_end == string_view::npos) {
+        src += prelude;
+        if (!defines.empty()) src += defines;
+        return src;
+    }
+    src += prelude.substr(0, line_end + 1);
+    src += defines;
+    src += prelude.substr(line_end + 1);
+    return src;
+}
+
 /**
  * @brief Composes a compute shader that traces rays and runs no material code: the RT prelude,
  *        the frame's intersect snippets and intersect_shape, then @p main_src. Its pipeline
  *        depends only on the frame's intersects. A work group is @p group_threads threads in a
- *        row; 0 keeps the prelude's 8 by 8.
+ *        row; 0 keeps the prelude's 8 by 8. @p writes are the defines granting the arenas the
+ *        shader writes (with_defines).
  */
-inline string compose_rt_trace(const IFrameSnippetRegistry& snippets, string_view main_src, uint32_t group_threads = 0)
+inline string compose_rt_trace(const IFrameSnippetRegistry& snippets, string_view main_src, uint32_t group_threads,
+                               string_view writes)
 {
-    string src;
+    string defines;
+    defines += writes;
     if (group_threads != 0) {
-        // The group size goes right after the #version line, before the prelude reads it.
-        const size_t version = rt_compute_prelude_src.find(string_view("#version"));
-        const size_t line_end = rt_compute_prelude_src.find('\n', version);
-        src += rt_compute_prelude_src.substr(0, line_end + 1);
         char define[64];
         const int length = std::snprintf(define, sizeof(define), "#define VELK_RT_GROUP_THREADS %u\n", group_threads);
         // As long as written: a string_view of the whole array would take its NUL and what follows.
-        src += string_view(define, length > 0 ? size_t(length) : 0u);
-        src += rt_compute_prelude_src.substr(line_end + 1);
-    } else {
-        src += rt_compute_prelude_src;
+        defines += string_view(define, length > 0 ? size_t(length) : 0u);
     }
+    string src = with_defines(rt_compute_prelude_src, string_view(defines));
     append_rt_intersect_includes(src, snippets);
     append_rt_intersect_shape(src, snippets);
     src += main_src;
@@ -332,17 +351,18 @@ inline constexpr string_view velk_surface_src = VELK_SURFACE_GLSL;
  *   7. velk_resolve_fill switch              (calls eval_fn, may call velk_pbr_shade)
  *   8. intersect_shape switch                (built-in kinds + registered snippets)
  *   9. rt_compute_main_src                   (primary loop + bounce logic)
+ *
+ * @p writes are the defines granting the arenas the shader writes (with_defines); none for
+ * the RT and reference paths, which only read them.
  */
-inline string compose_rt_compute(const IFrameSnippetRegistry& snippets,
-                                 string_view main_src = {})
+inline string compose_rt_compute(const IFrameSnippetRegistry& snippets, string_view main_src, string_view writes)
 {
     const auto& material_ids        = snippets.frame_materials();
     const auto& shadow_tech_ids     = snippets.frame_shadow_techs();
     const auto& material_info       = snippets.material_info_by_id();
     const auto& shadow_tech_info    = snippets.shadow_tech_info_by_id();
 
-    string src;
-    src += rt_compute_prelude_src;
+    string src = with_defines(rt_compute_prelude_src, writes);
     for (auto id : material_ids) {
         if (id == 0 || id > material_info.size()) continue;
         const auto& mi = material_info[id - 1];

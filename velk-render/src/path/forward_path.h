@@ -88,6 +88,9 @@ private:
         /// recorded draws by cluster name; another has them made again.
         IGpuBuffer* draw_buffers[2] = {};
         size_t draw_buffer_sizes[2] = {};
+        /// What the culling leaves for the draws, which the recorded draws name, and what their
+        /// emission tells it of the draw records (publish_draw_links).
+        CutDrawWords cut_draw_words;
     };
     std::unordered_map<IViewEntry*, CachedPass> cached_passes_;
 };

@@ -14,18 +14,18 @@ uint g_listed_by = VELK_LIGHT_LISTED_VERTICES;
 // frame.
 bool velk_light_take_rays(uint pool, uint rays, bool first)
 {
-    uint budget = VELK_LIGHT_WORDS.data[pool + VELK_POOL_RAY_BUDGET];
+    uint budget = velk_light.data[pool + VELK_POOL_RAY_BUDGET];
     uint reserved = 0u;
     if (first) {
-        atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_FIRST_RAYS_ASKED], rays);
+        atomicAdd(velk_light.data[pool + VELK_POOL_FIRST_RAYS_ASKED], rays);
     } else {
-        reserved = min(VELK_LIGHT_WORDS.data[pool + VELK_POOL_LAST_FIRST_RAYS_ASKED], budget);
+        reserved = min(velk_light.data[pool + VELK_POOL_LAST_FIRST_RAYS_ASKED], budget);
         budget -= reserved;
     }
-    uint before = atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_RAYS_LISTED], rays);
+    uint before = atomicAdd(velk_light.data[pool + VELK_POOL_RAYS_LISTED], rays);
     if (before + rays <= budget || (before == 0u && (first || reserved == 0u))) return true;
     // Given back, so that a smaller light after it can still fit.
-    atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_RAYS_LISTED], 0u - rays);
+    atomicAdd(velk_light.data[pool + VELK_POOL_RAYS_LISTED], 0u - rays);
     return false;
 }
 
@@ -35,13 +35,13 @@ bool velk_light_take_rays(uint pool, uint rays, bool first)
 void velk_light_list_entry(uint pool, uint kind, uint at, uint instance, uint table, uint rays)
 {
     if (!velk_light_take_rays(pool, rays, true)) return;
-    uint i = atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACES], 1u);
+    uint i = atomicAdd(velk_light.data[pool + VELK_POOL_TRACES], 1u);
     if (i >= VELK_LIGHT_TRACE_CAPACITY) return;
-    uint w = VELK_LIGHT_WORDS.data[pool + VELK_POOL_TRACE_WORD] + i * VELK_LIGHT_TRACE_WORDS;
-    VELK_LIGHT_WORDS.data[w + VELK_TRACE_ENTRY_HOW] = kind;
-    VELK_LIGHT_WORDS.data[w + VELK_TRACE_ENTRY_AT] = at;
-    VELK_LIGHT_WORDS.data[w + VELK_TRACE_ENTRY_INSTANCE] = instance;
-    VELK_LIGHT_WORDS.data[w + VELK_TRACE_ENTRY_TABLE] = table;
+    uint w = velk_light.data[pool + VELK_POOL_TRACE_WORD] + i * VELK_LIGHT_TRACE_WORDS;
+    velk_light.data[w + VELK_TRACE_ENTRY_HOW] = kind;
+    velk_light.data[w + VELK_TRACE_ENTRY_AT] = at;
+    velk_light.data[w + VELK_TRACE_ENTRY_INSTANCE] = instance;
+    velk_light.data[w + VELK_TRACE_ENTRY_TABLE] = table;
 }
 
 // Lists the coarse light of the own points whose first page is `page`, once a frame, when it is
@@ -51,12 +51,12 @@ void velk_light_list_coarse(uint pool, uint page, uint instance, uint frame, uin
 {
     uint first = velk_light_page(pool, page);
     uint at = first + VELK_PAGE_COARSE;
-    uint value = VELK_LIGHT_WORDS.data[at];
+    uint value = velk_light.data[at];
     if (value < VELK_LIGHT_ONE_VALUE || value >= VELK_LIGHT_PENDING || !velk_light_one_due(value)) return;
     uint listed = (value & ~(31u << VELK_LIGHT_ONE_QUEUED_SHIFT)) | ((frame & 31u) << VELK_LIGHT_ONE_QUEUED_SHIFT);
-    if (listed == value || atomicCompSwap(VELK_LIGHT_WORDS.data[at], value, listed) != value) return;
+    if (listed == value || atomicCompSwap(velk_light.data[at], value, listed) != value) return;
     // Seeded, its trace casts no rays.
-    velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE, page, instance, VELK_LIGHT_WORDS.data[first + VELK_PAGE_CLUSTER],
+    velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE, page, instance, velk_light.data[first + VELK_PAGE_CLUSTER],
                           velk_light_seeded(value) ? 1u : max(lights, 1u));
 }
 
@@ -73,37 +73,37 @@ void velk_light_list_at(uint pool, uint word, uint bw, uint first, uint entry_fi
                         uint frame, bool coarse)
 {
     uint at = word + 1u;
-    uint state = VELK_LIGHT_WORDS.data[at];
+    uint state = velk_light.data[at];
     uint piece = (entry_point & VELK_LIGHT_POINT_PIECE) != 0u ? entry_first : VELK_LIGHT_NONE;
     uint traces = velk_light_point_traces(pool, first, piece, state);
-    uint codes = traces != 0u ? VELK_LIGHT_WORDS.data[bw] : 0u;
+    uint codes = traces != 0u ? velk_light.data[bw] : 0u;
     if (traces != 0u && !velk_light_any_due(codes)) return;
     uint now = frame & 0x0FFFFFFFu;
     if (state != VELK_LIGHT_NONE && (state & 0x0FFFFFFFu) == now) return;
-    if (atomicCompSwap(VELK_LIGHT_WORDS.data[at], state, (traces << 28u) | now) != state) return;
+    if (atomicCompSwap(velk_light.data[at], state, (traces << 28u) | now) != state) return;
     // Coarse before fine, never traced or due: a new view's coarse light comes in first, the
     // finer points' over it after.
-    bool never = VELK_LIGHT_WORDS.data[at - 1u] == VELK_LIGHT_NONE;
+    bool never = velk_light.data[at - 1u] == VELK_LIGHT_NONE;
     uint list = !coarse ? VELK_LIGHT_LIST_FINE : never ? VELK_LIGHT_LIST_UNTRACED : VELK_LIGHT_LIST_COARSE;
     // Its rays: a ray each of its record's lights it is due; every light the scene could give it
     // when its record has none chosen yet.
     uint rays = 0u;
-    if (VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS] == VELK_LIGHT_NONE) {
-        rays = min(VELK_LIGHT_WORDS.data[pool + VELK_POOL_LIGHTS], VELK_LIGHT_SLOTS);
+    if (velk_light.data[first + VELK_PAGE_SLOTS] == VELK_LIGHT_NONE) {
+        rays = min(velk_light.data[pool + VELK_POOL_LIGHTS], VELK_LIGHT_SLOTS);
     } else {
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
-            uint light = VELK_LIGHT_WORDS.data[first + VELK_PAGE_SLOTS + s];
+            uint light = velk_light.data[first + VELK_PAGE_SLOTS + s];
             if (light != VELK_LIGHT_NONE && ((codes >> (4u * s)) & 15u) == VELK_LIGHT_BLOCKER_DUE) ++rays;
         }
     }
-    atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_LIST_RAYS + list], max(rays, 1u));
-    uint i = atomicAdd(VELK_LIGHT_WORDS.data[pool + velk_light_list_count_word(list)], 1u);
+    atomicAdd(velk_light.data[pool + VELK_POOL_LIST_RAYS + list], max(rays, 1u));
+    uint i = atomicAdd(velk_light.data[pool + velk_light_list_count_word(list)], 1u);
     if (i >= VELK_LIGHT_POINT_CAPACITY) return;
-    uint w = VELK_LIGHT_WORDS.data[pool + velk_light_list_word_word(list)] + i * VELK_LIGHT_POINT_WORDS;
-    VELK_LIGHT_WORDS.data[w + VELK_POINT_ENTRY_FIRST] = entry_first;
-    VELK_LIGHT_WORDS.data[w + VELK_POINT_ENTRY_POINT] = entry_point;
-    VELK_LIGHT_WORDS.data[w + VELK_POINT_ENTRY_INSTANCE] = instance;
-    if ((frame & 15u) == 0u) atomicAdd(VELK_LIGHT_WORDS.data[pool + VELK_POOL_SUM_LISTED_BY + g_listed_by], 1u);
+    uint w = velk_light.data[pool + velk_light_list_word_word(list)] + i * VELK_LIGHT_POINT_WORDS;
+    velk_light.data[w + VELK_POINT_ENTRY_FIRST] = entry_first;
+    velk_light.data[w + VELK_POINT_ENTRY_POINT] = entry_point;
+    velk_light.data[w + VELK_POINT_ENTRY_INSTANCE] = instance;
+    if ((frame & 15u) == 0u) atomicAdd(velk_light.data[pool + VELK_POOL_SUM_LISTED_BY + g_listed_by], 1u);
 }
 
 // Puts own point `p` of the record whose first page starts at `first` on a point list
