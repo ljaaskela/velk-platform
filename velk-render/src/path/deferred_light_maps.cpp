@@ -140,8 +140,8 @@ float view_distance(const RenderView& render_view, float depth)
 /// clip: from the nearest to the farthest pixel that is not sky as the depth pyramid last found
 /// them (kDepthPyramidNearestKept, kDepthPyramidFarthestKept, a frame or so late), the farthest
 /// ICamera::sun_map_distance instead where it is set and at most the far clip; the far clip, and a
-/// thousandth of it near, while there are none.
-void sun_reach(const ArenaRegion& pyramid, IGpuArena& arena, const RenderView& render_view, FrameContext& ctx, float& near,
+/// thousandth of it near, while there are none. @p pyramid is in @p arena, the depth pyramid arena.
+void sun_reach(const ArenaRegion& pyramid, const IGpuArena* arena, const RenderView& render_view, FrameContext& ctx, float& near,
                float& reach, float& far)
 {
     far = 1000.f;
@@ -150,10 +150,10 @@ void sun_reach(const ArenaRegion& pyramid, IGpuArena& arena, const RenderView& r
     if (state) far = std::max(state->far_clip, 1e-3f);
     reach = far;
     near = far * 1e-3f;
-    if (pyramid.valid()) {
+    if (arena && pyramid.valid()) {
         uint32_t kept[2] = {~0u, 0u};
-        arena.read_at(pyramid.offset() + uint64_t(kDepthPyramidFarthestKept) * sizeof(uint32_t), &kept[0], sizeof(uint32_t));
-        arena.read_at(pyramid.offset() + uint64_t(kDepthPyramidNearestKept) * sizeof(uint32_t), &kept[1], sizeof(uint32_t));
+        arena->read_at(pyramid.offset() + uint64_t(kDepthPyramidFarthestKept) * sizeof(uint32_t), &kept[0], sizeof(uint32_t));
+        arena->read_at(pyramid.offset() + uint64_t(kDepthPyramidNearestKept) * sizeof(uint32_t), &kept[1], sizeof(uint32_t));
         float farthest = 0.f;
         float nearest = 0.f;
         std::memcpy(&farthest, &kept[0], sizeof(float));
@@ -220,7 +220,8 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
     using State = LightMotion::State;
     // A directional light's map's reach, once for the frame: its table entry and its draw both
     // take this one.
-    sun_reach(vs.depth_pyramid, *arena, render_view, ctx, vs.sun_near, vs.sun_reach, vs.sun_far);
+    sun_reach(vs.depth_pyramid, ctx.resources->shared_view(IRenderBackend::kGlobalDepthPyramid), render_view, ctx,
+              vs.sun_near, vs.sun_reach, vs.sun_far);
     const float near = vs.sun_near;
     const float reach = vs.sun_reach;
     const float far = vs.sun_far;

@@ -19,7 +19,7 @@ layout(push_constant) uniform PC {
     uint retest_word;
     uint retest_capacity;
     uint globals_base;
-    uint pyramid_word;
+    uint pyramid_word;     // this frame's depth pyramid in its arena
     float lod_max_pixels;
     uint tiny_word;
     uint tiny_capacity;

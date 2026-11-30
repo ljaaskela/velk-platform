@@ -10,7 +10,7 @@ layout(push_constant) uniform PC {
     uint width;
     uint height;
     uint mode;
-    uint pyramid_word;
+    uint pyramid_word;    // the depth pyramid in its arena, for mode 4
     uint chooser_globals;
     uint dim_outside;
     uint pool_word;       // the view's light pool (light_pool.h), for mode 15
@@ -19,6 +19,7 @@ layout(push_constant) uniform PC {
 
 #define VELK_LIGHT_WORDS velk_culling
 #velk_include VELK_LIGHT_POOL_GLSL
+#velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
 vec3 id_color(uint id)
 {
     uint h = (id + 1u) * 2654435761u;
@@ -271,11 +272,11 @@ void main()
 
     if (pc.mode == 4u) {
         const uint level = 3u;
-        uint width = max(velk_culling.data[pc.pyramid_word + 1u] >> level, 1u);
-        uint height = max(velk_culling.data[pc.pyramid_word + 2u] >> level, 1u);
-        uint first = velk_culling.data[pc.pyramid_word + 3u + level];
+        uint width = max(velk_pyramid.data[pc.pyramid_word + 1u] >> level, 1u);
+        uint height = max(velk_pyramid.data[pc.pyramid_word + 2u] >> level, 1u);
+        uint first = velk_pyramid.data[pc.pyramid_word + 3u + level];
         uvec2 at = uvec2(coord) * uvec2(width, height) / uvec2(pc.width, pc.height);
-        float depth = uintBitsToFloat(velk_culling.data[first + at.y * width + at.x]);
+        float depth = uintBitsToFloat(velk_pyramid.data[first + at.y * width + at.x]);
         imageStore(gStorageImagesF16[nonuniformEXT(pc.output_id)], coord, vec4(vec3(pow(depth, 0.25)), 1.0));
         return;
     }

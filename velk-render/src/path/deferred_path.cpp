@@ -1115,7 +1115,7 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
 void DeferredPath::ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 size)
 {
     if (size.x == 0 || size.y == 0 || (vs.depth_pyramid_size == size && vs.depth_pyramid.valid())) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalDepthPyramid, "depth_pyramid", sizeof(uint32_t));
     if (!arena) return;
     // Starting from half the frame, down to a single texel: the farthest depth's levels, then
     // the nearest's twice.
@@ -1162,7 +1162,7 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
     // Compute raster's depth, where it covers the whole frame.
     const bool compute = with_compute && vs.pixel_words.valid() && vs.pixel_words_size == vs.visibility_size;
     if (with_compute && !compute) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalDepthPyramid, "depth_pyramid", sizeof(uint32_t));
     if (!arena) return;
 
     // Its region is ensure_depth_pyramid's, for the frame's size.

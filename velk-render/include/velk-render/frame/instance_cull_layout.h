@@ -257,8 +257,9 @@ inline uint32_t cut_large_room(uint32_t capacity)
     return blocks < kCutLargeRoom ? blocks : kCutLargeRoom;
 }
 
-/// Words before the levels of a depth pyramid in the culling arena: the level count, the
-/// first level's width and height, then each level's first word, as many as
+/// Words before the levels of a depth pyramid in the depth pyramid arena
+/// (IRenderBackend::kGlobalDepthPyramid): the level count, the first level's width and height,
+/// then each level's first word in that arena, as many as
 /// kDepthPyramidMaxLevels; then the farthest depth of a pixel that is not sky as the first
 /// level's pass finds it (kDepthPyramidFarthest) and as the second level's last kept it
 /// (kDepthPyramidFarthestKept), all ones for none; then the nearest likewise

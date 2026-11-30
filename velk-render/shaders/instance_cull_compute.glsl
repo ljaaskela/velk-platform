@@ -25,7 +25,7 @@ layout(push_constant) uniform PC {
     uint items_word;
     uint chosen_word;
     uint chosen_capacity;
-    uint pyramid_word;     // the previous frame's depth pyramid, or 0xFFFFFFFF for none
+    uint pyramid_word;     // the previous frame's depth pyramid in its arena, or 0xFFFFFFFF for none
     uint retest_word;
     uint retest_capacity;
     uint tiny_word;        // the list of tiny clusters, see kTinyHeaderWords

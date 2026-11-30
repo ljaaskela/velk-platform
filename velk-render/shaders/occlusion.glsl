@@ -1,6 +1,7 @@
+#velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
 bool velk_behind_pyramid(uint pyramid, mat4 vp, vec3 center, float radius)
 {
-    uint levels = cull_words.data[pyramid];
+    uint levels = velk_pyramid.data[pyramid];
     if (levels == 0u) return false;
 
     // The sphere's rectangle on screen and its nearest depth, from the sphere itself (Mara and
@@ -40,7 +41,7 @@ bool velk_behind_pyramid(uint pyramid, mat4 vp, vec3 center, float radius)
         nearest = clip.z / clip.w;
     }
 
-    uvec2 first_size = uvec2(cull_words.data[pyramid + 1u], cull_words.data[pyramid + 2u]);
+    uvec2 first_size = uvec2(velk_pyramid.data[pyramid + 1u], velk_pyramid.data[pyramid + 2u]);
     vec2 a = clamp(lo * 0.5 + 0.5, vec2(0.0), vec2(1.0)) * vec2(first_size);
     vec2 b = clamp(hi * 0.5 + 0.5, vec2(0.0), vec2(1.0)) * vec2(first_size);
 
@@ -50,11 +51,11 @@ bool velk_behind_pyramid(uint pyramid, mat4 vp, vec3 center, float radius)
     uvec2 size = max(first_size >> level, uvec2(1u));
     uvec2 from = min(uvec2(a) >> level, size - 1u);
     uvec2 to = min(uvec2(b) >> level, size - 1u);
-    uint words = cull_words.data[pyramid + 3u + level];
+    uint words = velk_pyramid.data[pyramid + 3u + level];
     float farthest = 1e30;
     for (uint y = from.y; y <= to.y; ++y) {
         for (uint x = from.x; x <= to.x; ++x) {
-            farthest = min(farthest, uintBitsToFloat(cull_words.data[words + y * size.x + x]));
+            farthest = min(farthest, uintBitsToFloat(velk_pyramid.data[words + y * size.x + x]));
         }
     }
     return nearest < farthest;

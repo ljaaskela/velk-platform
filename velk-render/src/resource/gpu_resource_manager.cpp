@@ -68,8 +68,14 @@ IGpuArena::Ptr GpuResourceManager::shared_arena(uint32_t slot, const char* owner
 
 IGpuBuffer* GpuResourceManager::shared_buffer(uint32_t slot) const
 {
+    const IGpuArena* arena = shared_view(slot);
+    return arena ? arena->buffer() : nullptr;
+}
+
+const IGpuArena* GpuResourceManager::shared_view(uint32_t slot) const
+{
     auto it = shared_arenas_.find(slot);
-    return it != shared_arenas_.end() && it->second ? it->second->buffer() : nullptr;
+    return it != shared_arenas_.end() ? it->second.get() : nullptr;
 }
 
 bool GpuResourceManager::transient_desc_matches(const TextureDesc& a, const TextureDesc& b)

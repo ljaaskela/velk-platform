@@ -275,7 +275,8 @@ public:
         uvec2 pixel_words_size{0, 0};
         IRenderPass::Ptr tiny_pass;
         uint64_t tiny_log_frame = 0;  ///< When the count drawn in compute was last printed.
-        /// The depth of what is drawn at decreasing sizes, in the culling arena.
+        /// The depth of what is drawn at decreasing sizes, in the depth pyramid arena
+        /// (IRenderBackend::kGlobalDepthPyramid).
         ArenaRegion depth_pyramid;
         uvec2 depth_pyramid_size{0, 0};
         uint32_t depth_pyramid_levels = 0;
@@ -352,7 +353,7 @@ private:
     /// Builds the grid of lights by where they reach and writes it to the culling arena,
     /// growing its region as needed. From reserve. See VELK_LIGHT_GRID_GLSL.
     void build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
-    /// The depth pyramid's region in the culling arena, for a frame of @p size. From reserve.
+    /// The depth pyramid's region in the depth pyramid arena, for a frame of @p size. From reserve.
     void ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 size);
 
     IRenderTextureGroup* ensure_gbuffer(ViewState& vs, int width, int height,

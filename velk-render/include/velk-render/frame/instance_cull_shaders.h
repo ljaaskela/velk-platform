@@ -13,6 +13,10 @@ namespace velk {
 // The debug arena's binding (velk_debug), which the trace and the GPU check write their words to.
 #include <velk-render/glsl/arena_debug.inc>
 
+// The depth pyramid arena's binding (velk_pyramid), which the pyramid is built in and the
+// occlusion test reads.
+#include <velk-render/glsl/arena_depth_pyramid.inc>
+
 // The trace's shader side (kTraceNone and the rest above), in the debug arena.
 #include <velk-render/glsl/trace.inc>
 
@@ -41,18 +45,18 @@ namespace velk {
 #include <velk-render/glsl/lbvh.inc>
 
 /**
- * Fills one level of a depth pyramid in the culling arena with the farthest depth of what
+ * Fills one level of a depth pyramid in the depth pyramid arena with the farthest depth of what
  * each of its texels covers, depth being larger for what is nearer. The first level halves
  * the frame's depth texture, and later ones the level before. With compute_word set, the first
  * level takes each pixel's nearer of that texture and what compute raster drew there
- * (instance_tiny_draw_src), so that those pixels hide what is behind them too.
+ * (instance_tiny_draw_src, in the culling arena), so that those pixels hide what is behind them too.
  */
 #include <velk-render/glsl/depth_pyramid_compute.inc>
 inline constexpr string_view depth_pyramid_compute_src = VELK_DEPTH_PYRAMID_COMPUTE_GLSL;
 
 // Whether a sphere around a point relative to the camera, as seen through vp, lies behind all
-// that a depth pyramid holds there. A larger depth is nearer. Declares nothing the shader must
-// provide but cull_words.
+// that a depth pyramid holds there. A larger depth is nearer. The pyramid is a word of the depth
+// pyramid arena, whose binding it declares; the shader provides nothing.
 #include <velk-render/glsl/occlusion.inc>
 
 // Adds a cluster to the list of those drawn in compute, false when it is full. The shader has

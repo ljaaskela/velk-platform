@@ -188,6 +188,7 @@ target_include_directories(velk_render
 # literal macro, VELK_<NAME>_GLSL, which the frame headers include as <velk-render/glsl/<name>.inc>.
 set(VELK_RENDER_GLSL_SOURCES
     shaders/arena_debug.glsl
+    shaders/arena_depth_pyramid.glsl
     shaders/chooser_frustum_compute.glsl
     shaders/cut.glsl
     shaders/cut_box.glsl

@@ -13,6 +13,10 @@
 // the test words.
 #include <velk-render/glsl/arena_debug.inc>
 
+// The depth pyramid arena's binding (VELK_ARENA_DEPTH_PYRAMID_GLSL), which the visibility debug
+// view shows a level of.
+#include <velk-render/glsl/arena_depth_pyramid.inc>
+
 #include <cstdio>
 #include <cstring>
 

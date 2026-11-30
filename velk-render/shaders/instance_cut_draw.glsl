@@ -24,7 +24,7 @@ layout(push_constant) uniform PC {
     float lod_max_pixels;
     uint chosen_word;
     uint chosen_capacity;
-    uint pyramid_word;     // the previous frame's depth pyramid, or 0xFFFFFFFF for none
+    uint pyramid_word;     // the previous frame's depth pyramid in its arena, or 0xFFFFFFFF for none
     uint retest_word;
     uint retest_capacity;
     uint tiny_word;

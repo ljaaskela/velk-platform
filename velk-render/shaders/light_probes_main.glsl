@@ -839,9 +839,10 @@ void velk_probes_trace(uint lane)
 #define VELK_REFLECT_CUTOFF 0.3
 #define VELK_REFLECT_SHARP 0.05
 
-// The depth pyramid's header (instance_cull_layout.h): its level count, its first level's width
-// and height, each level's first word, and how far past them the frame's nearest depth is and
-// last frame's (0xFFFFFFFF for none).
+// The depth pyramid, in its arena (velk_pyramid). Its header (instance_cull_layout.h): its level
+// count, its first level's width and height, each level's first word, and how far past them the
+// frame's nearest depth is and last frame's (0xFFFFFFFF for none).
+#velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
 #define VELK_PYRAMID_WIDTH 1u
 #define VELK_PYRAMID_HEIGHT 2u
 #define VELK_PYRAMID_LEVEL 3u
@@ -857,11 +858,11 @@ void velk_probes_trace(uint lane)
 // `shift` past its levels.
 float velk_screen_nearest(uint base, uint shift, int level, ivec2 cell)
 {
-    uint w = max(velk_culling.data[base + VELK_PYRAMID_WIDTH] >> uint(level), 1u);
-    uint h = max(velk_culling.data[base + VELK_PYRAMID_HEIGHT] >> uint(level), 1u);
+    uint w = max(velk_pyramid.data[base + VELK_PYRAMID_WIDTH] >> uint(level), 1u);
+    uint h = max(velk_pyramid.data[base + VELK_PYRAMID_HEIGHT] >> uint(level), 1u);
     cell = clamp(cell, ivec2(0), ivec2(int(w) - 1, int(h) - 1));
-    uint first = velk_culling.data[base + VELK_PYRAMID_LEVEL + uint(level)];
-    return uintBitsToFloat(velk_culling.data[first + shift + uint(cell.y) * w + uint(cell.x)]);
+    uint first = velk_pyramid.data[base + VELK_PYRAMID_LEVEL + uint(level)];
+    return uintBitsToFloat(velk_pyramid.data[first + shift + uint(cell.y) * w + uint(cell.x)]);
 }
 
 // Where a line across the screen leaves the square of `size` pixels it is in at `p`: the share
@@ -885,10 +886,10 @@ bool velk_reflect_screen(uint base, uint lit, vec3 o, vec3 dir, uint width, uint
     light = vec3(0.0);
     t = -1.0;
     GlobalData g = VELK_GLOBALS;
-    uint last = velk_culling.data[base + VELK_PYRAMID_NEAREST_LAST];
-    uint now = velk_culling.data[base + VELK_PYRAMID_NEAREST_NOW];
+    uint last = velk_pyramid.data[base + VELK_PYRAMID_NEAREST_LAST];
+    uint now = velk_pyramid.data[base + VELK_PYRAMID_NEAREST_NOW];
     if (last == 0xFFFFFFFFu) return false;
-    int top = min(int(velk_culling.data[base]) - 1, VELK_SCREEN_TOP);
+    int top = min(int(velk_pyramid.data[base]) - 1, VELK_SCREEN_TOP);
     if (top < 0) return false;
     // The ray on the screen, short of the camera's plane.
     vec4 c0 = g.view_projection * vec4(o, 1.0);
@@ -989,7 +990,7 @@ bool velk_reflect_screen(uint base, uint lit, vec3 o, vec3 dir, uint width, uint
 // with last frame's lit image. Into the samples image (pc.extras.x), a texel a block, every one
 // written each frame: the light, and how far the ray went, -1 for a miss, 0 for no reflection.
 // pc.extras.y is the G-buffer's size (x low, y high), z its positions, w its normals, pc.more.x
-// its material parameters, y the depth pyramid's word and z last frame's lit image (y
+// its material parameters, y the depth pyramid's word in its arena and z last frame's lit image (y
 // 0xFFFFFFFF for no screen). Returns what it did, for the log (VELK_POOL_SUM_REFLECT and
 // VELK_POOL_SUM_REFLECT_SCREEN): bit 0 a block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05
 // to 0.15, 4 from a surface 5 to 20 away, 5 from one further, 6 one the screen answered.

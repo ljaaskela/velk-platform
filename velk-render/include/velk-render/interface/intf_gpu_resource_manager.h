@@ -74,6 +74,11 @@ public:
     /// owner made the arena.
     virtual IGpuBuffer* shared_buffer(uint32_t slot) const = 0;
 
+    /// The arena at set = 1 @p slot as a const view, for other subsystems that read its words
+    /// on the CPU (IGpuArena::read_at) without allocating or writing in it. Null until its
+    /// owner made the arena.
+    virtual const IGpuArena* shared_view(uint32_t slot) const = 0;
+
     /// Logs how much of each shared arena is in use.
     virtual void log_arena_memory() const = 0;
 

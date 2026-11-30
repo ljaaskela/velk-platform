@@ -64,6 +64,7 @@ public:
     IGpuArena::Ptr shared_arena(uint32_t slot, const char* owner, uint32_t element_size, bool index_buffer,
                                 uint64_t reserve_bytes) override;
     IGpuBuffer* shared_buffer(uint32_t slot) const override;
+    const IGpuArena* shared_view(uint32_t slot) const override;
     uint64_t texture_generation() const override { return texture_generation_; }
     IRenderTarget::Ptr create_render_texture(const TextureDesc& desc) override;
     IRenderTextureGroup::Ptr create_render_texture_group(

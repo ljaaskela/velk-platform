@@ -148,8 +148,9 @@ inline constexpr string_view light_map_fragment_src = VELK_LIGHT_MAP_FRAGMENT_GL
  * pc.env.z the light header (the grid), pc.env.w the last frame's probe store, pc.extras the ray
  * store, the G-buffer's size (x low, y high), its world position and its normal, pc.more the
  * cells, the frame everything last changed, this frame's change list and the probe list (bit 31
- * set for the trace).
+ * set for the trace). The reflections read the depth pyramid in its arena.
  */
+#include <velk-render/glsl/arena_depth_pyramid.inc>
 #include <velk-render/glsl/light_probes_main.inc>
 #include <velk-render/glsl/light_eval.inc>
 #include <velk-render/glsl/light_area.inc>

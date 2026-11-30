@@ -3,18 +3,18 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(set = 1, binding = 16, std430) buffer PyramidWords { uint data[]; } pyramid_words;
+#velk_include VELK_ARENA_DEPTH_PYRAMID_GLSL
 
 layout(push_constant) uniform PC {
     uint depth_id;       // the depth texture, when source_word is 0xFFFFFFFF
-    uint source_word;
+    uint source_word;    // the level read, in the depth pyramid arena
     uint source_width;
     uint source_height;
-    uint target_word;
+    uint target_word;    // the level written, in the depth pyramid arena
     uint width;
     uint height;
-    uint compute_word;   // compute raster's depth plane, a word a pixel, or 0xFFFFFFFF for none
-    uint farthest_word;  // the pyramid's kDepthPyramidFarthest
+    uint compute_word;   // compute raster's depth plane in the culling arena, a word a pixel, or 0xFFFFFFFF for none
+    uint farthest_word;  // the pyramid's kDepthPyramidFarthest, in the depth pyramid arena
     uint farthest_step;  // 0 the first level, which finds it; 1 the second, which keeps it; 2 neither
     uint nearest_shift;  // how far past a level's words the frame's nearest depth's are (kDepthPyramidNearestNow)
 } pc;
@@ -24,7 +24,7 @@ layout(push_constant) uniform PC {
 float read_nearest(ivec2 at, float depth)
 {
     if (pc.source_word == 0xFFFFFFFFu) return depth;
-    return uintBitsToFloat(pyramid_words.data[pc.source_word + pc.nearest_shift + uint(at.y) * pc.source_width + uint(at.x)]);
+    return uintBitsToFloat(velk_pyramid.data[pc.source_word + pc.nearest_shift + uint(at.y) * pc.source_width + uint(at.x)]);
 }
 
 float read_source(ivec2 at)
@@ -33,12 +33,12 @@ float read_source(ivec2 at)
         float depth = texelFetch(velk_textures[nonuniformEXT(pc.depth_id)], at, 0).r;
         if (pc.compute_word != 0xFFFFFFFFu) {
             // Its lowest bits break ties, not part of the depth.
-            uint drawn = pyramid_words.data[pc.compute_word + uint(at.y) * pc.source_width + uint(at.x)];
+            uint drawn = velk_culling.data[pc.compute_word + uint(at.y) * pc.source_width + uint(at.x)];
             depth = max(depth, uintBitsToFloat(drawn & ~0xFFu));
         }
         return depth;
     }
-    return uintBitsToFloat(pyramid_words.data[pc.source_word + uint(at.y) * pc.source_width + uint(at.x)]);
+    return uintBitsToFloat(velk_pyramid.data[pc.source_word + uint(at.y) * pc.source_width + uint(at.x)]);
 }
 
 // The farthest and the nearest depth of a pixel that is not sky (depth 0), as the first level's
@@ -75,8 +75,8 @@ void main()
                 nearest_kept = max(nearest_kept, read_nearest(at, depth));
             }
         }
-        pyramid_words.data[pc.target_word + id.y * pc.width + id.x] = floatBitsToUint(farthest);
-        pyramid_words.data[pc.target_word + pc.nearest_shift + id.y * pc.width + id.x] = floatBitsToUint(nearest_kept);
+        velk_pyramid.data[pc.target_word + id.y * pc.width + id.x] = floatBitsToUint(farthest);
+        velk_pyramid.data[pc.target_word + pc.nearest_shift + id.y * pc.width + id.x] = floatBitsToUint(nearest_kept);
         if (pc.farthest_step == 0u && solid < 1e30) {
             atomicMin(s_farthest, floatBitsToUint(solid));
             atomicMax(s_nearest, floatBitsToUint(nearest));
@@ -87,13 +87,13 @@ void main()
     // those kept for the CPU to read (kDepthPyramidFarthestKept, kDepthPyramidNearestKept), and
     // the frame's emptied for the next.
     if (gl_LocalInvocationIndex == 0u && pc.farthest_step == 0u && s_farthest != 0xFFFFFFFFu) {
-        atomicMin(pyramid_words.data[pc.farthest_word], s_farthest);
-        atomicMax(pyramid_words.data[pc.farthest_word + 2u], s_nearest);
+        atomicMin(velk_pyramid.data[pc.farthest_word], s_farthest);
+        atomicMax(velk_pyramid.data[pc.farthest_word + 2u], s_nearest);
     }
     if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u && pc.farthest_step == 1u) {
-        pyramid_words.data[pc.farthest_word + 1u] = pyramid_words.data[pc.farthest_word];
-        pyramid_words.data[pc.farthest_word] = 0xFFFFFFFFu;
-        pyramid_words.data[pc.farthest_word + 3u] = pyramid_words.data[pc.farthest_word + 2u];
-        pyramid_words.data[pc.farthest_word + 2u] = 0u;
+        velk_pyramid.data[pc.farthest_word + 1u] = velk_pyramid.data[pc.farthest_word];
+        velk_pyramid.data[pc.farthest_word] = 0xFFFFFFFFu;
+        velk_pyramid.data[pc.farthest_word + 3u] = velk_pyramid.data[pc.farthest_word + 2u];
+        velk_pyramid.data[pc.farthest_word + 2u] = 0u;
     }
 }

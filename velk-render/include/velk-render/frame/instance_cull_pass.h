@@ -83,7 +83,7 @@ struct InstanceCullPass
     uint32_t recorded_tiny_word = kCullNoSlot;  ///< What the recordings use.
     float recorded_tiny_pixels = 0.f;
     bool recorded_whole_cut = false;
-    uint32_t pyramid_word = kCullNoSlot;  ///< Which pyramid the recording reads.
+    uint32_t pyramid_word = kCullNoSlot;  ///< Which pyramid the recording reads, in the depth pyramid arena.
     IRenderPass::Ptr retest_pass;
     bool retest_dirty = true;
     /// A partitioned visual's kept cut for this view: see kCutHeaderWords.
@@ -1960,6 +1960,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
 /**
  * Records a view's culling as reserve_instance_cull worked it out this frame; nothing when it
  * did not. Allocates nothing, so the culling arena's buffer it names stays the frame's.
+ * @p pyramid_word is the depth pyramid's word in the depth pyramid arena, or kCullNoSlot for none.
  */
 inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch::Ptr>* batches,
                                     uint32_t view_globals_base, FrameContext& ctx, IRenderGraph& graph,
