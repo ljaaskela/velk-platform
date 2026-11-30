@@ -48,9 +48,6 @@ public:
     void init(IRenderBackend* backend) override;
     void enable_transient_pool() override;
     IGpuBuffer::Ptr create_gpu_buffer(const GpuBufferDesc& desc) override;
-    IGpuArena::Ptr create_arena(uint32_t slot, uint32_t element_size,
-                                bool index_buffer = false,
-                                uint64_t reserve_bytes = 0) override;
     void log_arena_memory() const override;
     void arena_bytes(uint32_t slot, uint64_t& capacity, uint64_t& used) const override;
     void set_geometry_budget(uint64_t bytes) override { geometry_budget_ = bytes; }
@@ -63,9 +60,10 @@ public:
     bool geometry_pressure() const override;
     void track_geometry(const IMeshPrimitiveInternal::WeakPtr& primitive) override;
     void update_geometry(uint32_t frame) override;
-    IGpuArena::Ptr shared_arena(uint32_t slot, uint32_t element_size,
-                                bool index_buffer = false,
-                                uint64_t reserve_bytes = 0) override;
+    using IGpuResourceManager::shared_arena;
+    IGpuArena::Ptr shared_arena(uint32_t slot, const char* owner, uint32_t element_size, bool index_buffer,
+                                uint64_t reserve_bytes) override;
+    IGpuBuffer* shared_buffer(uint32_t slot) const override;
     uint64_t texture_generation() const override { return texture_generation_; }
     IRenderTarget::Ptr create_render_texture(const TextureDesc& desc) override;
     IRenderTextureGroup::Ptr create_render_texture_group(
@@ -182,6 +180,11 @@ private:
     /// Arenas vended by shared_arena, one per set = 1 slot. Strong: no single
     /// caller owns a slot, so the manager outlives every user of it.
     std::unordered_map<uint32_t, IGpuArena::Ptr> shared_arenas_;
+    /// The owner each slot's arena was made for (shared_arena).
+    std::unordered_map<uint32_t, string> slot_owners_;
+
+    /// Makes the arena at @p slot; shared_arena is its only caller.
+    IGpuArena::Ptr create_arena(uint32_t slot, uint32_t element_size, bool index_buffer, uint64_t reserve_bytes);
 
     /// Arenas created via create_arena; weak so the caller owns lifetime.
     /// drain_deferred ticks each live arena's deferred region reclaim.

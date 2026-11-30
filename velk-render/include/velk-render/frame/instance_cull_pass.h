@@ -471,7 +471,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         return;
     }
 
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -1964,7 +1964,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
         return;
     }
     state.reserved = false;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -2592,7 +2592,7 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
     if (!batches || state.pyramid_word == kCullNoSlot || !state.retest.valid() || !ctx.backend || !ctx.render_ctx) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     if (!arena_buffer) {
         return;

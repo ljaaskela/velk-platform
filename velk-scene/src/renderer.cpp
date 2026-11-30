@@ -472,23 +472,20 @@ FrameContext Renderer::make_frame_context()
     // buffers and drives their deferred region reclaim). One per set = 1 slot,
     // shared by every producer of that data so their regions never collide.
     if (resources_ && !globals_arena_) {
-        globals_arena_ = resources_->create_arena(IRenderBackend::kGlobalGlobals,
-                                                  sizeof(FrameGlobals));
+        globals_arena_ = resources_->shared_arena(IRenderBackend::kGlobalGlobals, "renderer", sizeof(FrameGlobals));
     }
     if (resources_ && !instance_arena_) {
-        instance_arena_ = resources_->create_arena(IRenderBackend::kGlobalInstances,
-                                                   kMaxInstanceDataSize);
+        instance_arena_ = resources_->shared_arena(IRenderBackend::kGlobalInstances, "renderer", kMaxInstanceDataSize);
     }
     // Byte-granular (element_size 1): material records vary in size by
     // material type, so each alloc aligns its offset to its own record size.
     if (resources_ && !material_arena_) {
-        material_arena_ = resources_->create_arena(IRenderBackend::kGlobalMaterials, 1);
+        material_arena_ = resources_->shared_arena(IRenderBackend::kGlobalMaterials, "renderer", 1);
     }
     // Homogeneous GpuLight records; element_size = stride so lights_base =
     // region offset / sizeof(GpuLight).
     if (resources_ && !lights_arena_) {
-        lights_arena_ = resources_->create_arena(IRenderBackend::kGlobalLights,
-                                                 sizeof(GpuLight));
+        lights_arena_ = resources_->shared_arena(IRenderBackend::kGlobalLights, "renderer", sizeof(GpuLight));
     }
 
     FrameContext ctx{};
@@ -832,8 +829,7 @@ void Renderer::emit_gpu_deforms(FrameContext& ctx, IRenderGraph& graph)
     // Asked for only now, since preparing the meshes can grow the arena, which replaces
     // its buffer. The commands name it, so a new one means recording them again; a grown buffer
     // can have the old one's address, so its size counts too.
-    auto culling_arena = resources_->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-    IGpuBuffer* culling_buffer = culling_arena ? culling_arena->buffer() : nullptr;
+    IGpuBuffer* culling_buffer = resources_->shared_buffer(IRenderBackend::kGlobalCulling);
     if (!culling_buffer) {
         return;
     }
@@ -1080,8 +1076,7 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
             }
             ctx.view_camera_trait = nullptr;
         }
-        auto culling_arena = resources_ ? resources_->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t)) : nullptr;
-        IGpuBuffer* reserved_buffer = culling_arena ? culling_arena->buffer() : nullptr;
+        IGpuBuffer* reserved_buffer = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalCulling) : nullptr;
         const size_t reserved_size = reserved_buffer ? reserved_buffer->size_bytes() : 0u;
 
         // Instance motion and mesh deforms come first of all, since every view and render
@@ -1112,8 +1107,8 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
         }
         // Passes recorded before the culling arena grew name its old buffer: something allocated
         // while emitting instead of in reserve.
-        if (culling_arena && reserved_buffer
-            && (culling_arena->buffer() != reserved_buffer || culling_arena->buffer()->size_bytes() != reserved_size)) {
+        IGpuBuffer* emitted_buffer = resources_ ? resources_->shared_buffer(IRenderBackend::kGlobalCulling) : nullptr;
+        if (reserved_buffer && (emitted_buffer != reserved_buffer || emitted_buffer->size_bytes() != reserved_size)) {
             VELK_LOG(E, "Renderer: the culling arena grew while the frame's passes were emitted; allocate in reserve");
         }
 

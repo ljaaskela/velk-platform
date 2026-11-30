@@ -129,9 +129,9 @@ void MeshPrimitive::release_lod()
 
 void MeshPrimitive::flush_lod(IGpuResourceManager& resources)
 {
-    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, sizeof(BlasNode));
-    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, "mesh", sizeof(BlasNode));
+    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
     if (!culling || !nodes_arena || !words_arena) {
         return;
     }
@@ -218,7 +218,7 @@ void MeshPrimitive::update_lod(IGpuResourceManager& resources, uint32_t frame)
     if (++lod_update_count_ % kFramesBetween != 0) {
         return;
     }
-    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!culling) {
         return;
     }
@@ -412,9 +412,9 @@ bool MeshPrimitive::load_lod_page(uint32_t page_index, IGpuResourceManager& reso
         return false;
     }
 
-    auto mesh_words = resources.shared_arena(IRenderBackend::kGlobalMeshWords, sizeof(uint32_t), true);
-    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, sizeof(BlasNode));
-    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+    auto mesh_words = resources.shared_arena(IRenderBackend::kGlobalMeshWords, "mesh", sizeof(uint32_t), true, 0);
+    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, "mesh", sizeof(BlasNode));
+    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
     if (mesh_words && geometry_bytes != 0) {
         page.geometry = mesh_words->alloc(geometry_bytes);
     }
@@ -614,8 +614,8 @@ bool MeshPrimitive::ensure_lod_data(IGpuResourceManager& resources, MeshLodInfo&
         if (rt_blas_.clusters.empty()) {
             return false;
         }
-        auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-        auto mesh_words = resources.shared_arena(IRenderBackend::kGlobalMeshWords, sizeof(uint32_t), true);
+        auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
+        auto mesh_words = resources.shared_arena(IRenderBackend::kGlobalMeshWords, "mesh", sizeof(uint32_t), true, 0);
         if (!culling || !mesh_words) {
             return false;
         }
@@ -627,8 +627,8 @@ bool MeshPrimitive::ensure_lod_data(IGpuResourceManager& resources, MeshLodInfo&
             build_lod();
         }
         lod_built_ = false;
-        auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, sizeof(BlasNode));
-        auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+        auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, "mesh", sizeof(BlasNode));
+        auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
         if (!nodes_arena || !words_arena || lod_.clusters.empty() || lod_.nodes.empty()) {
             release_lod();
             return false;
@@ -837,8 +837,7 @@ uint32_t MeshPrimitive::ensure_rt_data(IGpuResourceManager& resources)
     // the model mismatch instead of yielding a plausible-looking number.
     if (get_gpu_ref(buffer_).kind != GpuRef::Kind::Index) return kInvalidMeshStaticBase;
 
-    auto static_arena = resources.shared_arena(IRenderBackend::kGlobalMeshStatic,
-                                               sizeof(MeshStaticData));
+    auto static_arena = resources.shared_arena(IRenderBackend::kGlobalMeshStatic, "mesh", sizeof(MeshStaticData));
     if (!static_arena) return kInvalidMeshStaticBase;
     auto static_region = static_arena->alloc(sizeof(MeshStaticData));
     if (!static_region.valid()) return kInvalidMeshStaticBase;
@@ -918,8 +917,8 @@ void MeshPrimitive::fill_static(MeshStaticData& out)
 
 bool MeshPrimitive::publish_tree(IGpuResourceManager& resources, MeshStaticData& out, const uint8_t* vertices)
 {
-    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, sizeof(BlasNode));
-    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+    auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, "mesh", sizeof(BlasNode));
+    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
     if (!nodes_arena || !words_arena) return false;
 
     const BlasGpuTree tree = blas_gpu_tree(rt_blas_);
@@ -960,7 +959,7 @@ void MeshPrimitive::write_tree_ray_headers(IGpuResourceManager& resources)
     if (!deforming_ || lod_headers_.empty() || !lod_words_region_.valid() || !lod_.ray_words.empty()) {
         return;
     }
-    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+    auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
     if (!words_arena) {
         return;
     }
@@ -1022,8 +1021,8 @@ void MeshPrimitive::refit(array_view<const MeshVertex> vertices, array_view<cons
     const uint64_t nodes_bytes = std::max<uint64_t>(tree.nodes.size() * sizeof(BlasGpuNode), sizeof(BlasGpuNode));
     const uint64_t words_bytes = tree.words.size() * sizeof(uint32_t);
     if (nodes_bytes == rt_blas_nodes_region_.size() && words_bytes == rt_cluster_words_region_.size()) {
-        auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, sizeof(BlasNode));
-        auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, sizeof(uint32_t));
+        auto nodes_arena = resources.shared_arena(IRenderBackend::kGlobalBlasNodes, "mesh", sizeof(BlasNode));
+        auto words_arena = resources.shared_arena(IRenderBackend::kGlobalClusterWords, "mesh", sizeof(uint32_t));
         if (nodes_arena && words_arena) {
             if (!tree.nodes.empty()) {
                 nodes_arena->update_at(rt_blas_nodes_region_.offset(), tree.nodes.data(), tree.nodes.size() * sizeof(BlasGpuNode));
@@ -1042,7 +1041,7 @@ void MeshPrimitive::refit(array_view<const MeshVertex> vertices, array_view<cons
     // A new tree of another size takes new regions. The old ones retire on the fence,
     // and the record pointing at them keeps its base.
     MeshStaticData s{};
-    auto static_arena = resources.shared_arena(IRenderBackend::kGlobalMeshStatic, sizeof(MeshStaticData));
+    auto static_arena = resources.shared_arena(IRenderBackend::kGlobalMeshStatic, "mesh", sizeof(MeshStaticData));
     if (static_arena && publish_tree(resources, s, vertex_bytes)) {
         static_arena->update_at(rt_static_region_.offset(), &s, sizeof(s));
     } else {
@@ -1149,7 +1148,7 @@ bool MeshPrimitive::prepare_gpu_refit(IGpuResourceManager& resources, MeshRefitI
         return false;
     }
     if (!gpu_refit_region_.valid()) {
-        auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+        auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
         if (!arena) {
             return false;
         }
@@ -1188,7 +1187,7 @@ bool MeshPrimitive::prepare_gpu_refit(IGpuResourceManager& resources, MeshRefitI
 
 void DeformingMesh::deform_on_gpu(IComputeMeshDeformer& deformer, IGpuResourceManager& resources)
 {
-    auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -1247,7 +1246,7 @@ bool DeformingMesh::prepare_gpu_commands(FrameContext& ctx)
     if (!ctx.resources || !ctx.backend || !ctx.render_ctx || gpu_source_.empty() || !gpu_table_.valid()) {
         return false;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return false;
     }

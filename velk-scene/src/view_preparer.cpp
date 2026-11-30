@@ -212,8 +212,7 @@ void ViewPreparer::prepare_batches(IViewEntry& entry, const SceneState& scene_st
         auto ensure_draw_data_region = [&](const IBatch::Ptr& bp) {
             if (!bp || !ctx.resources) return;
             if (bp->draw_data_region_size() == sizeof(DrawDataHeader)) return;
-            auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalDrawData,
-                                                     sizeof(DrawDataHeader));
+            auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalDrawData, "draws", sizeof(DrawDataHeader));
             if (!arena) return;
             bp->set_draw_data_region(arena->alloc(sizeof(DrawDataHeader)));
         };

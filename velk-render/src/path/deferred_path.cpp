@@ -447,7 +447,7 @@ uint32_t light_grid_hash(int32_t x, int32_t y, int32_t z)
 
 void DeferredPath::build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
     const auto& lights = render_view.lights;
     const auto ranged = [](const GpuLight& l) {
@@ -548,7 +548,7 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
         sized = l.flags[0] <= static_cast<uint32_t>(LightType::Area) && l.params[3] > 0.f;
     }
     if (!sized || (vs.shadow_soft.valid() && vs.shadow_soft_size == size)) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
     const uint32_t tiles_x = (size.x + kShadowTile - 1u) / kShadowTile;
     const uint32_t tiles_y = (size.y + kShadowTile - 1u) / kShadowTile;
@@ -564,7 +564,7 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
 
 void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
     if (test_diagnostics_enabled() && !vs.test_words.valid()) {
         vs.test_words = arena->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
@@ -652,7 +652,7 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
     if (!vs.visibility || !vs.tiny_list.valid() || !vs.pixel_words.valid() || vs.instance_cull.tiny_word == kCullNoSlot) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     if (!arena_buffer) return;
     const auto pipeline_for = [&](string_view src, uint64_t key) {
@@ -942,9 +942,8 @@ void DeferredPath::build_passes(IViewEntry& entry,
     // second at any frame: drawn from a replaced one, the recorded passes are made again. A
     // grown buffer can have the old one's address, so its size counts too.
     {
-        auto culling = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-        auto mesh_words = ctx.resources->shared_arena(IRenderBackend::kGlobalMeshWords, sizeof(uint32_t));
-        IGpuBuffer* buffers[2] = {culling ? culling->buffer() : nullptr, mesh_words ? mesh_words->buffer() : nullptr};
+        IGpuBuffer* buffers[2] = {ctx.resources->shared_buffer(IRenderBackend::kGlobalCulling),
+                                  ctx.resources->shared_buffer(IRenderBackend::kGlobalMeshWords)};
         for (uint32_t k = 0; k < 2; ++k) {
             const size_t size = buffers[k] ? buffers[k]->size_bytes() : 0;
             if (buffers[k] != vs.draw_buffers[k] || size != vs.draw_buffer_sizes[k]) {
@@ -1114,7 +1113,7 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
 void DeferredPath::ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 size)
 {
     if (size.x == 0 || size.y == 0 || (vs.depth_pyramid_size == size && vs.depth_pyramid.valid())) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
     // Starting from half the frame, down to a single texel: the farthest depth's levels, then
     // the nearest's twice.
@@ -1161,7 +1160,7 @@ void DeferredPath::emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRe
     // Compute raster's depth, where it covers the whole frame.
     const bool compute = with_compute && vs.pixel_words.valid() && vs.pixel_words_size == vs.visibility_size;
     if (with_compute && !compute) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
 
     // Its region is ensure_depth_pyramid's, for the frame's size.
@@ -1331,7 +1330,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         || !vs.instance_cull.ray_top.valid()) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     if (!arena_buffer) return;
 
@@ -1654,7 +1653,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     // Recorded every frame: the trace follows the view's globals and lights.
     std::memcpy(vs.light_claim_recorded, &pc, sizeof(pc));
     const bool other = vs.instance_cull.chosen_by_other;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     // One dispatch of a chain: of groups_x by groups_y groups, or with args_word one whose size
     // the culling arena holds at that word. Each after the first reads what the one before wrote.
@@ -1884,7 +1883,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     pc.more[3] = list_word;
     RtPushC trace_pc = pc;
     trace_pc.more[3] = list_word | 0x80000000u;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     if (!arena_buffer) return;
     // The filter: the ray store into this frame's store; then the cells no probe reads any more.
@@ -2342,7 +2341,7 @@ void DeferredPath::emit_test_diagnostics_pass(ViewState& vs, const RenderView& r
                                               FrameContext& ctx, IRenderGraph& graph)
 {
     if (!vs.test_words.valid() || !vs.gbuffer || !vs.deferred_output) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
 
     if (ctx.present_counter >= kTestReadBehind) {
@@ -2544,7 +2543,7 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         sized =l.flags[0] <= static_cast<uint32_t>(LightType::Area) && l.params[3] > 0.f;
     }
     if (!sized) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
 
     const uint32_t width = vs.gbuffer_size.x;

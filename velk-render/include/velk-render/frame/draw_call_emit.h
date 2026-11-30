@@ -68,7 +68,7 @@ inline void note_gpu_check(IGpuResourceManager& resources, uint32_t check_word, 
                            uint64_t limit, uint32_t a, uint32_t b)
 {
     if (check_word == kNoVisibleList || value < limit) return;
-    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!culling) return;
     const uint64_t at = uint64_t(check_word) * sizeof(uint32_t);
     const uint64_t site_at = at + uint64_t(kGpuCheckSiteCounts + std::min(site, kGpuCheckSites - 1u)) * sizeof(uint32_t);
@@ -109,7 +109,7 @@ inline void write_draw_shade(IGpuResourceManager& resources, const IGpuArena& dr
                              const IMaterial* material)
 {
     constexpr uint64_t kBytes = kDrawShadeWords * sizeof(uint32_t);
-    auto shade = resources.shared_arena(IRenderBackend::kGlobalDrawShade, static_cast<uint32_t>(kBytes));
+    auto shade = resources.shared_arena(IRenderBackend::kGlobalDrawShade, "draws", static_cast<uint32_t>(kBytes));
     if (!shade) return;
     const uint64_t at = uint64_t(draw_base) * kBytes;
     if (shade->capacity() < at + kBytes) {
@@ -183,9 +183,7 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
     if (buffer->get_ibo_size() > 0) {
         const GpuRef geometry = get_gpu_ref(buffer);
         if (geometry.kind != GpuRef::Kind::Index) return false;
-        auto arena = resources.shared_arena(geometry.get_slot(), 4);
-        if (!arena) return false;
-        out.index_buffer = arena->buffer();
+        out.index_buffer = resources.shared_buffer(geometry.get_slot());
         if (!out.index_buffer) return false;
         out.index_offset = size_t(geometry.get_base()) * 4u + buffer->get_ibo_offset();
         index_base = static_cast<uint32_t>(out.index_offset / 4u);
@@ -307,8 +305,7 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
     // draw call: a rotating region would go stale on any frame the command
     // buffer is reused rather than re-recorded.
     if (batch.draw_data_region_size() != sizeof(DrawDataHeader)) return false;
-    auto draw_arena = resources.shared_arena(IRenderBackend::kGlobalDrawData,
-                                             sizeof(DrawDataHeader));
+    auto draw_arena = resources.shared_arena(IRenderBackend::kGlobalDrawData, "draws", sizeof(DrawDataHeader));
     if (!draw_arena) return false;
     const uint64_t draw_data_offset = batch.draw_data_region_offset();
     draw_arena->update_at(draw_data_offset, &header, sizeof(header));
@@ -322,14 +319,14 @@ inline bool write_draw_data(const IBatch& batch, IGpuResourceManager& resources,
     const InstanceCullInfo* entry_info = cull_info.cluster_count != 0 ? &cull_info
                                        : batch.get_ray_cull(ray_info) && ray_info.cluster_count != 0 ? &ray_info : nullptr;
     if (entry_info) {
-        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t))) {
+        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
             culling->update_at(uint64_t(entry_info->cluster_entry_word + kClusterEntryDrawWord) * sizeof(uint32_t),
                                &draw_base, sizeof(draw_base));
         }
     }
     // Likewise the quad draw, beside its list (kQuadListHeaderWords), for rays that hit a quad.
     if (batch.draws_quads()) {
-        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t))) {
+        if (auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
             culling->update_at(uint64_t(quads_word + kQuadListDraw) * sizeof(uint32_t), &draw_base, sizeof(draw_base));
         }
     }
@@ -518,10 +515,8 @@ inline void emit_draw_calls(
 
         // Drawn by cluster: its commands and their count come from the culling pass.
         if (cull_info.cluster_count != 0) {
-            auto mesh_words = resources.shared_arena(IRenderBackend::kGlobalMeshWords, sizeof(uint32_t));
-            auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-            IGpuBuffer* index_buffer = mesh_words ? mesh_words->buffer() : nullptr;
-            IGpuBuffer* commands = culling ? culling->buffer() : nullptr;
+            IGpuBuffer* index_buffer = resources.shared_buffer(IRenderBackend::kGlobalMeshWords);
+            IGpuBuffer* commands = resources.shared_buffer(IRenderBackend::kGlobalCulling);
             if (!index_buffer || !commands) continue;
             call.indexed = true;
             call.index_buffer = index_buffer;
@@ -536,15 +531,13 @@ inline void emit_draw_calls(
                 size_t(second_phase ? cull_info.cluster_second_draws_word : cull_info.cluster_draws_word) * sizeof(uint32_t);
             call.max_draw_count = cull_info.cluster_count;
         } else if (second_phase) {
-            auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-            IGpuBuffer* args = culling ? culling->buffer() : nullptr;
+            IGpuBuffer* args = resources.shared_buffer(IRenderBackend::kGlobalCulling);
             if (!args) continue;
             call.args_buffer = args;
             call.args_buffer_offset = size_t(cull_info.second_args_word) * sizeof(uint32_t);
         } else if (batch.draws_quads()) {
             // The view's quad list holds the draw's arguments and count (kQuadListHeaderWords).
-            auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
-            IGpuBuffer* args = culling ? culling->buffer() : nullptr;
+            IGpuBuffer* args = resources.shared_buffer(IRenderBackend::kGlobalCulling);
             if (!args) continue;
             call.indexed = false;
             call.args_stride = sizeof(uint32_t) * 4;  // VkDrawIndirectCommand

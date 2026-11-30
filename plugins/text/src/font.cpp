@@ -78,22 +78,19 @@ void Font::ensure_gpu_data(IRenderContext& ctx)
     }
 
     if (curves != curve_bytes_) {
-        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextCurves,
-                                             sizeof(QuadCurve));
+        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextCurves, "text", sizeof(QuadCurve));
         curve_base_ = upload_section(arena.get(), curve_buffer_,
                                      font_buffers_.curves(), curves);
         curve_bytes_ = curves;
     }
     if (bands != band_bytes_) {
-        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextBands,
-                                             sizeof(uint32_t));
+        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextBands, "text", sizeof(uint32_t));
         band_base_ = upload_section(arena.get(), band_buffer_,
                                     font_buffers_.bands(), bands);
         band_bytes_ = bands;
     }
     if (glyphs != glyph_bytes_) {
-        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextGlyphs,
-                                             sizeof(GlyphRecord));
+        auto arena = resources->shared_arena(IRenderBackend::kGlobalTextGlyphs, "text", sizeof(GlyphRecord));
         glyph_base_ = upload_section(arena.get(), glyph_buffer_,
                                      font_buffers_.glyphs(), glyphs);
         glyph_bytes_ = glyphs;

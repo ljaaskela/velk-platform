@@ -204,7 +204,7 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
     vs.light_map_count = 0;
     vs.light_map_lights.clear();
     vs.light_handing_back.clear();
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
 
     const auto& lights = render_view.lights;
@@ -324,7 +324,7 @@ void DeferredPath::update_light_motion(ViewState& vs, const RenderView& render_v
 
 void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     const uint32_t top = instance_ray_top_word(vs.instance_cull);
     const uint32_t partitions = render_view.bvh.plain_partition_count;
@@ -416,7 +416,7 @@ void DeferredPath::emit_light_cull_pass(ViewState& vs, const RenderView& render_
 
 void DeferredPath::emit_light_maps_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     IGpuBuffer* arena_buffer = arena ? arena->buffer() : nullptr;
     if (!arena || vs.light_map_count == 0 || !vs.light_map_table.valid()) return;
     // No maps drawn this frame: no light reads one, its shadows the light points'.

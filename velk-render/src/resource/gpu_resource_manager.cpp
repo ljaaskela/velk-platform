@@ -1,5 +1,8 @@
 #include "gpu_resource_manager.h"
 
+#include <cassert>
+#include <cstring>
+
 #include <velk/api/velk.h>
 #include <velk-render/interface/intf_gpu_buffer.h>
 #include <velk-render/plugin.h>
@@ -41,14 +44,32 @@ IGpuArena::Ptr GpuResourceManager::create_arena(uint32_t slot, uint32_t element_
     return arena;
 }
 
-IGpuArena::Ptr GpuResourceManager::shared_arena(uint32_t slot, uint32_t element_size,
+IGpuArena::Ptr GpuResourceManager::shared_arena(uint32_t slot, const char* owner, uint32_t element_size,
                                                 bool index_buffer, uint64_t reserve_bytes)
 {
+    const char* const name = owner ? owner : "?";
+    const string_view who(name, std::strlen(name));
+    auto known = slot_owners_.find(slot);
+    if (known != slot_owners_.end() && string_view(known->second) != who) {
+        VELK_LOG(E, "GpuResourceManager: arena slot %u belongs to %s; %.*s may not allocate in it", slot,
+                 known->second.c_str(), static_cast<int>(who.size()), who.data());
+        assert(false && "an arena slot has one owner");
+        return {};
+    }
     auto it = shared_arenas_.find(slot);
     if (it != shared_arenas_.end()) return it->second;
     auto arena = create_arena(slot, element_size, index_buffer, reserve_bytes);
-    if (arena) shared_arenas_[slot] = arena;
+    if (arena) {
+        shared_arenas_[slot] = arena;
+        slot_owners_[slot] = string(who);
+    }
     return arena;
+}
+
+IGpuBuffer* GpuResourceManager::shared_buffer(uint32_t slot) const
+{
+    auto it = shared_arenas_.find(slot);
+    return it != shared_arenas_.end() && it->second ? it->second->buffer() : nullptr;
 }
 
 bool GpuResourceManager::transient_desc_matches(const TextureDesc& a, const TextureDesc& b)
@@ -450,7 +471,8 @@ void GpuResourceManager::log_arena_memory() const
     static constexpr const char* kNames[IRenderBackend::kGlobalBufferSlotCount] = {
         "bvh nodes",     "bvh shapes",  "globals",      "instances",  "materials",  "lights",
         "draw shading",  "text curves", "text bands",   "text glyphs", "records",   "mesh static",
-        "blas nodes",    "cluster words", "mesh words", "draw data",  "culling"};
+        "blas nodes",    "cluster words", "mesh words", "draw data",  "culling",   "depth pyramid",
+        "pixels",        "light",       "probes",       "debug"};
     uint64_t total_used = 0;
     uint64_t total_capacity = 0;
     for (const auto& weak : arenas_) {

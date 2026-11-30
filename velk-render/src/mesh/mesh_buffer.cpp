@@ -48,8 +48,7 @@ bool MeshBuffer::ensure_geometry(IGpuResourceManager& resources)
     const uint64_t need = vbo_size_ + ibo_size_;
     if (need == 0) return false;
 
-    auto arena = resources.shared_arena(IRenderBackend::kGlobalMeshWords,
-                                        kMeshWordSize, true, kMeshArenaReserve);
+    auto arena = resources.shared_arena(IRenderBackend::kGlobalMeshWords, "mesh", kMeshWordSize, true, kMeshArenaReserve);
     if (!arena) return false;
     arena_ = arena;
 

@@ -1,0 +1,46 @@
+# The set = 1 slots the build checks (tools/check_set1_bindings.cmake), and where each may be declared.
+# include <path> <slot>: the include of a slot's subsystem, the one place that declares it.
+# legacy <path> <slot>: a file that still declares a slot by hand; removed when its subsystem moves
+# to its include, never added.
+
+legacy velk-render/include/velk-render/frame/raster_shaders.h 16
+legacy velk-render/shaders/depth_pyramid_compute.glsl 16
+legacy velk-render/shaders/instance_cluster_fill.glsl 16
+legacy velk-render/shaders/instance_cluster_runs.glsl 16
+legacy velk-render/shaders/instance_cull_compute.glsl 16
+legacy velk-render/shaders/instance_cut_begin.glsl 16
+legacy velk-render/shaders/instance_cut_choose.glsl 16
+legacy velk-render/shaders/instance_cut_draw.glsl 16
+legacy velk-render/shaders/instance_cut_large.glsl 16
+legacy velk-render/shaders/instance_cut_pages.glsl 16
+legacy velk-render/shaders/instance_cut_place.glsl 16
+legacy velk-render/shaders/instance_cut_rename.glsl 16
+legacy velk-render/shaders/instance_cut_scan.glsl 16
+legacy velk-render/shaders/instance_cut_stale.glsl 16
+legacy velk-render/shaders/instance_cut_top.glsl 16
+legacy velk-render/shaders/instance_cut_tree.glsl 16
+legacy velk-render/shaders/instance_cut_visible.glsl 16
+legacy velk-render/shaders/instance_items.glsl 16
+legacy velk-render/shaders/instance_partition_cull.glsl 16
+legacy velk-render/shaders/instance_retest_compute.glsl 16
+legacy velk-render/shaders/instance_tiny_args.glsl 16
+legacy velk-render/shaders/instance_tiny_unpack.glsl 16
+legacy velk-render/shaders/light_claim_blended.glsl 16
+legacy velk-render/shaders/light_claim_main.glsl 16
+legacy velk-render/shaders/light_cull_main.glsl 16
+legacy velk-render/shaders/light_grid_only.glsl 16
+legacy velk-render/shaders/light_mark.glsl 16
+legacy velk-render/shaders/light_pieces.glsl 16
+legacy velk-render/shaders/light_probes_filter.glsl 16
+legacy velk-render/shaders/light_probes_main.glsl 16
+legacy velk-render/shaders/light_search.glsl 16
+legacy velk-render/shaders/light_sweep.glsl 16
+legacy velk-render/shaders/light_trace_args.glsl 16
+legacy velk-render/shaders/test_diagnostics_compute.glsl 16
+legacy velk-render/shaders/tiny_draw.glsl 16
+legacy velk-render/shaders/transparent_lit_head.glsl 16
+legacy velk-render/shaders/visibility_resolve_main.glsl 16
+legacy velk-render/src/mesh/mesh_deform_shaders.h 16
+legacy velk-render/src/shader/velk_glsl.cpp 16
+legacy velk-scene/src/aggregate.cpp 16
+legacy velk-scene/src/scene_bvh.cpp 16

@@ -415,7 +415,17 @@ public:
         /// Tables and lists of the compute passes that update instances and meshes,
         /// such as culling's visible lists, as raw 32-bit words.
         kGlobalCulling    = 16,
-        kGlobalBufferSlotCount = 17,
+        /// The depth pyramid the culling tests occlusion against, as raw 32-bit words.
+        kGlobalDepthPyramid = 17,
+        /// The compute raster's pixel words (depth plane and ids) and tiny lists.
+        kGlobalPixels     = 18,
+        /// The light pool, light grid and header, light map table, casters and changes.
+        kGlobalLight      = 19,
+        /// Light probes, their rays, lists and cells, and the soft shadows.
+        kGlobalProbes     = 20,
+        /// Debug words: the culling trace, the GPU check and the test words.
+        kGlobalDebug      = 21,
+        kGlobalBufferSlotCount = 22,
     };
 
     /// Binds @p buffer at slot @p binding of the current frame's set = 1

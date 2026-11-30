@@ -374,7 +374,7 @@ void InstancedMeshVisual::flush_instances(IGpuArena& arena, IGpuResourceManager&
     // With a motion function, the matrices it starts from are kept beside the instances.
     if (motion_source_.empty()) {
         rest_region_ = {};
-    } else if (auto rest_arena = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t))) {
+    } else if (auto rest_arena = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
         const uint64_t rest_need = uint64_t(instance_capacity_) * sizeof(InstanceTransform);
         const auto rest_of = [&](uint32_t slot) {
             return live_[slot] != 0 ? InstanceTransform::from(world * transforms_[slot].to_mat4()) : InstanceTransform{};

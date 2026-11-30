@@ -98,7 +98,7 @@ void DefaultBatch::begin_lod_builds(vector<IMeshPrimitiveInternal*>& out)
 void DefaultBatch::ensure_instance_cull(IGpuResourceManager& resources)
 {
     if (instance_cull_ && instance_source_ && primitive_ && !cull_second_args_.valid()) {
-        if (auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t))) {
+        if (auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t))) {
             cull_second_args_ = arena->alloc(5u * sizeof(uint32_t));
             if (cull_second_args_.valid()) {
                 const uint32_t index_count = primitive_->get_index_count();
@@ -110,7 +110,7 @@ void DefaultBatch::ensure_instance_cull(IGpuResourceManager& resources)
     if (!instance_cull_ || cull_owner_ || cull_region_.valid()) {
         return;
     }
-    auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }

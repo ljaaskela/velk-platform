@@ -1103,6 +1103,24 @@ bool VkBackend::create_bound_buffer_descriptor()
     // reads. UPDATE_AFTER_BIND because the arena writes the descriptor
     // during prepare, after the set was bound. PARTIALLY_BOUND lets slots
     // nothing has written stay unbound while no shader reads them.
+    // Every slot is a storage buffer visible to every stage, so the device has to allow that many
+    // update-after-bind storage buffers in one stage and in one set.
+    {
+        VkPhysicalDeviceVulkan12Properties props12{};
+        props12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+        VkPhysicalDeviceProperties2 props{};
+        props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props.pNext = &props12;
+        vkGetPhysicalDeviceProperties2(physical_device_, &props);
+        const uint32_t per_stage = props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers;
+        const uint32_t per_set = props12.maxDescriptorSetUpdateAfterBindStorageBuffers;
+        if (per_stage < IRenderBackend::kGlobalBufferSlotCount || per_set < IRenderBackend::kGlobalBufferSlotCount) {
+            VELK_LOG(E, "VkBackend: %u global buffer slots need that many update-after-bind storage buffers, the device "
+                        "allows %u a stage and %u a set",
+                     IRenderBackend::kGlobalBufferSlotCount, per_stage, per_set);
+            return false;
+        }
+    }
     VkDescriptorSetLayoutBinding bindings[IRenderBackend::kGlobalBufferSlotCount]{};
     VkDescriptorBindingFlags binding_flags[IRenderBackend::kGlobalBufferSlotCount]{};
     for (uint32_t i = 0; i < IRenderBackend::kGlobalBufferSlotCount; ++i) {

@@ -540,7 +540,7 @@ void SceneBvh::alloc_instance_motion(InstanceGroup& group, FrameContext& ctx)
     if (group.visual->get_motion_source().empty()) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -589,7 +589,7 @@ void SceneBvh::emit_instance_motion(FrameContext& ctx, IRenderGraph& graph)
             || group.visual->instance_region_size() == 0) {
             continue;
         }
-        auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+        auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
         if (!arena) {
             continue;
         }
@@ -695,7 +695,7 @@ void SceneBvh::write_quad_table(InstanceGroup& group)
 
 void SceneBvh::emit_quad_trees(FrameContext& ctx, IRenderGraph& graph)
 {
-    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t)) : nullptr;
+    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t)) : nullptr;
     if (!arena || !ctx.render_ctx || !ctx.backend) {
         return;
     }
@@ -931,7 +931,7 @@ void SceneBvh::write_cull_entry(const Partition& partition, IGpuArena& arena, bo
 
 void SceneBvh::write_cull(Partition& partition, FrameContext& ctx)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -1039,7 +1039,7 @@ void SceneBvh::release_cull(Partition& partition, FrameContext& ctx)
     if (partition.cull_entry == kUnplaced) {
         return;
     }
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (arena && plain_cull_.valid()) {
         const uint32_t empty[kCullEntryWords] = {};
         arena->update_at(plain_cull_.offset() + uint64_t(partition.cull_entry) * sizeof(empty), empty, sizeof(empty));
@@ -1057,7 +1057,7 @@ void SceneBvh::release_cull(Partition& partition, FrameContext& ctx)
 
 void SceneBvh::write_slot_tables(FrameContext& ctx)
 {
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t));
+    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) {
         return;
     }
@@ -1575,7 +1575,7 @@ void SceneBvh::flush_object_transforms(FrameContext& ctx)
     if (transforms_dirty_first_ > transforms_dirty_last_ && !transforms_all_dirty_) {
         return;
     }
-    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, sizeof(uint32_t)) : nullptr;
+    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t)) : nullptr;
     if (!arena || object_transforms_.empty()) {
         return;
     }
