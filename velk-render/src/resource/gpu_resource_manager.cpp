@@ -66,12 +66,6 @@ IGpuArena::Ptr GpuResourceManager::shared_arena(uint32_t slot, const char* owner
     return arena;
 }
 
-IGpuBuffer* GpuResourceManager::shared_buffer(uint32_t slot) const
-{
-    const IGpuArena* arena = shared_view(slot);
-    return arena ? arena->buffer() : nullptr;
-}
-
 const IGpuArena* GpuResourceManager::shared_view(uint32_t slot) const
 {
     auto it = shared_arenas_.find(slot);

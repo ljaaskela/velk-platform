@@ -69,15 +69,18 @@ public:
         return shared_arena(slot, owner, element_size, false, 0);
     }
 
-    /// The buffer of the arena at set = 1 @p slot, for other subsystems that bind it,
-    /// name it in a recording or compare it, without allocating in it. Null until its
-    /// owner made the arena.
-    virtual IGpuBuffer* shared_buffer(uint32_t slot) const = 0;
-
     /// The arena at set = 1 @p slot as a const view, for other subsystems that read its words
     /// on the CPU (IGpuArena::read_at) without allocating or writing in it. Null until its
     /// owner made the arena.
     virtual const IGpuArena* shared_view(uint32_t slot) const = 0;
+
+    /// The buffer of the arena at set = 1 @p slot, for other subsystems that bind it,
+    /// name it in a recording or compare it. Null until its owner made the arena.
+    IGpuBuffer* shared_buffer(uint32_t slot) const
+    {
+        const IGpuArena* arena = shared_view(slot);
+        return arena ? arena->buffer() : nullptr;
+    }
 
     /// Logs how much of each shared arena is in use.
     virtual void log_arena_memory() const = 0;
