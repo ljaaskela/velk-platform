@@ -5,6 +5,10 @@
 #define VELK_TRACE_PARTITION 2u
 #define VELK_TRACE_DRAW 3u
 
+#ifdef VELK_TRACE
+// Whether the view of `g` has a trace.
+#define velk_trace_on(g) ((g).trace != VELK_TRACE_NONE)
+
 // The ray through the traced pixel, from the camera; false when nothing is traced.
 bool velk_trace_ray(GlobalData g, out vec3 origin, out vec3 dir)
 {
@@ -56,3 +60,12 @@ void velk_trace_note(GlobalData g, uint stage, uint outcome, uint a, uint b, uin
     velk_debug.data[w + 2u] = b;
     velk_debug.data[w + 3u] = c;
 }
+#else
+// Without VELK_TRACE, which the shader compiler defines while VELK_TRACE_PIXEL or VELK_TRACE_ENTRY
+// is set, nothing is traced: the tests are false, and the notes and the reads in their arguments
+// are not compiled.
+#define velk_trace_on(g) false
+#define velk_trace_sphere(g, center, radius) false
+#define velk_trace_box(g, lo, hi) false
+#define velk_trace_note(g, stage, outcome, a, b, c)
+#endif

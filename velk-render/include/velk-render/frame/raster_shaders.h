@@ -42,9 +42,10 @@ void main()
 // visibility pass: at that pixel, what came of each fragment drawn there. Its notes are of stage
 // 4: reached the shader (0), cut out by its material's alpha (1), written (2); then the draw, its
 // ids' second word (instance and triangle) and its depth's bits. Only where fragment shaders can
-// write buffers, which the composer says with VELK_FRAGMENT_STORES; else nothing.
+// write buffers, which the composer says with VELK_FRAGMENT_STORES, and only with VELK_TRACE
+// (VELK_TRACE_PIXEL or VELK_TRACE_ENTRY set); else the notes and the reads in their arguments are not compiled.
 #define VELK_TRACE_FRAGMENT_GLSL R"(
-#ifdef VELK_FRAGMENT_STORES
+#if defined(VELK_FRAGMENT_STORES) && defined(VELK_TRACE)
 )" VELK_ARENA_DEBUG_GLSL R"(
 // A note of stage `stage` at the traced pixel, for a fragment of draw `draw_base`: what came of
 // it, its ids' second word and `value`.
@@ -61,14 +62,15 @@ void velk_trace_fragment_note(uint stage, uint draw_base, uint outcome, uint val
     velk_debug.data[w + 2u] = (v_instance << velk_draw_data.data[draw_base].triangle_bits) | uint(gl_PrimitiveID);
     velk_debug.data[w + 3u] = value;
 }
-#else
-void velk_trace_fragment_note(uint stage, uint draw_base, uint outcome, uint value) {}
-#endif
 
 void velk_trace_fragment(uint draw_base, uint outcome)
 {
     velk_trace_fragment_note(4u, draw_base, outcome, floatBitsToUint(gl_FragCoord.z));
 }
+#else
+#define velk_trace_fragment_note(stage, draw_base, outcome, value)
+#define velk_trace_fragment(draw_base, outcome)
+#endif
 )"
 
 // Writes which triangle a pixel shows.

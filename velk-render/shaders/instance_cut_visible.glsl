@@ -53,7 +53,7 @@ void main()
     vec3 hi = vec3(uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 3u]), uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 4u]),
                    uintBitsToFloat(cull_words.data[state + VELK_PART_BOX + 5u]));
     bool boxed = all(lessThanEqual(lo, hi));
-    bool traced = g.trace != VELK_TRACE_NONE && boxed && velk_trace_box(g, lo - g.cam_pos.xyz, hi - g.cam_pos.xyz);
+    bool traced = velk_trace_on(g) && boxed && velk_trace_box(g, lo - g.cam_pos.xyz, hi - g.cam_pos.xyz);
     if (pc.whole == 0u && cull_words.data[state + VELK_PART_ALWAYS] == 0u) {
         // Nothing drawn: only records for rays only, or patches for rays.
         if (!boxed) return;

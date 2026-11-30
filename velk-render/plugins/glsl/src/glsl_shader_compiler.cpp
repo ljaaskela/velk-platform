@@ -74,6 +74,18 @@ bool gpu_check_on()
     return on;
 }
 
+/// VELK_TRACE_PIXEL or VELK_TRACE_ENTRY set: shaders are compiled with VELK_TRACE defined, which
+/// compiles in the culling trace's sites (trace.glsl).
+bool trace_on()
+{
+    static const bool on = [] {
+        const char* pixel = std::getenv("VELK_TRACE_PIXEL");
+        const char* entry = std::getenv("VELK_TRACE_ENTRY");
+        return (pixel != nullptr && pixel[0] != '\0') || (entry != nullptr && entry[0] != '\0');
+    }();
+    return on;
+}
+
 } // namespace
 
 vector<uint32_t> GlslShaderCompiler::compile(string_view source, ShaderStage stage, string* out_error)
@@ -83,6 +95,9 @@ vector<uint32_t> GlslShaderCompiler::compile(string_view source, ShaderStage sta
     shaderc::CompileOptions options;
     if (gpu_check_on()) {
         options.AddMacroDefinition("VELK_GPU_CHECK", "1");
+    }
+    if (trace_on()) {
+        options.AddMacroDefinition("VELK_TRACE", "1");
     }
 
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
@@ -151,6 +166,11 @@ uint64_t GlslShaderCompiler::dependency_hash() const
     // And SPIR-V with the GPU check apart from without.
     if (gpu_check_on()) {
         h ^= 0x63686b31ULL;
+        h *= 0x100000001b3ULL;
+    }
+    // And SPIR-V with the culling trace apart from without.
+    if (trace_on()) {
+        h ^= 0x74726331ULL;
         h *= 0x100000001b3ULL;
     }
     for (auto* kv : sorted) {

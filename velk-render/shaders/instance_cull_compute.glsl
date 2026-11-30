@@ -96,7 +96,7 @@ void velk_lod_chosen(uint entry, uint c, uint slot, mat4 world, float scale, vec
     // Traced: chosen (0) or held back by occlusion (2), as the kept cut's draw notes it, with no
     // record.
     GlobalData g = velk_globals.data[pc.globals_base];
-    bool traced = g.trace != VELK_TRACE_NONE
+    bool traced = velk_trace_on(g)
                && velk_trace_sphere(g, velk_lod_center(cluster + VELK_LOD_CLUSTER_OWN_SPHERE, world, g.cam_pos.xyz),
                                     uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * scale);
     if (deforming || !velk_lod_occluded(cluster + VELK_LOD_CLUSTER_SPHERE, world, scale, cam, entry, c, slot)) {
@@ -148,7 +148,7 @@ void main()
     bool deforming = entries != 0u && (cull_words.data[first_entry + VELK_CLUSTER_ENTRY_FLAGS] & VELK_LOD_DEFORMING) != 0u;
 
     // Traced: an instance the traced pixel's ray passes, culled every frame (kTraceInstance).
-    bool traced = globals.trace != VELK_TRACE_NONE && velk_trace_sphere(globals, center, radius);
+    bool traced = velk_trace_on(globals) && velk_trace_sphere(globals, center, radius);
     if (!deforming && pc.max_distance > 0.0 && length(center) - radius > pc.max_distance) {
         if (traced) velk_trace_note(globals, 8u, 1u, first_entry, slot, entries);
         return;

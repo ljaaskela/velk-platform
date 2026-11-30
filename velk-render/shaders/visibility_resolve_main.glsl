@@ -71,8 +71,10 @@ void main()
     // cleared for the next frame.
     uvec2 ids = uvec2(0u);
     uint ids_at = 0u;
+#ifdef VELK_TRACE
     uint trace = VELK_GLOBALS.trace;
     bool traced = false;
+#endif
     if (inside) {
         uint pixel_index = uint(coord.y) * RESOLVE_WIDTH + uint(coord.x);
         ids_at = RESOLVE_TINY + RESOLVE_WIDTH * RESOLVE_HEIGHT + pixel_index * VELK_PIXEL_RECORD_WORDS;
@@ -85,6 +87,7 @@ void main()
             resolve_words.data[ids_at] = ids.x;
             resolve_words.data[ids_at + 1u] = ids.y;
         }
+#ifdef VELK_TRACE
         // The culling's trace (InstanceCullPass::trace, in the debug arena), at its pixel: which
         // raster's ids were taken, and what they are.
         traced = trace != 0xFFFFFFFFu && uint(coord.x) == velk_debug.data[trace] && uint(coord.y) == velk_debug.data[trace + 1u];
@@ -98,6 +101,7 @@ void main()
                 velk_debug.data[w + 3u] = 0u;
             }
         }
+#endif
     }
     bool drawn = ids.x != 0u;
 
@@ -125,6 +129,7 @@ void main()
 
         uint cluster = velk_ids_cluster(d, ids);
         uvec3 corners = velk_surface_corners(d, cluster, triangle);
+#ifdef VELK_TRACE
         // The trace at its pixel: what the corners are found by, and where the first is read.
         if (traced) {
             uint at = atomicAdd(velk_debug.data[trace + 2u], 3u);
@@ -144,6 +149,7 @@ void main()
                 velk_debug.data[w + 11u] = corners.z;
             }
         }
+#endif
         VelkSurfaceVertex v0 = velk_surface_vertex(d, cluster, inst, g, corners.x);
         VelkSurfaceVertex v1 = velk_surface_vertex(d, cluster, inst, g, corners.y);
         VelkSurfaceVertex v2 = velk_surface_vertex(d, cluster, inst, g, corners.z);

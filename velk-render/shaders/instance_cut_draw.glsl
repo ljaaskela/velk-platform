@@ -49,7 +49,9 @@ uint g_traced = 0xFFFFFFFFu;  // what came of the traced record this thread draw
 void velk_lod_use(uint entry, uint cluster, uint slot, uint cut_record)
 {
     uint at = atomicAdd(cull_words.data[pc.chosen_word + VELK_CHOSEN_LIST_COUNT], 1u);
+#ifdef VELK_TRACE
     if (g_traced != 0xFFFFFFFFu) g_traced = at >= pc.chosen_capacity ? 4u : 0u;
+#endif
     if (at >= pc.chosen_capacity) return;
     uint record = pc.chosen_word + VELK_CHOSEN_LIST_RECORDS + at * VELK_CHOSEN_END;
     cull_words.data[record + VELK_CHOSEN_ENTRY] = entry;
@@ -212,7 +214,7 @@ void main()
     float own_radius = uintBitsToFloat(cull_words.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * scale;
     vec3 own_center = velk_lod_center(cluster + VELK_LOD_CLUSTER_OWN_SPHERE, world, cam);
     // Traced: what comes of a cluster the traced pixel's ray passes.
-    bool traced = globals.trace != VELK_TRACE_NONE && velk_trace_sphere(globals, own_center, own_radius);
+    bool traced = velk_trace_on(globals) && velk_trace_sphere(globals, own_center, own_radius);
     if (!deforming && pc.whole == 0u) {
         if (velk_cut_outside(vp, own_center, own_radius)) {
             if (traced) velk_trace_note(globals, VELK_TRACE_DRAW, 1u, entry, c, record);
