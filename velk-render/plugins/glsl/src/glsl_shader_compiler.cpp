@@ -61,11 +61,29 @@ private:
 
 } // namespace
 
+namespace {
+
+/// VELK_GPU_CHECK=1: shaders are compiled with VELK_GPU_CHECK defined, which compiles in the
+/// GPU check's compute sites (gpu_check.glsl).
+bool gpu_check_on()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("VELK_GPU_CHECK");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
+} // namespace
+
 vector<uint32_t> GlslShaderCompiler::compile(string_view source, ShaderStage stage, string* out_error)
 {
     VELK_PERF_SCOPE("vk.compile_glsl_to_spirv");
     shaderc::Compiler compiler;
     shaderc::CompileOptions options;
+    if (gpu_check_on()) {
+        options.AddMacroDefinition("VELK_GPU_CHECK", "1");
+    }
 
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
     options.SetTargetSpirv(shaderc_spirv_version_1_5);
@@ -130,6 +148,11 @@ uint64_t GlslShaderCompiler::dependency_hash() const
     h ^= 0x6f707469ULL;
     h *= 0x100000001b3ULL;
 #endif
+    // And SPIR-V with the GPU check apart from without.
+    if (gpu_check_on()) {
+        h ^= 0x63686b31ULL;
+        h *= 0x100000001b3ULL;
+    }
     for (auto* kv : sorted) {
         // Mix in name and content separately so that ("ab","c") and
         // ("a","bc") don't collide.

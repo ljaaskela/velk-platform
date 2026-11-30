@@ -674,6 +674,9 @@ bool VkBackend::create_device()
     // light they read.
     fragment_stores_supported_ = available.fragmentStoresAndAtomics == VK_TRUE;
     features2.features.fragmentStoresAndAtomics = fragment_stores_supported_ ? VK_TRUE : VK_FALSE;
+    // Likewise vertex shaders, for the GPU check of what they read (VELK_GPU_CHECK=1).
+    vertex_stores_supported_ = available.vertexPipelineStoresAndAtomics == VK_TRUE;
+    features2.features.vertexPipelineStoresAndAtomics = vertex_stores_supported_ ? VK_TRUE : VK_FALSE;
     // VELK_ROBUST_BUFFER_ACCESS=1 keeps shaders' accesses through descriptors within their
     // buffers (robustBufferAccess), where the device has it also for descriptors updated after
     // binding, as these are: out of range, an access cannot reach other memory. For telling an
@@ -1814,6 +1817,15 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
     } else {
         bindless_index = next_bindless_index_++;
     }
+    {
+        std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+        if (bindless_index < kMaxBindlessTextures) {
+            bindless_live_[bindless_index / 32u] |= 1u << (bindless_index % 32u);
+        } else if (!bindless_overflow_logged_) {
+            bindless_overflow_logged_ = true;
+            VELK_LOG(E, "VkBackend: bindless texture slot %u past the %u there are", bindless_index, kMaxBindlessTextures);
+        }
+    }
 
     // An integer format cannot be filtered: its sampler takes the nearest texel.
     SamplerDesc sampler = desc.sampler;
@@ -2487,6 +2499,9 @@ void VkBackend::defer_destroy_gpu_texture(IGpuTexture* texture,
         completion_marker,
     };
     std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+    if (entry.bindless_index < kMaxBindlessTextures) {
+        bindless_live_[entry.bindless_index / 32u] &= ~(1u << (entry.bindless_index % 32u));
+    }
     deferred_gpu_textures_.push_back(entry);
 }
 
@@ -2556,6 +2571,14 @@ IGpuTexture::Ptr VkBackend::create_depth_attachment_texture(
     return tex;
 }
 
+void VkBackend::get_bindless_live(uint32_t* words, uint32_t count)
+{
+    std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
+    for (uint32_t i = 0; i < count; ++i) {
+        words[i] = i < kMaxBindlessTextures / 32u ? bindless_live_[i] : 0u;
+    }
+}
+
 void VkBackend::drain_deferred_textures()
 {
     std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
@@ -2587,7 +2610,10 @@ void VkBackend::begin_frame()
     // The fence wait below gates reuse when the slot is still GPU-busy.
     recording_slot_ = (recording_slot_ + 1) % kFrameOverlap;
     auto& sync = frame_sync_[recording_slot_];
-    vkWaitForFences(device_, 1, &sync.fence, VK_TRUE, UINT64_MAX);
+    const VkResult wait_result = vkWaitForFences(device_, 1, &sync.fence, VK_TRUE, UINT64_MAX);
+    if (wait_result != VK_SUCCESS) {
+        report_failure("vkWaitForFences", wait_result);
+    }
     vkResetFences(device_, 1, &sync.fence);
     vkResetCommandBuffer(sync.command_buffer, 0);
 
@@ -2948,6 +2974,25 @@ constexpr WorkSync kWorkSync[] = {
 
 } // namespace
 
+bool VkBackend::full_barriers()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("VELK_FULL_BARRIERS_INPASS");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
+void VkBackend::cmd_full_barrier(::VkCommandBuffer cb)
+{
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+}
+
 void VkBackend::cmd_barrier(::VkCommandBuffer cb, GpuWork before, GpuWork after)
 {
     VkPipelineStageFlags src_stages = 0;
@@ -2965,11 +3010,25 @@ void VkBackend::cmd_barrier(::VkCommandBuffer cb, GpuWork before, GpuWork after)
         }
     }
     if (src_stages == 0 || dst_stages == 0) return;
+    // Compute and graphics work include their indirect dispatches' and draws' argument fetch,
+    // which runs in the DRAW_INDIRECT stage.
+    if (any(before & (GpuWork::Compute | GpuWork::Graphics))) {
+        src_stages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+    }
     vkCmdPipelineBarrier(cb, src_stages, dst_stages, 0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
 void VkBackend::barrier(GpuWork before, GpuWork after)
 {
+    // VELK_FULL_BARRIERS_GRAPH=1 or s (debug): the graph's barriers wait for all commands.
+    static const bool full_graph = [] {
+        const char* v = std::getenv("VELK_FULL_BARRIERS_GRAPH");
+        return v != nullptr && (v[0] == '1' || v[0] == 's');
+    }();
+    if (full_graph) {
+        cmd_full_barrier(frame_sync_[recording_slot_].command_buffer);
+        return;
+    }
     cmd_barrier(frame_sync_[recording_slot_].command_buffer, before, after);
 }
 
@@ -3594,6 +3653,13 @@ void VkBackend::submit_frame()
     }
 
     last_frame_value_.store(timeline_value);
+    // VELK_VK_SERIALIZE_FRAMES=1 (debug): the frame finishes on the GPU before the next starts.
+    if (const char* serialize = std::getenv("VELK_VK_SERIALIZE_FRAMES"); serialize && serialize[0] == '1') {
+        const VkResult wait_result = vkWaitForFences(device_, 1, &sync.fence, VK_TRUE, UINT64_MAX);
+        if (wait_result != VK_SUCCESS) {
+            report_failure("vkWaitForFences (serialized)", wait_result);
+        }
+    }
     // No recording_slot_ advance here; begin_frame advances on the main thread.
 }
 

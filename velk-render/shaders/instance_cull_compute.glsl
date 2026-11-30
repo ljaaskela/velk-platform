@@ -35,6 +35,7 @@ layout(push_constant) uniform PC {
 #velk_include VELK_OCCLUSION_GLSL
 #velk_include VELK_TINY_ADD_GLSL
 #velk_include VELK_TRACE_GLSL
+#velk_include VELK_GPU_CHECK_GLSL
 uint g_instance;
 uint g_table;
 vec3 g_lod_cam;
@@ -48,6 +49,7 @@ void velk_lod_use(uint entry, uint cluster, uint slot, uint cut_record)
     cull_words.data[record + VELK_CHOSEN_CLUSTER] = cluster;
     cull_words.data[record + VELK_CHOSEN_SLOT] = slot;
     cull_words.data[record + VELK_CHOSEN_CUT_RECORD] = cut_record;
+    velk_check_words(VELK_CHECK_COUNTS, cull_words.data[entry + VELK_CLUSTER_ENTRY_COUNTS] + cluster, 1u, entry, cluster);
     atomicAdd(cull_words.data[cull_words.data[entry + VELK_CLUSTER_ENTRY_COUNTS] + cluster], 1u);
 }
 
@@ -124,6 +126,8 @@ void main()
         if (table_word == 0xFFFFFFFFu || instance == 0xFFFFFFFFu) return;
     }
 
+    g_check = globals.check;
+    velk_check(VELK_CHECK_INSTANCE, instance, uint(cull_instances.data.length()), slot, 0xFFFFFFFFu);
     CullInstance ci = cull_instances.data[instance];
     mat4 world = velk_sized_world(ci.world_matrix, ci.offset.xyz, ci.size.xyz);
     if (world[3][3] == 0.0) return;

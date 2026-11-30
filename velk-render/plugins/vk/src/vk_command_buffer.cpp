@@ -151,6 +151,7 @@ void VkCommandBuffer::record_dispatch(const ::velk::DispatchCall& call)
     RENDER_LOG("vk.cmdbuf.record_dispatch this=%p cb=%p pipeline=%llu",
                (void*)this, (void*)cmd_, (unsigned long long)call.pipeline);
     backend_->record_dispatch_call(cmd_, call);
+    if (VkBackend::full_barriers()) VkBackend::cmd_full_barrier(cmd_);
 }
 
 void VkCommandBuffer::record_dispatch_indirect(const ::velk::DispatchCall& call, ::velk::IGpuBuffer* args, uint64_t offset)
@@ -160,11 +161,16 @@ void VkCommandBuffer::record_dispatch_indirect(const ::velk::DispatchCall& call,
     if (backend_->bind_dispatch(cmd_, call)) {
         vkCmdDispatchIndirect(cmd_, vk_args->vk_buffer(), offset);
     }
+    if (VkBackend::full_barriers()) VkBackend::cmd_full_barrier(cmd_);
 }
 
 void VkCommandBuffer::record_barrier(::velk::GpuWork before, ::velk::GpuWork after)
 {
     if (cmd_ == VK_NULL_HANDLE) return;
+    if (VkBackend::full_barriers()) {
+        VkBackend::cmd_full_barrier(cmd_);
+        return;
+    }
     VkBackend::cmd_barrier(cmd_, before, after);
 }
 
@@ -189,6 +195,7 @@ void VkCommandBuffer::record_copy_buffer(::velk::IGpuBuffer* src, uint64_t src_o
     if (cmd_ == VK_NULL_HANDLE || !vk_src || !vk_dst) return;
     VkBufferCopy region{src_offset, dst_offset, size};
     vkCmdCopyBuffer(cmd_, vk_src->vk_buffer(), vk_dst->vk_buffer(), 1, &region);
+    if (VkBackend::full_barriers()) VkBackend::cmd_full_barrier(cmd_);
 }
 
 void VkCommandBuffer::record_clear_buffer(::velk::IGpuBuffer* buffer, uint64_t offset, uint64_t size)
@@ -196,6 +203,7 @@ void VkCommandBuffer::record_clear_buffer(::velk::IGpuBuffer* buffer, uint64_t o
     auto* vk_buffer = interface_cast<IVkGpuBuffer>(buffer);
     if (cmd_ == VK_NULL_HANDLE || !vk_buffer) return;
     vkCmdFillBuffer(cmd_, vk_buffer->vk_buffer(), offset, size, 0);
+    if (VkBackend::full_barriers()) VkBackend::cmd_full_barrier(cmd_);
 }
 
 void VkCommandBuffer::record_blit_to_texture(

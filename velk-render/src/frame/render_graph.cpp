@@ -1,5 +1,9 @@
 #include "frame/render_graph.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
 #include <velk/api/perf.h>
 #include <velk/api/velk.h>
 #include <velk/interface/intf_interface.h>
@@ -57,10 +61,19 @@ void RenderGraph::compile()
     GpuWork pending[4] = {GpuWork::None, GpuWork::None, GpuWork::None, GpuWork::None};
     const GpuWait kWaitAll{GpuWork::All, GpuWork::All};
 
+    // VELK_FULL_BARRIERS_GRAPH (debug): "1" every pass waits for all earlier work with full
+    // barriers; "s" full barriers where the declarations place them; "u" every pass waits for all
+    // earlier work with the usual barriers.
+    const char* full_env = std::getenv("VELK_FULL_BARRIERS_GRAPH");
+    const bool full = full_env != nullptr && (full_env[0] == '1' || full_env[0] == 'u');
     barriers_.assign(passes_.size(), Barrier{});
     for (size_t i = 0; i < passes_.size(); ++i) {
         const ::velk::IRenderPass& gp = *passes_[i];
-        const bool declared = gp.declared();
+        // VELK_GRAPH_UNDECLARE=TEXT (debug): passes whose name contains TEXT wait for all.
+        const char* undeclare = std::getenv("VELK_GRAPH_UNDECLARE");
+        const bool named = undeclare != nullptr && undeclare[0] != '\0' && gp.name() != nullptr
+                        && std::strstr(gp.name(), undeclare) != nullptr;
+        const bool declared = gp.declared() && !full && !named;
         const ::velk::array_view<const GpuWait> waits =
             declared ? gp.waits() : ::velk::array_view<const GpuWait>(&kWaitAll, 1);
         const GpuWork work = declared ? gp.work() : GpuWork::All;
@@ -85,6 +98,31 @@ void RenderGraph::compile()
 
         // What this pass runs is pending again for every kind that may wait for it.
         for (uint32_t k = 0; k < 4; ++k) pending[k] |= work;
+    }
+
+    // VELK_GRAPH_DUMP=1 (debug): the schedule of the first few graphs compiled.
+    static int dumps = 0;
+    const char* dump_env = std::getenv("VELK_GRAPH_DUMP");
+    if (dump_env != nullptr && dump_env[0] == '1' && dumps < 6) {
+        ++dumps;
+        VELK_LOG(I, "graph %d: %zu passes (work and barrier kinds: 1 compute, 2 graphics, 4 indirect, 8 transfer)", dumps,
+                 passes_.size());
+        for (size_t i = 0; i < passes_.size(); ++i) {
+            const ::velk::IRenderPass& gp = *passes_[i];
+            char waits[96] = "all";
+            if (gp.declared()) {
+                size_t at = 0;
+                waits[0] = '\0';
+                for (const GpuWait& w : gp.waits()) {
+                    at += static_cast<size_t>(std::snprintf(waits + at, sizeof(waits) - at, "%u>%u ",
+                                                            static_cast<unsigned>(w.before), static_cast<unsigned>(w.after)));
+                    if (at >= sizeof(waits)) break;
+                }
+            }
+            VELK_LOG(I, "  %2zu %-34s work %2u waits %-14s barrier %2u>%2u", i, gp.name() ? gp.name() : "?",
+                     static_cast<unsigned>(gp.declared() ? gp.work() : GpuWork::All), waits,
+                     static_cast<unsigned>(barriers_[i].before), static_cast<unsigned>(barriers_[i].after));
+        }
     }
 }
 

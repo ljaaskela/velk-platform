@@ -4,7 +4,9 @@ void velk_lod_take(uint entry, uint c, uint slot, uint cut_record, mat4 world, f
     // Drawn in place of finer clusters that are not loaded: its record names a mark, set here
     // where its error as built is too large, which asks for them.
     // Using it also says its own group is wanted, which keeps the group loaded.
-    uint taken = cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + c * VELK_LOD_CLUSTER_WORDS;
+    velk_check_words(VELK_CHECK_ENTRY, entry, VELK_CLUSTER_ENTRY_END, entry, c);
+    velk_check(VELK_CHECK_CLUSTER, c, cull_words.data[entry + VELK_CLUSTER_ENTRY_CLUSTERS], entry, slot);
+    uint taken =cull_words.data[entry + VELK_CLUSTER_ENTRY_TABLE] + c * VELK_LOD_CLUSTER_WORDS;
     uint own_mark = cull_words.data[taken + VELK_LOD_CLUSTER_OWN_MARK];
     if (own_mark != 0xFFFFFFFFu) {
         cull_words.data[own_mark] = 1u;

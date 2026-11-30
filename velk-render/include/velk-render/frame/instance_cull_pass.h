@@ -131,6 +131,10 @@ struct InstanceCullPass
     uint32_t trace_entry = kTraceNone;  ///< A cluster entry whose walks are noted wherever they go.
     uint64_t trace_log_frame = 0;
 
+    /// The GPU check (kGpuCheckWords) while VELK_GPU_CHECK=1, and when it was last logged.
+    ArenaRegion check;
+    uint64_t check_log_frame = 0;
+
     /// What kept cut records name in the batches, as the batches were last made, so that a cut
     /// outlives batches made again (instance_cut_rename_src): each batch's tables, by their
     /// word, with each mesh's first cluster entry and how many, and the visual for one that has
@@ -177,6 +181,19 @@ struct InstanceCullPass
 /// Words per mesh in a batch's culling table: VELK_BATCH_TABLE (cull_layout.h).
 inline constexpr uint32_t kBatchTableWords = kTableEnd;
 
+/// Whether VELK_GPU_CHECK=1 asks for the GPU check (InstanceCullPass::check).
+inline bool gpu_check_from_env()
+{
+    const char* val = std::getenv("VELK_GPU_CHECK");
+    return val && val[0] == '1';
+}
+
+/// The word of @p state's GPU check (kGpuCheckWords), or kTraceNone.
+inline uint32_t instance_check_word(const InstanceCullPass& state)
+{
+    return state.check.valid() ? static_cast<uint32_t>(state.check.offset() / sizeof(uint32_t)) : kTraceNone;
+}
+
 /**
  * Lays out the runs of draws by cluster and fills them, after a phase of culling. The work after
  * it orders itself after the fill.
@@ -186,8 +203,14 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
                                   IGpuPipeline* fill_pipeline, IGpuBuffer* arena_buffer, uint32_t together_word,
                                   uint32_t together_entries_word, bool second_phase)
 {
-    const bool together = state.together_items != 0;
-    if (!together) {
+    if (state.together_items == 0) {
+        return;
+    }
+    // No clustered entries: the runs would dispatch no groups, so the words the fill takes its
+    // groups from would not be written this frame.
+    if (state.together_entries == 0) {
+        VELK_LOG(I, "instance cull: %u items and no clustered entries, no cluster layout (%s phase)",
+                 state.together_items, second_phase ? "second" : "first");
         return;
     }
     struct RunsPushC
@@ -197,7 +220,9 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         uint32_t entry_count;
         uint32_t chosen_word;
         uint32_t second_phase;
+        uint32_t check_word;
     };
+    const uint32_t check_word = instance_check_word(state);
     const auto record_runs = [&](const RunsPushC& pc, uint32_t groups) {
         DispatchCall dc{};
         dc.pipeline = runs_pipeline;
@@ -209,13 +234,15 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         cmd.record_dispatch(dc);
     };
     const uint32_t phase = second_phase ? 1u : 0u;
-    record_runs({0u, together_entries_word, state.together_entries, together_word, phase}, (state.together_entries + 63u) / 64u);
+    record_runs({0u, together_entries_word, state.together_entries, together_word, phase, check_word},
+                (state.together_entries + 63u) / 64u);
     // The fill takes its groups and runs from what the runs wrote.
     cmd.record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
     struct FillPushC
     {
         uint32_t chosen_word;
         uint32_t chosen_capacity;
+        uint32_t check_word;
     };
     const auto record_fill = [&](const FillPushC& pc) {
         DispatchCall dc{};
@@ -227,7 +254,7 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
         cmd.record_dispatch_indirect(dc, arena_buffer, uint64_t(pc.chosen_word + kChosenListGroups) * sizeof(uint32_t));
     };
-    record_fill({together_word, state.together_chosen});
+    record_fill({together_word, state.together_chosen, check_word});
 }
 
 /// What the kept cut of a view's plain objects is found by, among the visuals' (InstanceCullPass::Cut::key).
@@ -302,6 +329,7 @@ inline CutDrawWords instance_cut_draw_words(const InstanceCullPass& state)
         }
     }
     words.own_clusters = state.own_clusters;
+    words.check_word = state.check.valid() ? static_cast<uint32_t>(state.check.offset() / sizeof(uint32_t)) : kNoVisibleList;
     return words;
 }
 
@@ -366,9 +394,9 @@ inline uint32_t trace_entry_from_env()
     return read ? entry : kTraceNone;
 }
 
-/// Tells the culling shaders of the view at @p view_globals_base where its trace is
-/// (FrameGlobals::trace, kTraceNone for none). Before the culling runs, after the globals are
-/// written for the frame.
+/// Tells the shaders of the view at @p view_globals_base where its trace and its GPU check are
+/// (FrameGlobals::trace and check, kTraceNone for none). Before the culling runs, after the
+/// globals are written for the frame.
 inline void publish_trace(const InstanceCullPass& state, uint32_t view_globals_base, FrameContext& ctx)
 {
     if (!ctx.globals_arena) {
@@ -379,6 +407,9 @@ inline void publish_trace(const InstanceCullPass& state, uint32_t view_globals_b
         : kTraceNone;
     ctx.globals_arena->update_at(uint64_t(view_globals_base) * sizeof(FrameGlobals) + offsetof(FrameGlobals, trace), &word,
                                  sizeof(word));
+    const uint32_t check = instance_check_word(state);
+    ctx.globals_arena->update_at(uint64_t(view_globals_base) * sizeof(FrameGlobals) + offsetof(FrameGlobals, check), &check,
+                                 sizeof(check));
 }
 
 /// How many tree nodes the pool of @p state's kept cut of @p key holds, 0 without one.
@@ -1220,6 +1251,59 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         for (uint32_t k = 0; k < 6u; ++k) state.cut_built[k] = built[k];
         state.cut_moves_known = true;
         state.cut_log_frame = ctx.present_counter;
+    }
+
+    // The GPU check, while VELK_GPU_CHECK=1: made at once, before anything is recorded with its
+    // word; read every frame, so that a value out of range is logged before what it leads to,
+    // and its live texture slots written every frame. One line: the first logged at once, later
+    // ones at most every 60 frames, then the counts cleared.
+    if (gpu_check_from_env()) {
+        if (!state.check.valid()) {
+            state.check = arena->alloc(size_t(kGpuCheckWords) * sizeof(uint32_t));
+            if (state.check.valid()) {
+                const uint32_t none[kGpuCheckWords] = {};
+                arena->update_at(state.check.offset(), none, sizeof(none));
+                VELK_LOG(I, "GPU check on, at word %u", instance_check_word(state));
+            }
+        } else {
+            uint32_t note[kGpuCheckLive] = {};
+            arena->read_at(state.check.offset(), note, sizeof(note));
+            if (note[0] != 0u && (state.check_log_frame == 0 || ctx.present_counter >= state.check_log_frame + 60u)) {
+                static constexpr const char* kSites[] = {
+                    "?", "cluster entry past the culling arena", "cluster past its entry's clusters",
+                    "instance past the instance arena", "cluster's chosen count past its entry's room",
+                    "cluster's count or cursor word past the culling arena", "list position past the culling arena",
+                    "?", "?", "?", "vertex: draw record past the draw data", "vertex: cluster list word past the culling arena",
+                    "vertex: cluster record past the culling arena", "vertex: vertex index past its cluster's vertices",
+                    "vertex: vertex words past the mesh words", "vertex: visible list word past the culling arena",
+                    "vertex: instance past the instance arena", "vertex: second uv or colour word past the mesh words",
+                    "vertex: quad past the culling arena", "?", "fragment: draw record past the draw data",
+                    "fragment: material record past the material arena", "fragment: texture id past the bindless slots",
+                    "fragment: texture slot holds no texture", "cluster command's indices past the mesh words",
+                    "cluster command past the culling arena", "CPU: indexed draw's indices past its index buffer",
+                    "CPU: draw arguments in per-frame staging, replayed by a recorded pass"};
+                const uint32_t site = note[1];
+                const uint32_t sites = static_cast<uint32_t>(sizeof(kSites) / sizeof(kSites[0]));
+                char by_site[256] = {};
+                size_t used = 0;
+                for (uint32_t s = 0; s < kGpuCheckSites && used + 24 < sizeof(by_site); ++s) {
+                    const uint32_t n = note[kGpuCheckSiteCounts + s];
+                    if (n != 0u) used += static_cast<size_t>(std::snprintf(by_site + used, sizeof(by_site) - used, " %u:%u", s, n));
+                }
+                VELK_LOG(W, "GPU check, frame %llu: %u out of range since the last log; the first: %s (site %u), %u not "
+                            "below %u, then %u, %u; by site:%s",
+                         static_cast<unsigned long long>(ctx.present_counter), note[0], site < sites ? kSites[site] : "?",
+                         site, note[2], note[3], note[4], note[5], by_site);
+                const uint32_t none[kGpuCheckLive] = {};
+                arena->update_at(state.check.offset(), none, sizeof(none));
+                state.check_log_frame = ctx.present_counter;
+            }
+        }
+        if (state.check.valid()) {
+            uint32_t live[kGpuCheckLiveSlots / 32] = {};
+            ctx.backend->get_bindless_live(live, kGpuCheckLiveSlots / 32);
+            arena->update_at(state.check.offset() + uint64_t(kGpuCheckLive) * sizeof(uint32_t), live, sizeof(live));
+        }
     }
 
     // The trace of one pixel, while the path asks for one: made at once; its notes logged every

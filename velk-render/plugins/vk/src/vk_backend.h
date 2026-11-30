@@ -33,6 +33,8 @@ public:
     bool supports_primitive_id() const override { return primitive_id_supported_; }
     bool supports_buffer_int64_atomics() const override { return buffer_int64_atomics_supported_; }
     bool supports_fragment_stores() const override { return fragment_stores_supported_; }
+    bool supports_vertex_stores() const override { return vertex_stores_supported_; }
+    void get_bindless_live(uint32_t* words, uint32_t count) override;
     uint64_t frame_completion_marker() const override;
     void wait_for_frame_completion(uint64_t marker) override;
     uint64_t pending_frame_completion_marker() const override;
@@ -151,6 +153,10 @@ public:
     static void cmd_push_label(::VkCommandBuffer cb, const char* name);
     /// Records a barrier making @p after work wait for @p before work (IGpuCommandBuffer::record_barrier).
     static void cmd_barrier(::VkCommandBuffer cb, GpuWork before, GpuWork after);
+    /// VELK_FULL_BARRIERS_INPASS=1 (debug): the barriers passes record wait for all work, and
+    /// every dispatch, copy and clear in a pass is followed by one.
+    static bool full_barriers();
+    static void cmd_full_barrier(::VkCommandBuffer cb);
     static void cmd_pop_label(::VkCommandBuffer cb);
     /// @}
 
@@ -341,6 +347,10 @@ private:
     /// reference it when it is handed out again. Touched only on the main
     /// thread (create_texture + begin_frame's drain), so it needs no lock.
     ::velk::vector<uint32_t> free_bindless_indices_;
+    /// A bit for each bindless slot that holds a texture not yet destroyed, for the GPU check
+    /// (get_bindless_live). Under deferred_gpu_textures_mutex_.
+    uint32_t bindless_live_[kMaxBindlessTextures / 32] = {};
+    bool bindless_overflow_logged_ = false;  ///< A slot past kMaxBindlessTextures was logged.
 
     /// Per-(SamplerDesc) sampler cache. Lookup key is the byte pattern of
     /// the desc (struct is POD with no padding for our enum sizes), so
@@ -415,6 +425,7 @@ private:
     bool primitive_id_supported_ = false; ///< The device's geometryShader feature is enabled.
     bool buffer_int64_atomics_supported_ = false; ///< shaderBufferInt64Atomics is enabled.
     bool fragment_stores_supported_ = false; ///< fragmentStoresAndAtomics is enabled.
+    bool vertex_stores_supported_ = false;   ///< vertexPipelineStoresAndAtomics is enabled.
     bool device_lost_ = false;            ///< A lost device has already been reported.
     vector<IVkRenderTargetGroup*> live_render_target_groups_; ///< Walked at begin_frame to clear cleared-flags.
 

@@ -128,7 +128,17 @@ ElementInstance velk_quad_instance(uint quad)
 // (VELK_DRAW_QUADS) the quad at word `slot` of the culling arena.
 ElementInstance velk_draw_instance(VelkDrawData d, uint slot)
 {
+#ifdef VELK_VERTEX_CHECK
+    if ((d.flags & VELK_DRAW_QUADS) != 0u) {
+        velk_raster_check_in(d.globals_base, VELK_CHECK_QUAD, slot,
+                             velk_check_limit(uint(velk_culling.data.length()), VELK_QUAD_NODE_WORDS), d.instances_base, slot);
+    }
+#endif
     if ((d.flags & VELK_DRAW_QUADS) != 0u) return velk_quad_instance(slot);
+#ifdef VELK_VERTEX_CHECK
+    velk_raster_check_in(d.globals_base, VELK_CHECK_SLOT, d.instances_base + slot, uint(velk_instances.data.length()),
+                         d.instances_base, slot);
+#endif
     return velk_instances.data[d.instances_base + slot];
 }
 
