@@ -1,6 +1,7 @@
 #ifndef VELK_RENDER_FRAME_INSTANCE_CULL_PASS_H
 #define VELK_RENDER_FRAME_INSTANCE_CULL_PASS_H
 
+#include <velk-render/frame/debug_switches.h>
 #include <velk-render/frame/instance_cull_layout.h>
 #include <velk-render/frame/instance_cull_shaders.h>
 
@@ -191,6 +192,14 @@ struct InstanceCullPass
     bool draw_links_reset = true;
     uint32_t quad_draw = kCullNoSlot;       ///< The quad list's draw word as last written.
     uint32_t quad_draw_word = kCullNoSlot;  ///< The quad list it was written to.
+
+    /// While VELK_HOLD_MESH is set (log_held_draw): the batch of the held mesh, fixed the first
+    /// time it is seen without its geometry, and its draw word as publish_draw_links last wrote
+    /// it and on which frame.
+    IBatch::WeakPtr held_batch;
+    uint32_t held_written = kCullNoSlot;
+    uint64_t held_written_frame = 0;
+    bool held_written_known = false;
 };
 
 /// Words per mesh in a batch's culling table: VELK_BATCH_TABLE (cull_layout.h).
@@ -382,10 +391,109 @@ inline bool update_cut_draw_words(CutDrawWords& kept, const InstanceCullPass& st
  * set, clears it. A batch the emission did not name, as when a recording is replayed without
  * emitting, keeps the word last written.
  */
+/// What this frame's draw emission said of the held mesh's batch (VELK_HOLD_MESH), for
+/// log_held_draw.
+struct HeldDrawNote
+{
+    const IBatch* batch = nullptr;  ///< Null while the switch is off or no batch is held.
+    bool failed = false;            ///< Its header write failed.
+    bool linked = false;            ///< Its header was written, to `record`.
+    uint32_t record = kCullNoSlot;
+    uint32_t matching = 0;          ///< Batches of the set with the held triangle count.
+    uint32_t resident = 0;          ///< Of those, the ones whose geometry is resident.
+};
+
+/// Whether @p batch draws a mesh of @p triangles triangles, and if so whether its geometry is
+/// resident.
+inline bool held_mesh_batch(const IBatch& batch, uint32_t triangles, bool& resident)
+{
+    auto primitive = batch.primitive();
+    auto buffer = primitive ? primitive->get_buffer() : nullptr;
+    if (!buffer || buffer->get_ibo_size() / 12u != triangles) return false;
+    resident = get_gpu_ref(buffer).kind == GpuRef::Kind::Index;
+    return true;
+}
+
+/// While VELK_HOLD_MESH is set: finds the held mesh's batch, the first of the set with its
+/// triangle count and no geometry, and notes what @p words say of it. Before publish_draw_links
+/// empties them.
+inline HeldDrawNote note_held_draw(InstanceCullPass& state, const CutDrawWords& words, FrameContext& ctx)
+{
+    HeldDrawNote note;
+    const HoldMeshSwitch& hold = hold_mesh_switch();
+    if (hold.triangles == 0u || ctx.present_counter > hold.release + 8u) return note;
+    IBatch::Ptr held = state.held_batch.lock();
+    for (const auto& link : state.draw_links) {
+        const IBatch::Ptr batch = link.alive.lock();
+        bool resident = false;
+        if (!batch || !link.in_set || !held_mesh_batch(*batch, hold.triangles, resident)) continue;
+        ++note.matching;
+        note.resident += resident ? 1u : 0u;
+        if (!held && !resident) {
+            held = batch;
+            state.held_batch = batch;
+            VELK_LOG(I, "hold draw: frame %llu batch %p of the held mesh, cluster entry %u",
+                     static_cast<unsigned long long>(ctx.present_counter), static_cast<const void*>(batch.get()),
+                     link.entry_word);
+        }
+    }
+    if (!held) return note;
+    note.batch = held.get();
+    note.failed = std::find(words.failures.begin(), words.failures.end(), note.batch) != words.failures.end();
+    for (const auto& link : words.links) {
+        if (link.batch == note.batch) {
+            note.linked = true;
+            note.record = link.draw_record;
+        }
+    }
+    return note;
+}
+
+/// While VELK_HOLD_MESH is set: logs the held mesh's batch this frame, what the emission said of
+/// it, its draw word as last written and as read back from the culling arena (as the GPU has it,
+/// some frames late), and from the release frame on the header of the draw record it names, as
+/// read back from the draw data arena.
+inline void log_held_draw(const InstanceCullPass& state, const HeldDrawNote& note, FrameContext& ctx)
+{
+    const HoldMeshSwitch& hold = hold_mesh_switch();
+    if (hold.triangles == 0u || ctx.present_counter > hold.release + 8u) return;
+    if (!note.batch) {
+        VELK_LOG(I, "hold draw: frame %llu no batch of the held mesh; %u of %u triangles in the set, %u resident",
+                 static_cast<unsigned long long>(ctx.present_counter), note.matching, hold.triangles, note.resident);
+        return;
+    }
+    const InstanceCullPass::DrawLink* link = nullptr;
+    for (const auto& l : state.draw_links) {
+        if (l.batch == note.batch) link = &l;
+    }
+    const uint32_t entry = link ? link->entry_word : kCullNoSlot;
+    uint32_t read = kCullNoSlot;
+    const IGpuArena* culling = ctx.resources ? ctx.resources->shared_view(IRenderBackend::kGlobalCulling) : nullptr;
+    if (culling && entry != kCullNoSlot) {
+        culling->read_at(uint64_t(entry + kClusterEntryDrawWord) * sizeof(uint32_t), &read, sizeof(read));
+    }
+    VELK_LOG(I, "hold draw: frame %llu batch %p %s; link record %u, entry %u, word written %u at frame %lld, read back %u",
+             static_cast<unsigned long long>(ctx.present_counter), static_cast<const void*>(note.batch),
+             note.failed ? "header write failed" : note.linked ? "header written" : "not emitted",
+             link ? link->record : kCullNoSlot, entry, state.held_written,
+             state.held_written_known ? static_cast<long long>(state.held_written_frame) : -1ll, read);
+    const uint32_t record = note.linked ? note.record : link ? link->record : kCullNoSlot;
+    const IGpuArena* draws = ctx.resources ? ctx.resources->shared_view(IRenderBackend::kGlobalDrawData) : nullptr;
+    if (ctx.present_counter >= hold.release && record != kCullNoSlot && draws) {
+        DrawDataHeader header{};
+        draws->read_at(uint64_t(record) * sizeof(DrawDataHeader), &header, sizeof(header));
+        VELK_LOG(I, "hold draw: frame %llu draw record %u read back: flags 0x%x, visible_base %u, record_count %u, vbo_base %u",
+                 static_cast<unsigned long long>(ctx.present_counter), record, header.flags, header.visible_base,
+                 header.record_count, header.vbo_base);
+    }
+}
+
 inline void publish_draw_links(InstanceCullPass& state, CutDrawWords& words, FrameContext& ctx)
 {
     const bool reset = state.draw_links_reset;
+    const HeldDrawNote held = note_held_draw(state, words, ctx);
     if (!reset && words.links.empty() && words.failures.empty()) {
+        log_held_draw(state, held, ctx);
         return;
     }
     auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t)) : nullptr;
@@ -443,6 +551,11 @@ inline void publish_draw_links(InstanceCullPass& state, CutDrawWords& words, Fra
         }
         if (entry != kCullNoSlot && (reset || value != link.record || entry != link.entry_word)) {
             write(entry + kClusterEntryDrawWord, value);
+            if (held.batch && link.batch == held.batch) {
+                state.held_written = value;
+                state.held_written_frame = ctx.present_counter;
+                state.held_written_known = true;
+            }
         }
         link.record = value;
         link.entry_word = entry;
@@ -462,6 +575,7 @@ inline void publish_draw_links(InstanceCullPass& state, CutDrawWords& words, Fra
                                state.draw_links.end());
     }
     state.draw_links_reset = false;
+    log_held_draw(state, held, ctx);
 }
 
 /// The word of @p state's top tree for rays (kRayTopHeaderWords), or kCullNoSlot.

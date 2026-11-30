@@ -247,6 +247,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_list.glsl
     shaders/light_mark.glsl
     shaders/light_node_reset.glsl
+    shaders/light_node_snapshot.glsl
     shaders/light_one_values.glsl
     shaders/light_piece_grid.glsl
     shaders/light_piece_way.glsl

@@ -16,6 +16,7 @@
 #include <velk/interface/intf_object_storage.h>
 
 #include <velk-render/frame/compute_shaders.h>
+#include <velk-render/frame/debug_switches.h>
 
 #include <algorithm>
 #include <chrono>
@@ -763,9 +764,42 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                         // the indexed draws) rather than in an allocation of
                         // its own, so RT can index the vertices and indices.
                         if (auto* mbi = interface_cast<IMeshBufferInternal>(buf)) {
+                            // VELK_HOLD_MESH: the mesh buffer it names stays off the GPU until
+                            // its release frame, as one whose upload comes late.
+                            const HoldMeshSwitch& hold = hold_mesh_switch();
+                            if (hold.triangles != 0u) {
+                                auto* mesh = interface_cast<IMeshBuffer>(buf);
+                                if (!held_mesh_.lock() && held_mesh_seen_ < hold.nth && mesh
+                                    && mesh->get_ibo_size() / 12u == hold.triangles && ++held_mesh_seen_ == hold.nth) {
+                                    held_mesh_ = buf_ptr;
+                                    VELK_LOG(I, "hold mesh: buffer %p of %u triangles held from frame %llu to %llu",
+                                             static_cast<const void*>(buf), hold.triangles,
+                                             static_cast<unsigned long long>(present_counter_),
+                                             static_cast<unsigned long long>(hold.release));
+                                }
+                                if (held_mesh_.lock().get() == buf) {
+                                    if (present_counter_ < hold.release) {
+                                        if (held_mesh_logged_frame_ != present_counter_ + 1u) {
+                                            held_mesh_logged_frame_ = present_counter_ + 1u;
+                                            VELK_LOG(I, "hold mesh: frame %llu buffer %p held",
+                                                     static_cast<unsigned long long>(present_counter_), static_cast<const void*>(buf));
+                                        }
+                                        still_pending = true;
+                                        continue;
+                                    }
+                                    if (!held_mesh_logged_release_) {
+                                        held_mesh_logged_release_ = true;
+                                        VELK_LOG(I, "hold mesh: frame %llu buffer %p released",
+                                                 static_cast<unsigned long long>(present_counter_), static_cast<const void*>(buf));
+                                    }
+                                }
+                            }
                             if (mbi->ensure_geometry(*resources_)) {
                                 buf->clear_dirty();
                                 resources_uploaded = true;
+                            } else {
+                                // Still dirty, so tried again in the next sweep.
+                                still_pending = true;
                             }
                             continue;
                         }
@@ -993,6 +1027,21 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
         for (auto& view_slot : views_) {
             if (!view_matches(view_slot, desc)) {
                 continue;
+            }
+            // VELK_SKIP_VIEW: the view it names is left out of its frames, as a view that is not
+            // drawn for a while; what it keeps stays.
+            const SkipViewSwitch& skip = skip_view_switch();
+            if (skip.on && present_counter_ >= skip.from && present_counter_ <= skip.to) {
+                const auto index = static_cast<uint32_t>(&view_slot - &views_[0]);
+                if (present_counter_ == skip.from && attempt == 0) {
+                    VELK_LOG(I, "skip view: frame %llu view %u entry %p %s to frame %llu",
+                             static_cast<unsigned long long>(present_counter_), index,
+                             static_cast<const void*>(view_slot.entry.get()), index == skip.view ? "left out" : "drawn",
+                             static_cast<unsigned long long>(skip.to));
+                }
+                if (index == skip.view) {
+                    continue;
+                }
             }
 
             auto scene_ptr = view_slot.camera_element->get_scene();

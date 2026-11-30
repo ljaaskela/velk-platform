@@ -303,6 +303,16 @@ inline constexpr string_view light_carry_src = VELK_LIGHT_CARRY_GLSL;
 #include <velk-render/glsl/light_node_reset.inc>
 inline constexpr string_view light_node_reset_src = VELK_LIGHT_NODE_RESET_GLSL;
 
+/**
+ * A diagnostic, while VELK_QUAD_REBUILD is set: records, for each entry of the scene's partition
+ * table, the generation of its quad tree the view has seen, the tree's nodes and how many of
+ * their light entries are set, into the view's snapshot words in the debug arena. Right after
+ * light_node_reset_src.
+ */
+#include <velk-render/glsl/arena_debug.inc>
+#include <velk-render/glsl/light_node_snapshot.inc>
+inline constexpr string_view light_node_snapshot_src = VELK_LIGHT_NODE_SNAPSHOT_GLSL;
+
 } // namespace velk
 
 #endif // VELK_RENDER_FRAME_LIGHT_POOL_SHADERS_H

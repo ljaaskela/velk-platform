@@ -231,6 +231,13 @@ private:
     // textures without pixels), so the next prepare sweeps again even if no
     // scene changed.
     bool uploads_pending_{false};
+    /// While VELK_HOLD_MESH is set (hold_mesh_switch): the mesh buffer the upload sweep keeps
+    /// off the GPU, fixed the first time it is seen, and how many buffers of its triangle count
+    /// the sweep has seen until then.
+    IBuffer::WeakPtr held_mesh_;
+    uint32_t held_mesh_seen_ = 0;
+    bool held_mesh_logged_release_ = false;
+    uint64_t held_mesh_logged_frame_ = 0;  ///< The frame last logged as held, plus one.
 
 
     // Frame data buffer (per-slot GPU staging). Slot lifecycle is on the

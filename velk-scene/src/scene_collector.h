@@ -144,13 +144,16 @@ void walk_scene_preorder(IScene* scene, const IObject::Ptr& obj, F&& on_element)
 
 // Emits one mesh-kind shape per primitive of @p mesh that is GPU-resident. The
 // callback publishes the primitive's geometry and stores its index in
-// geometry.mesh_static_base.
-void emit_mesh_shapes(IVisual* visual, IMesh& mesh, const mat4& world, const color& tint, IProgram* paint,
+// geometry.mesh_static_base. Returns true when a primitive that makes a shape
+// was left out because its geometry is not resident yet.
+bool emit_mesh_shapes(IVisual* visual, IMesh& mesh, const mat4& world, const color& tint, IProgram* paint,
                       ShapeCb cb, void* user);
 
 // Emits shape sites for a single element (one per analytic shape or
 // one per rect draw entry): what SceneBvh makes its records and partitions of.
-void emit_shapes_for_element(IElement* element, IRenderContext* ctx,
+// Returns true when a mesh primitive of it was left out because its geometry
+// is not resident yet (emit_mesh_shapes).
+bool emit_shapes_for_element(IElement* element, IRenderContext* ctx,
                              ShapeCb cb, void* user);
 
 /// Builds an SAH tree over @p items. Subtrees of at most @p leaf_size items become

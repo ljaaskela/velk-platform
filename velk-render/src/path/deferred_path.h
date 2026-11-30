@@ -311,6 +311,13 @@ public:
         uint32_t light_records_recorded[10] = {};
         IGpuBuffer* light_records_buffer = nullptr;
         size_t light_records_buffer_size = 0;
+        /// While VELK_QUAD_REBUILD is set: the snapshots of the node light the light pass takes
+        /// after its reset, in the debug arena (log_node_snapshots), and for each slot of their
+        /// ring the tag of the frame that names it, 0 for none, and that frame's completion marker.
+        static constexpr uint32_t kNodeSnapshotSlots = 8;
+        ArenaRegion node_snapshot;
+        uint32_t node_snapshot_tags[kNodeSnapshotSlots] = {};
+        uint64_t node_snapshot_markers[kNodeSnapshotSlots] = {};
 
         /// Cached lighting (compute + blit) pass. Rebuilt only when `lighting_dirty` is set
         /// by `on_render_state_changed` (camera / batch / lights change), by gbuffer /
@@ -393,6 +400,9 @@ private:
     /// (light_mark_src), the pieces kept (light_pieces_src) and the rest freed (light_sweep_src).
     void emit_light_records_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
                                  uint32_t cull_globals);
+    /// While VELK_QUAD_REBUILD is set: names this frame's snapshot of the view's node light
+    /// (light_node_snapshot_src) and logs those of earlier frames the GPU has finished.
+    void log_node_snapshots(ViewState& vs, IViewEntry& entry, FrameContext& ctx);
     /// The view's light pool's word for the passes, kLightNone while the light is not ready.
     static uint32_t light_pool_word(const ViewState& vs);
 

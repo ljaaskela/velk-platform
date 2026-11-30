@@ -6,23 +6,27 @@
 
 namespace velk {
 
-void emit_mesh_shapes(IVisual* visual, IMesh& mesh, const mat4& world, const color& tint, IProgram* paint,
+bool emit_mesh_shapes(IVisual* visual, IMesh& mesh, const mat4& world, const color& tint, IProgram* paint,
                       ShapeCb cb, void* user)
 {
+    bool pending = false;
     for (auto& prim_ptr : mesh.get_primitives()) {
         auto prim_state = read_state<IMeshPrimitive>(prim_ptr.get());
         if (!prim_state) continue;
         auto buf = prim_ptr->get_buffer();
         if (!buf) continue;
-        // Skip until the geometry is GPU-resident. Asked as a ref
-        // rather than an address: the bytes live in the mesh-word
-        // arena, so there is a base and no address to test.
-        if (!get_gpu_ref(buf).valid()) continue;
         uint32_t v_count = prim_ptr->get_vertex_count();
         uint32_t i_count = prim_ptr->get_index_count();
         uint32_t v_stride = prim_ptr->get_vertex_stride();
         if (v_count == 0 || i_count < 3 || v_stride == 0) continue;
         if (prim_ptr->get_topology() != MeshTopology::TriangleList) continue;
+        // A primitive that makes a shape waits until its geometry is GPU-resident. Asked as a
+        // ref rather than an address: the bytes live in the mesh-word arena, so there is a base
+        // and no address to test.
+        if (!get_gpu_ref(buf).valid()) {
+            pending = true;
+            continue;
+        }
 
         // Per-primitive material (pulled the same way as
         // analytic CubeVisual / SphereVisual, but per
@@ -76,17 +80,19 @@ void emit_mesh_shapes(IVisual* visual, IMesh& mesh, const mat4& world, const col
 
         cb(user, site);
     }
+    return pending;
 }
 
-void emit_shapes_for_element(IElement* element, IRenderContext* ctx,
+bool emit_shapes_for_element(IElement* element, IRenderContext* ctx,
                              ShapeCb cb, void* user)
 {
     auto* storage = interface_cast<IObjectStorage>(element);
     if (!storage) {
-        return;
+        return false;
     }
     auto es = read_state<IElement>(element);
-    if (!es) return;
+    if (!es) return false;
+    bool pending = false;
 
     const ::velk::mat4& world = es->world_matrix;
     const float ew = es->size.width;
@@ -168,7 +174,7 @@ void emit_shapes_for_element(IElement* element, IRenderContext* ctx,
         if (auto vs3d = read_state<IVisual3D>(visual)) {
             auto mesh_obj = vs3d->mesh.template get<IMesh>();
             if (mesh_obj && !interface_cast<IInstancedMeshVisual>(visual)) {
-                emit_mesh_shapes(visual, *mesh_obj, world, tint, paint, cb, user);
+                pending = emit_mesh_shapes(visual, *mesh_obj, world, tint, paint, cb, user) || pending;
             }
             continue;
         }
@@ -235,6 +241,7 @@ void emit_shapes_for_element(IElement* element, IRenderContext* ctx,
             cb(user, site);
         }
     }
+    return pending;
 }
 
 BvhTree build_bvh_tree(array_view<const BvhItemBounds> items, uint32_t leaf_size, bool force_split)

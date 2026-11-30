@@ -9,6 +9,7 @@
 #include <velk-scene/interface/intf_visual.h>
 
 #include <velk-render/api/cached_view_pass.h>
+#include <velk-render/frame/debug_switches.h>
 #include <velk-render/frame/instance_cull.h>
 #include <velk-render/interface/intf_gpu_resource_manager.h>
 #include <velk-render/interface/intf_render_backend.h>
@@ -1181,10 +1182,13 @@ void SceneBvh::update_instances(IElement* element, IInstancedMeshInternal& visua
         InstanceGroup::MeshRun run;
         run.first_shape = static_cast<uint32_t>(collect.shapes.size());
         if (auto mesh = visual.get_mesh(m)) {
-            emit_mesh_shapes(interface_cast<IVisual>(&visual), *mesh, identity, ::velk::color::white(), nullptr,
-                             +[](void* u, ShapeSite& site) {
-                                 static_cast<CollectShapes*>(u)->shapes.push_back(site.geometry);
-                             }, &collect);
+            // A primitive not resident yet holds the whole group back, as a group already
+            // placed stays as it was until all of its meshes are.
+            const bool pending = emit_mesh_shapes(interface_cast<IVisual>(&visual), *mesh, identity, ::velk::color::white(), nullptr,
+                                                  +[](void* u, ShapeSite& site) {
+                                                      static_cast<CollectShapes*>(u)->shapes.push_back(site.geometry);
+                                                  }, &collect);
+            unresolved = unresolved || pending;
             const aabb local = mesh->get_bounds();
             const vec3 lo = local.min();
             const vec3 hi = local.max();
@@ -1390,7 +1394,7 @@ void SceneBvh::update_element(IElement* element, const EmitContext& emit)
         mat4 world{};  ///< Its object space to the world: every site of an element has the same.
     };
     CollectState collect;
-    emit_shapes_for_element(element, emit.frame.render_ctx, +[](void* u, ShapeSite& site) {
+    const bool pending = emit_shapes_for_element(element, emit.frame.render_ctx, +[](void* u, ShapeSite& site) {
         auto& s = *static_cast<CollectState*>(u);
         if (site.record_group && site.record_group == s.open_group) {
             auto& open = s.records.back();
@@ -1411,6 +1415,17 @@ void SceneBvh::update_element(IElement* element, const EmitContext& emit)
             fresh.bounds.max[k] = site.aabb_max[k];
         }
     }, &collect);
+
+    // A mesh of it not resident yet: the element is emitted again next frame, with what did
+    // emit now, until all of it is.
+    if (pending && std::find(unresolved_.begin(), unresolved_.end(), element) == unresolved_.end()) {
+        unresolved_.push_back(element);
+        if (hold_mesh_switch().triangles != 0u) {
+            VELK_LOG(I, "hold mesh: frame %llu element %p waits for its geometry, %u records emitted",
+                     static_cast<unsigned long long>(emit.frame.present_counter), static_cast<const void*>(element),
+                     static_cast<unsigned>(collect.records.size()));
+        }
+    }
 
     // All of the element's records are one object.
     const uint32_t object = emit.scene && !collect.records.empty() ? emit.scene->get_object_ids(*element, 1) : 0u;
@@ -2032,8 +2047,16 @@ void SceneBvh::update(const SceneState& state, FrameContext& ctx)
 
             vector<IElement*> retry = std::move(unresolved_);
             unresolved_.clear();
+            const bool log_retry = hold_mesh_switch().triangles != 0u;
             for (auto* element : retry) {
                 update_element(element, emit);
+                // VELK_HOLD_MESH: when an element waiting for its geometry has all of it.
+                if (log_retry && std::find(unresolved_.begin(), unresolved_.end(), element) == unresolved_.end()) {
+                    const auto records = element_records_.find(element);
+                    VELK_LOG(I, "hold mesh: frame %llu element %p in the BVH with %u records",
+                             static_cast<unsigned long long>(ctx.present_counter), static_cast<const void*>(element),
+                             records != element_records_.end() ? static_cast<unsigned>(records->second.size()) : 0u);
+                }
             }
 
             auto* hierarchy = interface_cast<IHierarchy>(state.scene);
@@ -2240,6 +2263,17 @@ void SceneBvh::update(const SceneState& state, FrameContext& ctx)
         VELK_PERF_SCOPE("bvh.object_transforms");
         flush_object_transforms(ctx);
     }
+    // VELK_QUAD_REBUILD: on its frame every partition's quad tree is built again as it is, with
+    // the same leaves and nodes, so only its generation changes.
+    const QuadRebuildSwitch& rebuild = quad_rebuild_switch();
+    if (rebuild.on && ctx.present_counter == rebuild.frame) {
+        for (Partition& partition : partitions_) {
+            if (partition.active && partition.quad_tree.valid() && partition.quad_leaves != 0
+                && partition.quad_objects.valid() && plain_cull_.valid()) {
+                partition.quad_tree_dirty = true;
+            }
+        }
+    }
     number_quad_trees(ctx);
 }
 
@@ -2249,6 +2283,7 @@ void SceneBvh::number_quad_trees(FrameContext& ctx)
     if (!arena) {
         return;
     }
+    const bool log_generations = quad_rebuild_switch().on;
     uint32_t next = 0;
     for (Partition& partition : partitions_) {
         if (!partition.active || !partition.quad_tree.valid() || partition.quad_leaves == 0) {
@@ -2257,8 +2292,15 @@ void SceneBvh::number_quad_trees(FrameContext& ctx)
         const uint32_t nodes = partition.quad_leaves * 2u - 1u;
         if (partition.quad_generation == 0 || partition.quad_node_base != next || partition.quad_tree_dirty) {
             partition.quad_node_base = next;
+            const uint32_t old_generation = partition.quad_generation;
             quad_generation_ = quad_generation_ + 1u != 0u ? quad_generation_ + 1u : 1u;
             partition.quad_generation = quad_generation_;
+            if (log_generations) {
+                VELK_LOG(I, "quad generation: frame %llu partition %u (table entry %u) generation %u -> %u, node_base %u, nodes %u",
+                         static_cast<unsigned long long>(ctx.present_counter),
+                         static_cast<unsigned>(&partition - partitions_.data()), partition.cull_entry, old_generation,
+                         partition.quad_generation, next, nodes);
+            }
             const uint32_t header[kQuadTreeWords] = {next, partition.quad_generation, nodes};
             arena->update_at(partition.quad_tree.offset(), header, sizeof(header));
         }

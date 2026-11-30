@@ -11,6 +11,7 @@
 #include <velk-render/plugin.h>
 
 #include <velk-render/frame/compute_shaders.h>
+#include <velk-render/frame/debug_switches.h>
 #include <velk-render/frame/draw_call_emit.h>
 #include <velk-render/frame/light_map_layout.h>
 #include <velk-render/frame/light_pool_pass.h>
@@ -245,6 +246,15 @@ bool test_diagnostics_enabled() { return std::getenv("VELK_TEST_DIAGNOSTICS") !=
 
 // Diagnostic: draws everything the frustum holds, to compare with occlusion culling.
 bool no_occlusion_culling() { return env_uint("VELK_NO_OCCLUSION", 1, 1) != 0u; }
+
+// The node light snapshots while VELK_QUAD_REBUILD is set (light_node_snapshot_src): two words
+// the CPU writes each frame, the frame's tag and its ring slot, then the ring of kNodeSnapSlots
+// snapshots, each its tag, the partitions recorded and three words for each of kNodeSnapRoom
+// partitions (the generation seen, the tree's nodes, the entries set).
+constexpr uint32_t kNodeSnapSlots = DeferredPath::ViewState::kNodeSnapshotSlots;
+constexpr uint32_t kNodeSnapRoom = 64;
+constexpr uint32_t kNodeSnapSlotWords = 2u + 3u * kNodeSnapRoom;
+constexpr uint32_t kNodeSnapWords = 2u + kNodeSnapSlots * kNodeSnapSlotWords;
 
 // The soft shadows' words (VELK_SHADOW_SOFT_GLSL): a header of kShadowHeaderWords, whose words are
 // the pixels a row, the rows, the softening's dispatch (three words from kShadowArgs) and the
@@ -577,6 +587,18 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             vs.test_words = debug->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
         }
     }
+    if (quad_rebuild_switch().on && !vs.node_snapshot.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.node_snapshot = debug->alloc(uint64_t(kNodeSnapWords) * sizeof(uint32_t));
+            if (vs.node_snapshot.valid()) {
+                vector<uint32_t> empty;
+                empty.resize(kNodeSnapWords, 0u);
+                // Slot kNodeSnapSlots names none until a frame names its own.
+                empty[1] = kNodeSnapSlots;
+                debug->write_at(vs.node_snapshot.offset(), empty.data(), empty.size() * sizeof(uint32_t));
+            }
+        }
+    }
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     auto light = light_arena(ctx);
     if (!arena || !light) return;
@@ -755,10 +777,17 @@ void DeferredPath::emit_light_records_pass(ViewState& vs, const RenderView& rend
     LightPool& pool = vs.light_pool;
     const uint32_t cut_word = static_cast<uint32_t>(cut->region.offset() / sizeof(uint32_t));
     const uint32_t partitions = render_view.bvh.plain_partitions != kCullNoSlot ? vs.node_light_partitions : 0u;
+    // VELK_QUAD_REBUILD: the node light as the reset leaves it, recorded in the debug arena.
+    IGpuPipeline::Ptr snapshot_pipeline;
+    if (quad_rebuild_switch().on && vs.node_snapshot.valid() && partitions != 0u) {
+        snapshot_pipeline = pipeline_for(light_node_snapshot_src, 0x4c69'6768'744e'536eULL);
+    }
+    const uint32_t snapshot_word = snapshot_pipeline ? static_cast<uint32_t>(vs.node_snapshot.offset() / sizeof(uint32_t)) : 0u;
     // What the recording names: the cut, its carry list and items, the pool and its pages, the
-    // partition table, the globals, and the culling arena's buffer the dispatches' sizes are in.
+    // partition table, the globals, the snapshot words, and the culling arena's buffer the
+    // dispatches' sizes are in.
     const uint32_t recorded[10] = {cut_word,  cut->carry_word, instance_items_word(vs.instance_cull), pool.word(),
-                                   pool.pages(), render_view.bvh.plain_partitions, partitions, cull_globals, 0u, 0u};
+                                   pool.pages(), render_view.bvh.plain_partitions, partitions, cull_globals, snapshot_word, 0u};
     static_assert(sizeof(recorded) == sizeof(vs.light_records_recorded), "What the pass was recorded with");
     bool dirty = std::memcmp(recorded, vs.light_records_recorded, sizeof(recorded)) != 0 || culling_buffer != vs.light_records_buffer
               || culling_buffer->size_bytes() != vs.light_records_buffer_size;
@@ -794,6 +823,13 @@ void DeferredPath::emit_light_records_pass(ViewState& vs, const RenderView& rend
             const uint32_t reset_pc[3] = {render_view.bvh.plain_partitions, partitions, cull_globals};
             dispatch(reset_pipeline.get(), reset_pc, sizeof(reset_pc), partitions, kCullNoSlot);
             order();
+            if (snapshot_pipeline) {
+                const uint32_t recorded_partitions = std::min(partitions, kNodeSnapRoom);
+                const uint32_t snapshot_pc[6] = {render_view.bvh.plain_partitions, recorded_partitions, cull_globals,
+                                                 snapshot_word, kNodeSnapSlots, kNodeSnapRoom};
+                dispatch(snapshot_pipeline.get(), snapshot_pc, sizeof(snapshot_pc), recorded_partitions, kCullNoSlot);
+                order();
+            }
         }
         // The places the cut wrote this frame take the light of the records they were.
         const uint32_t carry_pc[2] = {cut_word, cull_globals};
@@ -825,10 +861,64 @@ void DeferredPath::emit_light_records_pass(ViewState& vs, const RenderView& rend
         rec.held.push_back(std::move(mark_pipeline));
         rec.held.push_back(std::move(sweep_pipeline));
         rec.held.push_back(std::move(pieces_pipeline));
+        if (snapshot_pipeline) rec.held.push_back(std::move(snapshot_pipeline));
         // It reads what the culling wrote and the sizes it left, and the headers written for the
         // frame; it writes only the light arena.
         rec.declare(GpuWork::Compute | GpuWork::Indirect, {{GpuWork::Compute | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
     });
+}
+
+void DeferredPath::log_node_snapshots(ViewState& vs, IViewEntry& entry, FrameContext& ctx)
+{
+    if (!vs.node_snapshot.valid() || !ctx.resources || !ctx.backend) return;
+    auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t));
+    if (!debug) return;
+    // The snapshots of frames the GPU has finished, oldest first, each slot read only once its
+    // frame's completion marker has resolved. A tag is its frame plus one, 0 for none.
+    vector<uint32_t> ready;
+    for (uint32_t s = 0; s < kNodeSnapSlots; ++s) {
+        if (vs.node_snapshot_tags[s] != 0u && ctx.backend->is_frame_complete(vs.node_snapshot_markers[s])) {
+            ready.push_back(s);
+        }
+    }
+    std::sort(ready.begin(), ready.end(),
+              [&](uint32_t a, uint32_t b) { return vs.node_snapshot_tags[a] < vs.node_snapshot_tags[b]; });
+    vector<uint32_t> slot;
+    slot.resize(kNodeSnapSlotWords);
+    for (uint32_t s : ready) {
+        const uint32_t tag = vs.node_snapshot_tags[s];
+        vs.node_snapshot_tags[s] = 0u;
+        debug->read_at(vs.node_snapshot.offset() + (2u + uint64_t(s) * kNodeSnapSlotWords) * sizeof(uint32_t), slot.data(),
+                       slot.size() * sizeof(uint32_t));
+        // Not written by its frame: the light pass did not run then.
+        if (slot[0] != tag) continue;
+        string line;
+        char part[96];
+        const uint32_t recorded = std::min(slot[1], kNodeSnapRoom);
+        for (uint32_t p = 0; p < recorded; ++p) {
+            const uint32_t* at = slot.data() + 2u + 3u * p;
+            if (at[1] == 0u) continue;
+            std::snprintf(part, sizeof(part), " [%u] seen %u nodes %u set %u;", p, at[0], at[1], at[2]);
+            line.append(static_cast<const char*>(part));
+        }
+        VELK_LOG(I, "node snapshot: frame %u entry %p partitions %u:%s", tag - 1u, static_cast<const void*>(&entry),
+                 slot[1], line.c_str());
+    }
+    // This frame's tag and slot, in order with its passes. A slot whose frame is still on the
+    // GPU is not written over: this frame then takes no snapshot (slot kNodeSnapSlots).
+    uint32_t s = static_cast<uint32_t>(ctx.present_counter % kNodeSnapSlots);
+    const uint32_t tag = static_cast<uint32_t>(ctx.present_counter + 1u);
+    // A frame recorded again names its slot again.
+    if (vs.node_snapshot_tags[s] != 0u && vs.node_snapshot_tags[s] != tag) {
+        VELK_LOG(W, "node snapshot: frame %llu entry %p skipped, its slot is still in flight",
+                 static_cast<unsigned long long>(ctx.present_counter), static_cast<const void*>(&entry));
+        s = kNodeSnapSlots;
+    } else {
+        vs.node_snapshot_tags[s] = tag;
+        vs.node_snapshot_markers[s] = ctx.defer_marker;
+    }
+    const uint32_t control[2] = {tag, s};
+    debug->update_at(vs.node_snapshot.offset(), control, sizeof(control));
 }
 
 uint32_t DeferredPath::pixel_ids_word(const ViewState& vs)
@@ -1126,6 +1216,9 @@ void DeferredPath::build_passes(IViewEntry& entry,
     // The light's pass after the culling's: the records' and the nodes' light follow what the
     // culling chose, and the pages no record names are freed.
     publish_light(vs, render_view, ctx);
+    if (quad_rebuild_switch().on) {
+        log_node_snapshots(vs, entry, ctx);
+    }
     emit_light_records_pass(vs, render_view, ctx, graph, cull_globals);
     if (vs.instance_cull.arena_generation != culling_generation) {
         vs.visibility_dirty = true;
