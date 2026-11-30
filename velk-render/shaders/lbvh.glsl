@@ -131,7 +131,11 @@ uint velk_lbvh_build(uint node_count, uint n, uint lane, uint lanes)
         }
         memoryBarrierBuffer();
         barrier();
-        if (cull_words.data[root + VELK_CUT_NODE_ROOT] != 0u) break;
+        // Every thread reads whether the root is done before any thread goes on to the next
+        // round, which may make it done: so all leave in the same round.
+        const bool root_done = cull_words.data[root + VELK_CUT_NODE_ROOT] != 0u;
+        barrier();
+        if (root_done) break;
     }
     uint height = cull_words.data[root + VELK_CUT_NODE_ROOT] != 0u ? cull_words.data[root + VELK_CUT_NODE_LEVEL] : 0u;
     memoryBarrierBuffer();
