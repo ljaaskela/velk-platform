@@ -10,11 +10,15 @@
 
 namespace velk {
 
-// The trace's shader side (kTraceNone and the rest above). The shader declares cull_words.
+// The debug arena's binding (velk_debug), which the trace and the GPU check write their words to.
+#include <velk-render/glsl/arena_debug.inc>
+
+// The trace's shader side (kTraceNone and the rest above), in the debug arena.
 #include <velk-render/glsl/trace.inc>
 
-// The GPU check's compute side (kGpuCheckWords, the sites in velk.glsl). The shader declares
-// cull_words and sets g_check.
+// The GPU check's compute side (kGpuCheckWords, the sites in velk.glsl), noted in the debug
+// arena. The shader declares cull_words, which the checks of culling words are limited by, and
+// sets g_check.
 #include <velk-render/glsl/gpu_check.inc>
 
 // Where a cut's parts are. The shader declares cull_words.

@@ -123,15 +123,17 @@ struct InstanceCullPass
     /// names of, and the path gives records the first time it draws them (light_claim_src).
     LightPool light_pool;
 
-    /// The trace of one pixel (kTraceHeaderWords): its region, made when the path asks for one by
-    /// setting trace_x, which it is then written with, and when it was last logged.
+    /// The trace of one pixel (kTraceHeaderWords): its region in the debug arena
+    /// (IRenderBackend::kGlobalDebug), made when the path asks for one by setting trace_x, which
+    /// it is then written with, and when it was last logged.
     ArenaRegion trace;
     uint32_t trace_x = kTraceNone;
     uint32_t trace_y = 0;
     uint32_t trace_entry = kTraceNone;  ///< A cluster entry whose walks are noted wherever they go.
     uint64_t trace_log_frame = 0;
 
-    /// The GPU check (kGpuCheckWords) while VELK_GPU_CHECK=1, and when it was last logged.
+    /// The GPU check (kGpuCheckWords) in the debug arena while VELK_GPU_CHECK=1, and when it was
+    /// last logged.
     ArenaRegion check;
     uint64_t check_log_frame = 0;
 
@@ -188,7 +190,7 @@ inline bool gpu_check_from_env()
     return val && val[0] == '1';
 }
 
-/// The word of @p state's GPU check (kGpuCheckWords), or kTraceNone.
+/// The word of @p state's GPU check (kGpuCheckWords) in the debug arena, or kTraceNone.
 inline uint32_t instance_check_word(const InstanceCullPass& state)
 {
     return state.check.valid() ? static_cast<uint32_t>(state.check.offset() / sizeof(uint32_t)) : kTraceNone;
@@ -394,9 +396,9 @@ inline uint32_t trace_entry_from_env()
     return read ? entry : kTraceNone;
 }
 
-/// Tells the shaders of the view at @p view_globals_base where its trace and its GPU check are
-/// (FrameGlobals::trace and check, kTraceNone for none). Before the culling runs, after the
-/// globals are written for the frame.
+/// Tells the shaders of the view at @p view_globals_base where its trace and its GPU check are in
+/// the debug arena (FrameGlobals::trace and check, kTraceNone for none). Before the culling runs,
+/// after the globals are written for the frame.
 inline void publish_trace(const InstanceCullPass& state, uint32_t view_globals_base, FrameContext& ctx)
 {
     if (!ctx.globals_arena) {
@@ -1253,21 +1255,26 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         state.cut_log_frame = ctx.present_counter;
     }
 
+    // The debug arena, which holds the GPU check and the trace, taken only while either is asked for.
+    auto debug = gpu_check_from_env() || state.trace_x != kTraceNone
+        ? ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))
+        : IGpuArena::Ptr{};
+
     // The GPU check, while VELK_GPU_CHECK=1: made at once, before anything is recorded with its
     // word; read every frame, so that a value out of range is logged before what it leads to,
     // and its live texture slots written every frame. One line: the first logged at once, later
     // ones at most every 60 frames, then the counts cleared.
-    if (gpu_check_from_env()) {
+    if (gpu_check_from_env() && debug) {
         if (!state.check.valid()) {
-            state.check = arena->alloc(size_t(kGpuCheckWords) * sizeof(uint32_t));
+            state.check = debug->alloc(size_t(kGpuCheckWords) * sizeof(uint32_t));
             if (state.check.valid()) {
                 const uint32_t none[kGpuCheckWords] = {};
-                arena->update_at(state.check.offset(), none, sizeof(none));
+                debug->update_at(state.check.offset(), none, sizeof(none));
                 VELK_LOG(I, "GPU check on, at word %u", instance_check_word(state));
             }
         } else {
             uint32_t note[kGpuCheckLive] = {};
-            arena->read_at(state.check.offset(), note, sizeof(note));
+            debug->read_at(state.check.offset(), note, sizeof(note));
             if (note[0] != 0u && (state.check_log_frame == 0 || ctx.present_counter >= state.check_log_frame + 60u)) {
                 static constexpr const char* kSites[] = {
                     "?", "cluster entry past the culling arena", "cluster past its entry's clusters",
@@ -1295,40 +1302,40 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                          static_cast<unsigned long long>(ctx.present_counter), note[0], site < sites ? kSites[site] : "?",
                          site, note[2], note[3], note[4], note[5], by_site);
                 const uint32_t none[kGpuCheckLive] = {};
-                arena->update_at(state.check.offset(), none, sizeof(none));
+                debug->update_at(state.check.offset(), none, sizeof(none));
                 state.check_log_frame = ctx.present_counter;
             }
         }
         if (state.check.valid()) {
             uint32_t live[kGpuCheckLiveSlots / 32] = {};
             ctx.backend->get_bindless_live(live, kGpuCheckLiveSlots / 32);
-            arena->update_at(state.check.offset() + uint64_t(kGpuCheckLive) * sizeof(uint32_t), live, sizeof(live));
+            debug->update_at(state.check.offset() + uint64_t(kGpuCheckLive) * sizeof(uint32_t), live, sizeof(live));
         }
     }
 
-    // The trace of one pixel, while the path asks for one: made at once; its notes logged every
-    // 60 frames, summed by what they say, then cleared.
-    if (state.trace_x != kTraceNone) {
+    // The trace of one pixel, while the path asks for one: made at once, in the debug arena; its
+    // notes logged every 60 frames, summed by what they say, then cleared.
+    if (state.trace_x != kTraceNone && debug) {
         if (!state.trace.valid()) {
-            state.trace = arena->alloc((size_t(kTraceHeaderWords) + size_t(kTraceCapacity) * kTraceNoteWords) * sizeof(uint32_t));
+            state.trace = debug->alloc((size_t(kTraceHeaderWords) + size_t(kTraceCapacity) * kTraceNoteWords) * sizeof(uint32_t));
             if (state.trace.valid()) {
                 const uint32_t header[kTraceHeaderWords] = {state.trace_x, state.trace_y, 0u, kTraceCapacity, state.trace_entry, 0u};
-                arena->update_at(state.trace.offset(), header, sizeof(header));
+                debug->update_at(state.trace.offset(), header, sizeof(header));
                 state.trace_log_frame = ctx.present_counter;
             }
         } else if (ctx.present_counter >= state.trace_log_frame + 60u) {
             state.trace_log_frame = ctx.present_counter;
             uint32_t count = 0;
-            arena->read_at(state.trace.offset() + 2u * sizeof(uint32_t), &count, sizeof(count));
+            debug->read_at(state.trace.offset() + 2u * sizeof(uint32_t), &count, sizeof(count));
             const uint32_t made = count;
             count = std::min(count, kTraceCapacity);
             vector<uint32_t> notes(size_t(count) * kTraceNoteWords);
             if (count != 0) {
-                arena->read_at(state.trace.offset() + kTraceHeaderWords * sizeof(uint32_t), notes.data(),
+                debug->read_at(state.trace.offset() + kTraceHeaderWords * sizeof(uint32_t), notes.data(),
                                notes.size() * sizeof(uint32_t));
             }
             const uint32_t none = 0;
-            arena->update_at(state.trace.offset() + 2u * sizeof(uint32_t), &none, sizeof(none));
+            debug->update_at(state.trace.offset() + 2u * sizeof(uint32_t), &none, sizeof(none));
             // Summed by what came of what: stage and outcome, then entry and cluster, or partition.
             struct Sum
             {

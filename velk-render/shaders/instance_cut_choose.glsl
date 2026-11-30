@@ -37,6 +37,7 @@ layout(push_constant) uniform PC {
 
 #define VELK_LOD_LIGHT
 #velk_include VELK_CUT_GLSL
+#velk_include VELK_ARENA_DEBUG_GLSL
 #velk_include VELK_TRACE_GLSL
 // Whether rays take a record, for a partition choosing what it had to keep it (velk_keep_compare).
 #define VELK_RAY_TAKES_ONLY
@@ -312,14 +313,14 @@ void velk_trace_walk(uint clusters, uint c, mat4 world, float scale, uint what)
     GlobalData g = velk_globals.data[pc.globals_base];
     if (g.trace == VELK_TRACE_NONE) return;
     // The entry traced in every pass, its items' expansion too; else only while writing.
-    bool named = cull_words.data[g.trace + 4u] == g_walk_entry;
+    bool named = velk_debug.data[g.trace + 4u] == g_walk_entry;
     if (!g_writing && !named) return;
-    uint own = clusters + c * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
+    uint own =clusters + c * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
     vec3 center = mat3(world) * vec3(uintBitsToFloat(cull_words.data[own]), uintBitsToFloat(cull_words.data[own + 1u]),
                                      uintBitsToFloat(cull_words.data[own + 2u]))
                 + (world[3].xyz - g.cam_pos.xyz);
     // On the ray, or of the entry traced wherever it is.
-    if (cull_words.data[g.trace + 4u] != g_walk_entry
+    if (velk_debug.data[g.trace + 4u] != g_walk_entry
         && !velk_trace_sphere(g, center, uintBitsToFloat(cull_words.data[own + 3u]) * scale)) return;
     velk_trace_note(g, 7u, what, g_walk_entry, c, g_state);
 }
@@ -330,7 +331,7 @@ void velk_trace_walk(uint clusters, uint c, mat4 world, float scale, uint what)
 void velk_trace_numbers(uint what, float stored, float pixels)
 {
     GlobalData g = velk_globals.data[pc.globals_base];
-    if (g.trace == VELK_TRACE_NONE || cull_words.data[g.trace + 4u] != g_walk_entry) return;
+    if (g.trace == VELK_TRACE_NONE || velk_debug.data[g.trace + 4u] != g_walk_entry) return;
     velk_trace_note(g, 10u, 0u, what, floatBitsToUint(stored), floatBitsToUint(pixels));
 }
 
@@ -339,8 +340,8 @@ void velk_trace_numbers(uint what, float stored, float pixels)
 void velk_trace_shape(uint ref, uint child)
 {
     GlobalData g = velk_globals.data[pc.globals_base];
-    if (g.trace == VELK_TRACE_NONE || cull_words.data[g.trace + 4u] != g_walk_entry) return;
-    uint offset = child - cull_words.data[g_walk_entry + VELK_CLUSTER_ENTRY_NODES];
+    if (g.trace == VELK_TRACE_NONE || velk_debug.data[g.trace + 4u] != g_walk_entry) return;
+    uint offset =child - cull_words.data[g_walk_entry + VELK_CLUSTER_ENTRY_NODES];
     velk_trace_note(g, 11u, 0u, ref, offset / VELK_LOD_NODE_STRIDE, (offset % VELK_LOD_NODE_STRIDE) / 8u);
 }
 
@@ -350,9 +351,9 @@ void velk_trace_node(vec3 at, float reach, uint node, uint what)
 {
     GlobalData g = velk_globals.data[pc.globals_base];
     if (g.trace == VELK_TRACE_NONE) return;
-    bool named = cull_words.data[g.trace + 4u] == g_walk_entry;
+    bool named = velk_debug.data[g.trace + 4u] == g_walk_entry;
     if (!g_writing && !named) return;
-    if (!named && !velk_trace_sphere(g, at - g.cam_pos.xyz, reach)) return;
+    if (!named &&!velk_trace_sphere(g, at - g.cam_pos.xyz, reach)) return;
     velk_trace_note(g, 7u, what, g_walk_entry, node | 0x40000000u, g_state | (g_writing ? 0u : 0x80000000u));
 }
 #velk_include VELK_LOD_SELECT_GLSL
@@ -394,7 +395,7 @@ void velk_cut_root(uint kind, uint named, uint entry, uint ref, vec3 viewpoint)
     } else if (kind == VELK_CHOOSE_RECORD) {
         // Traced: a root chosen as it is, of the entry traced.
         GlobalData g = velk_globals.data[pc.globals_base];
-        if (g_writing && g.trace != VELK_TRACE_NONE && cull_words.data[g.trace + 4u] == entry) {
+        if (g_writing && g.trace != VELK_TRACE_NONE && velk_debug.data[g.trace + 4u] == entry) {
             velk_trace_note(g, 7u, 11u, entry, ref, g_state);
         }
         velk_cut_record(entry, ref, named);

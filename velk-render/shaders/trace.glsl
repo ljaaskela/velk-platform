@@ -1,3 +1,5 @@
+#velk_include VELK_ARENA_DEBUG_GLSL
+// The trace's words are in the debug arena, at FrameGlobals::trace.
 #define VELK_TRACE_NONE 0xFFFFFFFFu
 #define VELK_TRACE_CHOOSE 1u
 #define VELK_TRACE_PARTITION 2u
@@ -10,7 +12,7 @@ bool velk_trace_ray(GlobalData g, out vec3 origin, out vec3 dir)
     dir = vec3(0.0, 0.0, 1.0);
     uint t = g.trace;
     if (t == VELK_TRACE_NONE) return false;
-    vec2 ndc = (vec2(float(cull_words.data[t]), float(cull_words.data[t + 1u])) + 0.5) * g.viewport.zw * 2.0 - 1.0;
+    vec2 ndc = (vec2(float(velk_debug.data[t]), float(velk_debug.data[t + 1u])) + 0.5) * g.viewport.zw * 2.0 - 1.0;
     vec4 near_h = g.inverse_view_projection * vec4(ndc, 1.0, 1.0);
     vec4 mid_h = g.inverse_view_projection * vec4(ndc, 0.5, 1.0);
     origin = near_h.xyz / near_h.w;
@@ -46,11 +48,11 @@ void velk_trace_note(GlobalData g, uint stage, uint outcome, uint a, uint b, uin
 {
     uint t = g.trace;
     if (t == VELK_TRACE_NONE) return;
-    uint at = atomicAdd(cull_words.data[t + 2u], 1u);
-    if (at >= cull_words.data[t + 3u]) return;
+    uint at = atomicAdd(velk_debug.data[t + 2u], 1u);
+    if (at >= velk_debug.data[t + 3u]) return;
     uint w = t + 6u + at * 4u;
-    cull_words.data[w] = stage | (outcome << 8u);
-    cull_words.data[w + 1u] = a;
-    cull_words.data[w + 2u] = b;
-    cull_words.data[w + 3u] = c;
+    velk_debug.data[w] = stage | (outcome << 8u);
+    velk_debug.data[w + 1u] = a;
+    velk_debug.data[w + 2u] = b;
+    velk_debug.data[w + 3u] = c;
 }

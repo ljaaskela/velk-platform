@@ -3,7 +3,8 @@
 # legacy <path> <slot>: a file that still declares a slot by hand; removed when its subsystem moves
 # to its include, never added.
 
-legacy velk-render/include/velk-render/frame/raster_shaders.h 16
+include velk-render/shaders/arena_debug.glsl 21
+
 legacy velk-render/shaders/depth_pyramid_compute.glsl 16
 legacy velk-render/shaders/instance_cluster_fill.glsl 16
 legacy velk-render/shaders/instance_cluster_runs.glsl 16
@@ -36,7 +37,6 @@ legacy velk-render/shaders/light_probes_main.glsl 16
 legacy velk-render/shaders/light_search.glsl 16
 legacy velk-render/shaders/light_sweep.glsl 16
 legacy velk-render/shaders/light_trace_args.glsl 16
-legacy velk-render/shaders/test_diagnostics_compute.glsl 16
 legacy velk-render/shaders/tiny_draw.glsl 16
 legacy velk-render/shaders/transparent_lit_head.glsl 16
 legacy velk-render/shaders/visibility_resolve_main.glsl 16

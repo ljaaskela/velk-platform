@@ -306,7 +306,7 @@ public:
         bool transparent_dirty = true;
         TransparentLitPushC transparent_lit_recorded{};
 
-        /// Render test measurements, while VELK_TEST_DIAGNOSTICS is set.
+        /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;
         uvec2 test_view_size{};

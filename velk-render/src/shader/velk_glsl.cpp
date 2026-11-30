@@ -1,6 +1,7 @@
 #include "shader/velk_glsl.h"
 
 #include <velk-render/frame/cull_layout.h>
+#include <velk-render/glsl/arena_debug.inc>
 
 namespace velk {
 
@@ -186,8 +187,8 @@ struct GlobalData {
     mat4 inverse_view_projection;
     vec4 viewport;
     vec4 cam_pos;
-    uint trace;              // the culling's trace of one pixel in the culling arena, or 0xFFFFFFFF
-    uint check;              // the GPU check in the culling arena (kGpuCheckWords), or 0xFFFFFFFF
+    uint trace;              // the culling's trace of one pixel in the debug arena, or 0xFFFFFFFF
+    uint check;              // the GPU check in the debug arena (kGpuCheckWords), or 0xFFFFFFFF
     uint present_counter;
     float lod_scale;         // pixels an error of one unit covers at one unit away, over the most a drawn surface may be off by
     mat4 prev_view_projection;
@@ -557,7 +558,7 @@ vec4 velk_read_color(uint word)
 R"(
 // The GPU check (VELK_GPU_CHECK=1): what each site reads, checked against the buffer it reads or
 // the count it is under, before the read. Values out of range since the CPU last looked are
-// noted in the culling arena at FrameGlobals::check (kGpuCheckWords): how many, then the first's
+// noted in the debug arena at FrameGlobals::check (kGpuCheckWords): how many, then the first's
 // site, its value, its limit and two words the site says, then from VELK_CHECK_SITE_COUNTS a
 // count a site, and from VELK_CHECK_LIVE a bit for each bindless texture slot holding a texture,
 // which the CPU writes. Only noted, never changed. Compute sites (VELK_GPU_CHECK_GLSL):
@@ -598,22 +599,21 @@ uint velk_check_limit(uint length, uint words)
 }
 
 #if defined(VELK_VERTEX_CHECK) || defined(VELK_FRAGMENT_CHECK)
-layout(set = 1, binding = 16, std430) buffer VelkCheckWords { uint data[]; } velk_check_words;
-
+)" VELK_ARENA_DEBUG_GLSL R"(
 // Notes `value` at `site` when it is not below `limit`, in the check of the view whose globals
-// are at `globals`, or of the first view for globals out of their buffer.
+// are at `globals`, or of the first view for globals out of their buffer, in the debug arena.
 void velk_raster_check_in(uint globals, uint site, uint value, uint limit, uint a, uint b)
 {
     if (value < limit) return;
     uint check = velk_globals.data[globals < uint(velk_globals.data.length()) ? globals : 0u].check;
     if (check == 0xFFFFFFFFu) return;
-    atomicAdd(velk_check_words.data[check + VELK_CHECK_SITE_COUNTS + min(site, VELK_CHECK_SITES - 1u)], 1u);
-    if (atomicAdd(velk_check_words.data[check], 1u) != 0u) return;
-    velk_check_words.data[check + 1u] = site;
-    velk_check_words.data[check + 2u] = value;
-    velk_check_words.data[check + 3u] = limit;
-    velk_check_words.data[check + 4u] = a;
-    velk_check_words.data[check + 5u] = b;
+    atomicAdd(velk_debug.data[check + VELK_CHECK_SITE_COUNTS + min(site, VELK_CHECK_SITES - 1u)], 1u);
+    if (atomicAdd(velk_debug.data[check], 1u) != 0u) return;
+    velk_debug.data[check + 1u] = site;
+    velk_debug.data[check + 2u] = value;
+    velk_debug.data[check + 3u] = limit;
+    velk_debug.data[check + 4u] = a;
+    velk_debug.data[check + 5u] = b;
 }
 
 // The globals of draw `draw_base`, or the first view's for a draw out of the draw data.
@@ -656,7 +656,7 @@ void velk_texture_check(uint id)
     velk_raster_check_in(globals, VELK_CHECK_TEXTURE, id, VELK_CHECK_LIVE_SLOTS, velk_check_draw, 0u);
     uint check = velk_globals.data[globals < uint(velk_globals.data.length()) ? globals : 0u].check;
     if (check == 0xFFFFFFFFu || id >= VELK_CHECK_LIVE_SLOTS) return;
-    uint live = (velk_check_words.data[check + VELK_CHECK_LIVE + id / 32u] >> (id % 32u)) & 1u;
+    uint live = (velk_debug.data[check + VELK_CHECK_LIVE + id / 32u] >> (id % 32u)) & 1u;
     velk_raster_check_in(globals, VELK_CHECK_TEXTURE_GONE, 1u - live, 1u, velk_check_draw, id);
 }
 #else

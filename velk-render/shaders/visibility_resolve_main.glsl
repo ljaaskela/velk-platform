@@ -15,6 +15,7 @@ layout(set = 0, binding = 0) uniform usampler2D velk_textures_uint[];
 #define RESOLVE_TINY pc.light_count
 
 layout(set = 1, binding = 16, std430) buffer ResolveWords { uint data[]; } resolve_words;
+#velk_include VELK_ARENA_DEBUG_GLSL
 
 // Where the view ray through a point of the screen, in pixels, meets a triangle's plane. A
 // ray rather than dividing by each corner's w, which fails for corners behind the camera. It
@@ -84,17 +85,17 @@ void main()
             resolve_words.data[ids_at] = ids.x;
             resolve_words.data[ids_at + 1u] = ids.y;
         }
-        // The culling's trace (InstanceCullPass::trace), at its pixel: which raster's ids were
-        // taken, and what they are.
-        traced = trace != 0xFFFFFFFFu && uint(coord.x) == resolve_words.data[trace] && uint(coord.y) == resolve_words.data[trace + 1u];
+        // The culling's trace (InstanceCullPass::trace, in the debug arena), at its pixel: which
+        // raster's ids were taken, and what they are.
+        traced = trace != 0xFFFFFFFFu && uint(coord.x) == velk_debug.data[trace] && uint(coord.y) == velk_debug.data[trace + 1u];
         if (traced) {
-            uint at = atomicAdd(resolve_words.data[trace + 2u], 1u);
-            if (at < resolve_words.data[trace + 3u]) {
+            uint at = atomicAdd(velk_debug.data[trace + 2u], 1u);
+            if (at < velk_debug.data[trace + 3u]) {
                 uint w = trace + 6u + at * 4u;
-                resolve_words.data[w] = 5u | ((tiny ? 1u : 0u) << 8u);
-                resolve_words.data[w + 1u] = ids.x;
-                resolve_words.data[w + 2u] = ids.y;
-                resolve_words.data[w + 3u] = 0u;
+                velk_debug.data[w] = 5u | ((tiny ? 1u : 0u) << 8u);
+                velk_debug.data[w + 1u] = ids.x;
+                velk_debug.data[w + 2u] = ids.y;
+                velk_debug.data[w + 3u] = 0u;
             }
         }
     }
@@ -126,21 +127,21 @@ void main()
         uvec3 corners = velk_surface_corners(d, cluster, triangle);
         // The trace at its pixel: what the corners are found by, and where the first is read.
         if (traced) {
-            uint at = atomicAdd(resolve_words.data[trace + 2u], 3u);
-            if (at + 2u < resolve_words.data[trace + 3u]) {
+            uint at = atomicAdd(velk_debug.data[trace + 2u], 3u);
+            if (at + 2u < velk_debug.data[trace + 3u]) {
                 uint w = trace + 6u + at * 4u;
-                resolve_words.data[w] = 5u | (2u << 8u);
-                resolve_words.data[w + 1u] = cluster;
-                resolve_words.data[w + 2u] = d.index_base;
-                resolve_words.data[w + 3u] = velk_cluster_first_index(cluster);
-                resolve_words.data[w + 4u] = 5u | (3u << 8u);
-                resolve_words.data[w + 5u] = triangle;
-                resolve_words.data[w + 6u] = cluster == VELK_NO_CLUSTER ? 0xFFFFFFFFu : velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
-                resolve_words.data[w + 7u] = velk_cluster_vertex_word(d, cluster);
-                resolve_words.data[w + 8u] = 5u | (4u << 8u);
-                resolve_words.data[w + 9u] = corners.x;
-                resolve_words.data[w + 10u] = corners.y;
-                resolve_words.data[w + 11u] = corners.z;
+                velk_debug.data[w] = 5u | (2u << 8u);
+                velk_debug.data[w + 1u] = cluster;
+                velk_debug.data[w + 2u] = d.index_base;
+                velk_debug.data[w + 3u] = velk_cluster_first_index(cluster);
+                velk_debug.data[w + 4u] = 5u | (3u << 8u);
+                velk_debug.data[w + 5u] = triangle;
+                velk_debug.data[w + 6u] = cluster == VELK_NO_CLUSTER ? 0xFFFFFFFFu : velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
+                velk_debug.data[w + 7u] = velk_cluster_vertex_word(d, cluster);
+                velk_debug.data[w + 8u] = 5u | (4u << 8u);
+                velk_debug.data[w + 9u] = corners.x;
+                velk_debug.data[w + 10u] = corners.y;
+                velk_debug.data[w + 11u] = corners.z;
             }
         }
         VelkSurfaceVertex v0 = velk_surface_vertex(d, cluster, inst, g, corners.x);

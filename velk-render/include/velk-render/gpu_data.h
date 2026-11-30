@@ -65,10 +65,10 @@ struct FrameGlobals
     float    inverse_view_projection[16];  ///< Inverse of view_projection.
     float    viewport[4];                  ///< width, height, 1/width, 1/height.
     float    cam_pos[4];                   ///< World-space camera position (xyz) + pad.
-    /// The word of the culling's trace of one pixel in the culling arena (kTraceHeaderWords),
+    /// The word of the culling's trace of one pixel in the debug arena (kTraceHeaderWords),
     /// which its render path writes before culling; 0xFFFFFFFF for none.
     uint32_t trace = 0xFFFFFFFFu;
-    /// The word of the GPU check in the culling arena (kGpuCheckWords, VELK_GPU_CHECK=1), which
+    /// The word of the GPU check in the debug arena (kGpuCheckWords, VELK_GPU_CHECK=1), which
     /// its render path writes before culling; 0xFFFFFFFF for none.
     uint32_t check = 0xFFFFFFFFu;
     uint32_t present_counter;             ///< Monotonic CPU frame index (RT noise seed; never a GPU-completion proxy).
@@ -84,7 +84,7 @@ static_assert(sizeof(FrameGlobals) == 256, "FrameGlobals layout must match velk.
 
 /// The GPU check (VELK_GPU_CHECK=1): what the culling's draw passes and the visibility pass read,
 /// and the draw arguments the CPU writes for it, checked against the buffer each is in or the
-/// count it is under. In the culling arena, named by the view's FrameGlobals::check: how many
+/// count it is under. In the debug arena, named by the view's FrameGlobals::check: how many
 /// values were out of range since the CPU last read it, then the first's site (VELK_CHECK_* in
 /// velk.glsl), the value, its limit and two words the site says; from kGpuCheckSiteCounts a
 /// count for each site; from kGpuCheckLive a bit for each bindless texture slot that holds a

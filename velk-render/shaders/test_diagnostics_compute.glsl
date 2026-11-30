@@ -4,7 +4,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 2, rgba32f) uniform writeonly image2D gStorageImagesF32[];
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D gStorageImagesF16[];
-layout(set = 1, binding = 16, std430) buffer TestWords { uint data[]; } test_words;
+#velk_include VELK_ARENA_DEBUG_GLSL
 
 layout(push_constant, scalar) uniform PC {
     uint word;
@@ -27,13 +27,14 @@ const uint kTilesX = 16u;
 const uint kTilesY = 9u;
 const vec3 kLuma = vec3(0.2126, 0.7152, 0.0722);
 
-void add(uint at, uint amount) { atomicAdd(test_words.data[pc.word + at], amount); }
+// The test words are in the debug arena, from pc.word.
+void add(uint at, uint amount) { atomicAdd(velk_debug.data[pc.word + at], amount); }
 
 void main()
 {
     if (pc.mode == 0u) {
         uint i = gl_LocalInvocationIndex + gl_WorkGroupID.x * 64u;
-        if (i < pc.words) test_words.data[pc.word + i] = 0u;
+        if (i < pc.words) velk_debug.data[pc.word + i] = 0u;
         return;
     }
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);

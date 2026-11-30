@@ -564,11 +564,13 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
 
 void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size)
 {
+    if (test_diagnostics_enabled() && !vs.test_words.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.test_words = debug->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
+        }
+    }
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     if (!arena) return;
-    if (test_diagnostics_enabled() && !vs.test_words.valid()) {
-        vs.test_words = arena->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
-    }
     if (!vs.light_changes.valid()) {
         vs.light_changes = arena->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
     }
@@ -2341,13 +2343,13 @@ void DeferredPath::emit_test_diagnostics_pass(ViewState& vs, const RenderView& r
                                               FrameContext& ctx, IRenderGraph& graph)
 {
     if (!vs.test_words.valid() || !vs.gbuffer || !vs.deferred_output) return;
-    auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    if (!arena) return;
+    auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t));
+    if (!debug) return;
 
     if (ctx.present_counter >= kTestReadBehind) {
         const uint64_t read_frame = ctx.present_counter - kTestReadBehind;
         uint32_t w[kTestWords];
-        arena->read_at(vs.test_words.offset() + (read_frame % kTestSlots) * kTestWords * sizeof(uint32_t), w, sizeof(w));
+        debug->read_at(vs.test_words.offset() + (read_frame % kTestSlots) * kTestWords * sizeof(uint32_t), w, sizeof(w));
         constexpr float kScale = 256.f;
         const auto ratio = [](uint32_t part, uint32_t whole) { return whole != 0u ? static_cast<float>(part) / static_cast<float>(whole) : 0.f; };
         float tile_max = 0.f;

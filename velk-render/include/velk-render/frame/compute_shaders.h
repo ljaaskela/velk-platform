@@ -9,6 +9,10 @@
 #include <velk-render/frame/raster_shaders.h>
 #include <velk-render/frame/ray_walk.h>
 
+// The debug arena's binding (VELK_ARENA_DEBUG_GLSL): the culling's trace the resolve notes in, and
+// the test words.
+#include <velk-render/glsl/arena_debug.inc>
+
 #include <cstdio>
 #include <cstring>
 

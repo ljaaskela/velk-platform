@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstring>
 
+// The debug arena's binding (VELK_ARENA_DEBUG_GLSL), which holds the culling's trace.
+#include <velk-render/glsl/arena_debug.inc>
+
 namespace velk {
 
 // Default raster vertex/fragment pair used when a visual or material
@@ -35,29 +38,28 @@ void main()
 }
 )";
 
-// The culling's trace of one pixel (InstanceCullPass::trace), for the visibility pass: at that
-// pixel, what came of each fragment drawn there. Its notes are of stage 4: reached the shader (0),
-// cut out by its material's alpha (1), written (2); then the draw, its ids' second word (instance
-// and triangle) and its depth's bits. Only where fragment shaders can write buffers, which the
-// composer says with VELK_FRAGMENT_STORES; else nothing.
+// The culling's trace of one pixel (InstanceCullPass::trace, in the debug arena), for the
+// visibility pass: at that pixel, what came of each fragment drawn there. Its notes are of stage
+// 4: reached the shader (0), cut out by its material's alpha (1), written (2); then the draw, its
+// ids' second word (instance and triangle) and its depth's bits. Only where fragment shaders can
+// write buffers, which the composer says with VELK_FRAGMENT_STORES; else nothing.
 #define VELK_TRACE_FRAGMENT_GLSL R"(
 #ifdef VELK_FRAGMENT_STORES
-layout(set = 1, binding = 16, std430) buffer VelkTraceWords { uint data[]; } velk_trace_words;
-
+)" VELK_ARENA_DEBUG_GLSL R"(
 // A note of stage `stage` at the traced pixel, for a fragment of draw `draw_base`: what came of
 // it, its ids' second word and `value`.
 void velk_trace_fragment_note(uint stage, uint draw_base, uint outcome, uint value)
 {
     uint t = velk_globals.data[velk_draw_data.data[draw_base].globals_base].trace;
     if (t == 0xFFFFFFFFu) return;
-    if (uint(gl_FragCoord.x) != velk_trace_words.data[t] || uint(gl_FragCoord.y) != velk_trace_words.data[t + 1u]) return;
-    uint at = atomicAdd(velk_trace_words.data[t + 2u], 1u);
-    if (at >= velk_trace_words.data[t + 3u]) return;
+    if (uint(gl_FragCoord.x) != velk_debug.data[t] || uint(gl_FragCoord.y) != velk_debug.data[t + 1u]) return;
+    uint at = atomicAdd(velk_debug.data[t + 2u], 1u);
+    if (at >= velk_debug.data[t + 3u]) return;
     uint w = t + 6u + at * 4u;
-    velk_trace_words.data[w] = stage | (outcome << 8u);
-    velk_trace_words.data[w + 1u] = draw_base;
-    velk_trace_words.data[w + 2u] = (v_instance << velk_draw_data.data[draw_base].triangle_bits) | uint(gl_PrimitiveID);
-    velk_trace_words.data[w + 3u] = value;
+    velk_debug.data[w] = stage | (outcome << 8u);
+    velk_debug.data[w + 1u] = draw_base;
+    velk_debug.data[w + 2u] = (v_instance << velk_draw_data.data[draw_base].triangle_bits) | uint(gl_PrimitiveID);
+    velk_debug.data[w + 3u] = value;
 }
 #else
 void velk_trace_fragment_note(uint stage, uint draw_base, uint outcome, uint value) {}

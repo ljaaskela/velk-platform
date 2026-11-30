@@ -57,35 +57,35 @@ struct CutDrawWords
     /// Each batch drawn by its own pass by its clusters (IBatch::get_ray_cull), whose draws the
     /// culling lays out.
     vector<const IBatch*> own_clusters;
-    /// The view's GPU check (kGpuCheckWords), which the draws' CPU side notes in too, or
-    /// kNoVisibleList.
+    /// The view's GPU check (kGpuCheckWords) in the debug arena, which the draws' CPU side notes
+    /// in too, or kNoVisibleList.
     uint32_t check_word = kNoVisibleList;
 };
 
 /// Notes @p value at the CPU's @p site (kGpuCheckIndexBuffer, kGpuCheckStagedArgs) when it is not
-/// below @p limit, in the GPU check at @p check_word, as its shaders note theirs.
+/// below @p limit, in the GPU check at @p check_word of the debug arena, as its shaders note theirs.
 inline void note_gpu_check(IGpuResourceManager& resources, uint32_t check_word, uint32_t site, uint64_t value,
                            uint64_t limit, uint32_t a, uint32_t b)
 {
     if (check_word == kNoVisibleList || value < limit) return;
-    auto culling = resources.shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
-    if (!culling) return;
+    auto debug = resources.shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t));
+    if (!debug) return;
     const uint64_t at = uint64_t(check_word) * sizeof(uint32_t);
     const uint64_t site_at = at + uint64_t(kGpuCheckSiteCounts + std::min(site, kGpuCheckSites - 1u)) * sizeof(uint32_t);
     uint32_t count = 0;
     uint32_t site_count = 0;
-    culling->read_at(at, &count, sizeof(count));
-    culling->read_at(site_at, &site_count, sizeof(site_count));
+    debug->read_at(at, &count, sizeof(count));
+    debug->read_at(site_at, &site_count, sizeof(site_count));
     ++site_count;
-    culling->update_at(site_at, &site_count, sizeof(site_count));
+    debug->update_at(site_at, &site_count, sizeof(site_count));
     if (count != 0) {
         ++count;
-        culling->update_at(at, &count, sizeof(count));
+        debug->update_at(at, &count, sizeof(count));
         return;
     }
     const uint32_t note[6] = {1u, site, static_cast<uint32_t>(std::min<uint64_t>(value, 0xFFFFFFFFu)),
                               static_cast<uint32_t>(std::min<uint64_t>(limit, 0xFFFFFFFFu)), a, b};
-    culling->update_at(at, note, sizeof(note));
+    debug->update_at(at, note, sizeof(note));
 }
 
 /// What write_draw_data found of a batch that a draw of it needs.

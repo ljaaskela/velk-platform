@@ -185,10 +185,10 @@ inline uint32_t cut_tree_nodes(uint32_t records)
 }
 
 /// The culling's trace (VELK_TRACE_PIXEL): what it does with everything the ray through one
-/// pixel passes the bounds of, so that what is missing there can be followed. In the culling
-/// arena, named by the view's FrameGlobals::trace (kTraceNone for none): the pixel's x and y,
-/// how many notes were made since the CPU last read them, how many fit, a cluster entry whose
-/// walks are noted wherever they go (VELK_TRACE_ENTRY, kTraceNone for none) and a spare word,
+/// pixel passes the bounds of, so that what is missing there can be followed. In the debug
+/// arena (IRenderBackend::kGlobalDebug), named by the view's FrameGlobals::trace (kTraceNone for
+/// none): the pixel's x and y, how many notes were made since the CPU last read them, how many
+/// fit, a cluster entry whose walks are noted wherever they go (VELK_TRACE_ENTRY, kTraceNone for none) and a spare word,
 /// then the notes, kTraceNoteWords each: the stage and in bits 8 and up what came of it, then
 /// three words the stage says (VELK_TRACE_GLSL).
 inline constexpr uint32_t kTraceNone = 0xFFFFFFFFu;
