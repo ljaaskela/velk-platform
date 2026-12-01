@@ -220,8 +220,14 @@ inline void reserve_light_pool(LightPool& pool, const InstanceCullPass& culling,
                 }
             }
         }
-        // What it holds, now and then, from the last frame's complete counts.
-        if (pool.header.valid() && ctx.present_counter >= pool.log_frame + 30u) {
+        // What it holds, now and then, from the last frame's complete counts: every 30 frames, or
+        // every VELK_LIGHT_LOG_EVERY (1 for each frame).
+        uint64_t log_every = 30u;
+        if (const char* every = std::getenv("VELK_LIGHT_LOG_EVERY")) {
+            const long n = std::strtol(every, nullptr, 10);
+            if (n > 0) log_every = static_cast<uint64_t>(n);
+        }
+        if (pool.header.valid() && ctx.present_counter >= pool.log_frame + log_every) {
             pool.log_frame = ctx.present_counter;
             // The pool's header as it is now, by its words' names; the summed ones cleared after.
             uint32_t h[kLightPoolHeaderWords] = {};
@@ -391,6 +397,18 @@ inline void reserve_light_pool(LightPool& pool, const InstanceCullPass& culling,
             VELK_LOG(I, "probes: %u read their cell without rays, %u added rays to it, %u cast rays alone; %u settled cells woken",
                      h[kLightPoolSumProbesRead], h[kLightPoolSumProbesRead + 1u], h[kLightPoolSumProbesRead + 2u],
                      h[kLightPoolSumProbesRead + 3u]);
+            clear(kLightPoolSumProbePrior, 8u);
+            {
+                // Counted only with VELK_PROBE_PRIOR_COUNTS=1 (light_probes_main.glsl).
+                const uint32_t* q = h + kLightPoolSumProbePrior;
+                if (q[0] != 0u || q[5] != 0u) {
+                    VELK_LOG(I, "probes into a new cell: %u, %u found the last frame's probe at their place, %u of them not taken "
+                                "for a change since; %u had a cell the next width up, %.1f samples on average; %u adders showed "
+                                "the last frame's probe, counted as %.1f frames on average, %u as 8 or more",
+                             q[0], q[1], q[2], q[3], q[3] > 0u ? double(q[4]) / double(q[3]) : 0.0, q[5],
+                             q[5] > 0u ? double(q[6]) / double(q[5]) : 0.0, q[7]);
+                }
+            }
             // Where a ray's walk spends its steps, since the last log (the same rays as above).
             clear(kLightPoolSumTopNodes, kLightPoolSumPartitions + 1u - kLightPoolSumTopNodes);
             VELK_LOG(I, "light trace: a ray walks %.0f top tree nodes, enters %.1f partitions, walks %.0f of their tree nodes "

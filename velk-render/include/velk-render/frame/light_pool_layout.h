@@ -362,7 +362,14 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
     X(ReplayBlendedWord, REPLAY_BLENDED_WORD, 224) /* the word of the fragments' (kLightReplayBlendedWords a fragment) */ \
     X(SumReplay, SUM_REPLAY, 225)               /* summed for the log: pixels and fragments claimed again, frames that \
                                                     covered the screen, fragments past their room: four words */     \
-    X(HeaderEnd, HEADER_END, 229)
+    X(SumProbePrior, SUM_PROBE_PRIOR, 229)      /* summed, with VELK_PROBE_PRIOR_COUNTS: screen probes that added \
+                                                    to a new cell, of them those that found the last frame's probe \
+                                                    at their place, those that did not take it as a change came \
+                                                    since, those whose cell the next width up held light, and that \
+                                                    cell's samples; then of all adders, those that showed the last \
+                                                    frame's probe, the frames it counted for, and those it counted \
+                                                    for 8 or more: eight words */                    \
+    X(HeaderEnd, HEADER_END, 237)
 
 /// The debug block, a region of its own made only while VELK_LIGHT_READ names pixels (its word in
 /// the pool's DEBUG): each word's name in C++ (kLightDebug, then the first name) and in the shaders

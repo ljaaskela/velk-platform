@@ -303,10 +303,14 @@ void main()
         if (radiance != VELK_LIGHT_NONE && (keeps || !probed || sure < 1.0)) {
             kept = atomicOr(velk_light.data[radiance], 0u);
         }
+#ifdef VELK_NO_INDIRECT_STAND_IN
+        if (!probed) indirect = env_diffuse;
+#else
         if (!probed || sure < 1.0) {
             vec3 stand_in = kept != VELK_LIGHT_NONE ? velk_rgb9e5(kept) : env_diffuse;
             indirect = probed ? mix(stand_in, indirect, sure) : stand_in;
         }
+#endif
         if (probed) env_specular = mix(env_specular, probe_specular, clamp(match * 4.0, 0.0, 1.0));
         // Traced reflections (reflect_resolve_src, pc.spare0) where the surface is smooth enough
         // for them, fading into the rough reflection toward the roughness they stop at.
@@ -352,6 +356,14 @@ void main()
 
         color = albedo.rgb * (1.0 - metallic) * (direct + indirect + area_irr) + highlights + F_env * env_specular
               + area_spec;
+        // VELK_LIGHTING_TERM: one term alone, to tell what shows something from the rest.
+#if defined(VELK_LIGHTING_TERM_DIRECT)
+        color = albedo.rgb * (1.0 - metallic) * direct;
+#elif defined(VELK_LIGHTING_TERM_INDIRECT)
+        color = albedo.rgb * (1.0 - metallic) * indirect;
+#elif defined(VELK_LIGHTING_TERM_REFLECT)
+        color = highlights + F_env * env_specular + area_spec;
+#endif
 
         // At VELK_LIGHT_READ's pixels, its terms for the log (VELK_DEBUG_READ_TERMS).
         if (light_debug != VELK_LIGHT_NONE) {

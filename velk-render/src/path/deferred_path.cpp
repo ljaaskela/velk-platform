@@ -468,13 +468,24 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     // waiting for their points' rays (VELK_LIGHT_CODES, the debug block's PENDING); with a moving
     // light's shadow map this frame, the lighting that reads it (VELK_LIGHT_MAPS); otherwise none of
     // either is built in.
-    const string_view head = reads && maps ? string_view("#define VELK_LIGHT_CODES\n#define VELK_LIGHT_MAPS\n")
-                           : reads         ? string_view("#define VELK_LIGHT_CODES\n")
-                           : maps          ? string_view("#define VELK_LIGHT_MAPS\n")
-                                           : string_view();
+    // VELK_NO_INDIRECT_STAND_IN=1: the probes' indirect light as they have it where they are not
+    // sure, without the record's kept value, to tell what the stand-in shows from the rest.
+    const char* no_stand_in_env = std::getenv("VELK_NO_INDIRECT_STAND_IN");
+    const bool no_stand_in = no_stand_in_env && no_stand_in_env[0] == '1';
+    string head;
+    if (reads) head.append(string_view("#define VELK_LIGHT_CODES\n"));
+    if (maps) head.append(string_view("#define VELK_LIGHT_MAPS\n"));
+    if (no_stand_in) head.append(string_view("#define VELK_NO_INDIRECT_STAND_IN\n"));
+    // VELK_LIGHTING_TERM=direct, indirect or reflect: that term of the lighting alone.
+    const char* term = std::getenv("VELK_LIGHTING_TERM");
+    const uint64_t term_tag = !term ? 0ull : term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : 0ull;
+    if (term_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_TERM_DIRECT\n"));
+    if (term_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_TERM_INDIRECT\n"));
+    if (term_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_TERM_REFLECT\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
-    const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull);
-    return compose_deferred_compute_pipeline(ctx, head, tag, with_area_lights, 5u, deferred_lighting_main_src);
+    const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull)
+                       ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40);
+    return compose_deferred_compute_pipeline(ctx, string_view(head), tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 
 namespace {
@@ -2205,8 +2216,17 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     const bool maps = vs.light_map_count != 0;
     // While VELK_LIGHT_READ names pixels, the probes under them log their rays (VELK_PROBE_READS).
     const bool reads = pool.reads;
+    // VELK_NO_PROBE_PRIOR=1: a young cell's probe shows its cell's own rays alone, without the
+    // last frame's probe at its place (VELK_NO_PROBE_PRIOR).
+    const char* no_prior_env = std::getenv("VELK_NO_PROBE_PRIOR");
+    const bool no_prior = no_prior_env && no_prior_env[0] == '1';
+    // VELK_PROBE_PRIOR_COUNTS=1: the probes count for the log how often they found the last frame's
+    // probe and a cell the next width up (VELK_PROBE_PRIOR_COUNTS).
+    const char* prior_counts_env = std::getenv("VELK_PROBE_PRIOR_COUNTS");
+    const bool prior_counts = prior_counts_env && prior_counts_env[0] == '1';
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL ^ (maps ? kLightMapsVariant : 0ull)
-                 ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull);
+                 ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull) ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull)
+                 ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -2214,6 +2234,8 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         string main_src;
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         if (reads) main_src += "#define VELK_PROBE_READS\n";
+        if (no_prior) main_src += "#define VELK_NO_PROBE_PRIOR\n";
+        if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
@@ -2249,7 +2271,10 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     // near them. emit_light_changes_pass runs first and sets these on every path.
     const uint32_t cells_word = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
     if (vs.light_changes_all || vs.light_changes_sun) vs.probe_cells_woken = static_cast<uint32_t>(ctx.present_counter);
-    pc.more[0] = cells_word;
+    // VELK_PROBES_OWN_RAYS=1: every probe casts its own rays, none reads or adds to a cell, to tell
+    // what the cells show from the rest.
+    const char* own_rays = std::getenv("VELK_PROBES_OWN_RAYS");
+    pc.more[0] = own_rays && own_rays[0] == '1' ? kLightNone : cells_word;
     pc.more[1] = vs.probe_cells_woken;
     pc.more[2] = vs.light_changes_listed ? static_cast<uint32_t>(vs.light_changes.offset() / sizeof(uint32_t)) : kLightNone;
     // The probes that cast rays (more.w), which the decide fills and the trace (bit 31) reads.
