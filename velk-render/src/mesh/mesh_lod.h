@@ -183,6 +183,15 @@ inline constexpr float kLodStandInLongest = 0.98f;
 MeshLod build_mesh_lod(const BlasBuild& blas, const uint8_t* vertices, const float* uv1, const uint32_t* colors,
                        uint32_t stride, uint32_t normal_offset, bool deforming);
 
+/// Checks @p lod as the GPU reads it: each cluster's triangle count, its index run within the
+/// indices, its spheres finite and, unless @p deforming, its vertex run within the vertices at
+/// the GPU's vertex size, its indices within its own run and its positions finite and in its
+/// own sphere. A deforming mesh's clusters index the mesh's @p mesh_bytes bytes of vertices at
+/// @p mesh_vertices (when not null): its indices within them and the positions they name finite.
+/// Logs the first few clusters that fail and returns how many do. For VELK_MESH_CHECK=1.
+uint32_t check_mesh_lod(const MeshLod& lod, uint32_t stride, bool deforming, const uint8_t* mesh_vertices,
+                        size_t mesh_bytes);
+
 } // namespace velk::impl
 
 #endif // VELK_RENDER_MESH_LOD_H

@@ -252,7 +252,13 @@ void gather_pieces(vector<vector<uint32_t>>& lists, const vector<uint32_t>& rema
             gathered[target].push_back(list[i + 2]);
         }
     }
-    lists = std::move(gathered);
+    // A cluster whose pieces all moved elsewhere is gone, not left empty.
+    lists.clear();
+    for (auto& list : gathered) {
+        if (!list.empty()) {
+            lists.push_back(std::move(list));
+        }
+    }
 }
 
 /// The mesh's vertices as a level sees them, which grows as pieces become quads.
@@ -941,6 +947,10 @@ void build_rays(MeshLod& lod, const LodVertices& v, bool rays)
     cluster_refs.resize(cluster_count, kBlasNoChild);
     blocks.resize(cluster_count);
     lod.ray_words.resize(cluster_count * kClusterHeaderWords, 0u);
+    // A cluster with no tree of its own says so: its root is none, not node 0 of another's.
+    for (size_t c = 0; c < cluster_count; ++c) {
+        lod.ray_words[c * kClusterHeaderWords + 10u] = kBlasNoChild;
+    }
     for (size_t c = 0; c < cluster_count; ++c) {
         const MeshLodCluster& cluster = lod.clusters[c];
         // Over its own run of vertices, which its indices and so its vertex ids count from.
@@ -1293,6 +1303,82 @@ MeshLod build_mesh_lod(const BlasBuild& blas, const uint8_t* vertices, const flo
     }
     build_rays(lod, lod_vertices, !deforming);
     return lod;
+}
+
+uint32_t check_mesh_lod(const MeshLod& lod, uint32_t stride, bool deforming, const uint8_t* mesh_vertices,
+                        size_t mesh_bytes)
+{
+    // What the vertex shader reads for a vertex (VELK_VERTEX3D_WORDS), position first.
+    constexpr uint32_t kGpuVertexBytes = 12u * sizeof(uint32_t);
+    const auto finite3 = [](const float* p) { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); };
+    uint32_t bad = 0;
+    for (size_t c = 0; c < lod.clusters.size(); ++c) {
+        const MeshLodCluster& k = lod.clusters[c];
+        const char* why = nullptr;
+        uint32_t at = 0;
+        if (k.triangle_count == 0 || k.triangle_count > kClusterMaxTriangles) {
+            why = "triangle count";
+        } else if (size_t(k.index_word) + size_t(k.triangle_count) * 3 > lod.indices.size()) {
+            why = "index run past the indices";
+        } else if (!finite3(k.center) || !std::isfinite(k.radius) || !finite3(k.own_center) || !std::isfinite(k.own_radius)
+                   || k.own_radius < 0.f) {
+            why = "sphere not finite";
+        } else if (deforming) {
+            const size_t count = stride != 0u && mesh_vertices ? mesh_bytes / stride : 0u;
+            const uint32_t* ids = lod.indices.data() + k.index_word;
+            for (uint32_t i = 0; i < k.triangle_count * 3 && count != 0u && !why; ++i) {
+                float p[3];
+                if (ids[i] >= count) {
+                    why = "index past the mesh's vertices";
+                    at = i;
+                } else if (std::memcpy(p, mesh_vertices + size_t(ids[i]) * stride, sizeof(p)); !finite3(p)) {
+                    why = "position not finite";
+                    at = i;
+                }
+            }
+        } else {
+            const size_t vertex_words = stride / sizeof(uint32_t);
+            if (stride != kGpuVertexBytes) {
+                why = "vertex size is not the GPU's";
+            } else if (k.vertex_count == 0
+                       || size_t(k.vertex_word) + size_t(k.vertex_count) * vertex_words > lod.vertices.size() / sizeof(uint32_t)) {
+                why = "vertex run past the vertices";
+            } else {
+                const uint32_t* ids = lod.indices.data() + k.index_word;
+                for (uint32_t i = 0; i < k.triangle_count * 3 && !why; ++i) {
+                    if (ids[i] >= k.vertex_count) {
+                        why = "index past its own vertices";
+                        at = i;
+                    }
+                }
+                const float c_len = std::sqrt(k.own_center[0] * k.own_center[0] + k.own_center[1] * k.own_center[1]
+                                              + k.own_center[2] * k.own_center[2]);
+                const float reach = k.own_radius * 1.01f + 1e-4f * std::max(1.f, c_len);
+                for (uint32_t v = 0; v < k.vertex_count && !why; ++v) {
+                    float p[3];
+                    std::memcpy(p, lod.vertices.data() + (size_t(k.vertex_word) + size_t(v) * vertex_words) * sizeof(uint32_t),
+                                sizeof(p));
+                    const float d[3] = {p[0] - k.own_center[0], p[1] - k.own_center[1], p[2] - k.own_center[2]};
+                    if (!finite3(p)) {
+                        why = "position not finite";
+                        at = v;
+                    } else if (std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) > reach) {
+                        why = "position out of its own sphere";
+                        at = v;
+                    }
+                }
+            }
+        }
+        if (why) {
+            if (bad < 8) {
+                VELK_LOG(W, "mesh check: cluster %u of %u (level %u, %u triangles, %u vertices): %s at %u",
+                         static_cast<unsigned>(c), static_cast<unsigned>(lod.clusters.size()), k.level, k.triangle_count,
+                         k.vertex_count, why, at);
+            }
+            ++bad;
+        }
+    }
+    return bad;
 }
 
 } // namespace velk::impl

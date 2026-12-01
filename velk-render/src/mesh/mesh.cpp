@@ -589,6 +589,14 @@ void MeshPrimitive::build_lod()
     // the tree that is refit, not the hierarchy.
     lod_ = build_mesh_lod(rt_blas_, lod_read_ ? lod_geometry_.data() : nullptr, uv1, colors, vertex_stride_, normal_offset,
                           deforming_);
+    // VELK_MESH_CHECK=1: the hierarchy checked as the GPU will read it.
+    if (const char* check = std::getenv("VELK_MESH_CHECK"); check && check[0] == '1') {
+        const bool read = lod_read_ && !lod_geometry_.empty();
+        const uint32_t bad = check_mesh_lod(lod_, vertex_stride_, deforming_, read ? lod_geometry_.data() : nullptr,
+                                            read ? lod_geometry_.size() : 0u);
+        VELK_LOG(I, "mesh check: %u clusters, %u wrong%s", static_cast<unsigned>(lod_.clusters.size()), bad,
+                 deforming_ ? (read ? " (deforming)" : " (deforming, vertices not read)") : "");
+    }
     lod_tree_rays_ = deforming_ && !lod_.level0_tree_nodes.empty();
     lod_geometry_ = vector<uint8_t>{};
     lod_uv1_bytes_ = vector<uint8_t>{};

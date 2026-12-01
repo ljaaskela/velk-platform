@@ -54,7 +54,8 @@ void main()
         uint cluster = table + c * VELK_LOD_CLUSTER_WORDS;
         uint command = commands + draws * 5u;
         // Its indices, which the hardware fetches from the mesh words with no bound but theirs.
-        if (count != 0u
+        // A cluster with no triangles is never drawn: no command of no indices.
+        if (count != 0u && velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] != 0u
             && velk_check_ok(VELK_CHECK_COMMAND, command,
                              velk_check_limit(uint(velk_culling.data.length()), 5u), entry, c)
             && velk_check_ok(VELK_CHECK_TRIANGLES, velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES],
