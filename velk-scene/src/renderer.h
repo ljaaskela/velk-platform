@@ -234,10 +234,11 @@ private:
     // textures without pixels), so the next prepare sweeps again even if no
     // scene changed.
     bool uploads_pending_{false};
-    /// Set by a resource the sweep has seen when its bytes change (IBuffer::on_data_changed), on
-    /// any thread, so that the next prepare sweeps even if no scene changed; taken at the sweep's
-    /// start, so that a change during the sweep is not lost.
-    std::atomic<bool> uploads_woken_{false};
+    /// Set by a resource the sweep has seen when its bytes change (IBuffer::on_data_changed), so
+    /// that the next prepare sweeps even if no scene changed; taken at the sweep's start, so that
+    /// a change during the sweep is not lost. Shared with the handlers, which hold it, so that a
+    /// delivery still queued when the renderer goes touches only the flag.
+    ::velk::shared_ptr<std::atomic<bool>> uploads_woken_ = ::velk::make_shared<std::atomic<bool>>(false);
     /// The resources the sweep has seen, each heard once: the subscription ends with the entry,
     /// which goes when its resource does or with the renderer.
     struct HeardResource

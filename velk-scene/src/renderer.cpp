@@ -699,7 +699,7 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
         // before left them out, unlike new bytes in storage that stays.
         uint32_t resources_resident = 0;
         // A resource whose bytes changed since the last sweep (heard_resources_) wakes it too.
-        const bool woken = uploads_woken_.exchange(false);
+        const bool woken = uploads_woken_->exchange(false);
         const bool pending_only = !has_changes && (uploads_pending_ || woken);
         if (has_changes || uploads_pending_ || woken) {
             ++resources_log_sweeps_;
@@ -719,8 +719,8 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                     // Heard from from now on, once however many elements share it.
                     if (heard_resources_.find(buf) == heard_resources_.end()) {
                         heard_resources_.emplace(
-                            buf, HeardResource{buf_ptr, ScopedHandler(buf->on_data_changed(), [this]() {
-                                                   uploads_woken_.store(true);
+                            buf, HeardResource{buf_ptr, ScopedHandler(buf->on_data_changed(), [woken = uploads_woken_]() {
+                                                   woken->store(true);
                                                })});
                     }
                     if (auto* img = interface_cast<IImage>(buf); img && img->status() == ImageStatus::Loading) {

@@ -32,10 +32,11 @@ namespace velk {
 class IBuffer : public Interface<IBuffer, IInterface>
 {
 public:
-    // on_data_changed: fired, on the thread that made the change, after the bytes get_data()
-    // returns (or their size) changed and the buffer is dirty: on each change, so a buffer that
-    // was dirty already fires again. The renderer listens, so that a change in an otherwise still
-    // scene is uploaded. A buffer whose bytes are written elsewhere (ArenaBuffer) does not fire.
+    // on_data_changed: fired after the bytes get_data() returns (or their size) changed and the
+    // buffer is dirty: on each change, so a buffer that was dirty already fires again. Delivered
+    // as Velk events are (InvokeType::Auto): at once on the buffer's owning thread, queued to it
+    // from another. The renderer listens, so that a change in an otherwise still scene is
+    // uploaded. A buffer whose bytes are written elsewhere (ArenaBuffer) does not fire.
     VELK_INTERFACE(
         (EVT, on_data_changed)
     )
