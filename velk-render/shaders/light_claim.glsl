@@ -20,12 +20,30 @@ void velk_light_trace(uint kind, uint at, uint instance, uint table, uint rays)
     velk_light_list_entry(pc.pool_word, kind, at, instance, table, rays);
 }
 
+// Marks the page whose first word is `first` read. Most pixels of a surface read the same page,
+// and an atomic for each would wait on the others; in the claim's compute pass
+// (VELK_CLAIM_SUBGROUP) the lanes of a subgroup that name a page mark it once.
+void velk_light_mark_read(uint first)
+{
+#ifdef VELK_CLAIM_SUBGROUP
+    for (;;) {
+        uint lead = subgroupBroadcastFirst(first);
+        if (first == lead) {
+            if (subgroupElect()) atomicOr(velk_light.data[lead + VELK_PAGE_READ], 1u);
+            return;
+        }
+    }
+#else
+    atomicOr(velk_light.data[first + VELK_PAGE_READ], 1u);
+#endif
+}
+
 // Lists the coarse light of the own points whose first page is `page`, when it is due.
 void velk_light_list_record(uint page, uint instance, uint frame)
 {
     if (page >= velk_light.data[pc.pool_word + VELK_POOL_PAGES]) return;
     uint first = velk_light_page(pc.pool_word, page);
-    atomicOr(velk_light.data[first + VELK_PAGE_READ], 1u);
+    velk_light_mark_read(first);
     velk_light_list_coarse(pc.pool_word, page, instance, frame, pc.lights);
 }
 

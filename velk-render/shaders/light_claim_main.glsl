@@ -1,5 +1,8 @@
 #version 450
+#extension GL_KHR_shader_subgroup_ballot : require
 #define VELK_LIGHT_WRITE
+// The claim's marks of pages read are taken once a subgroup for each page (velk_light_mark_read).
+#define VELK_CLAIM_SUBGROUP 1
 #include "velk.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
