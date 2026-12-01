@@ -233,6 +233,9 @@ public:
     /// (vertexPipelineStoresAndAtomics).
     virtual bool supports_vertex_stores() const = 0;
 
+    /// Whether compute shaders can use subgroup ballot operations (GL_KHR_shader_subgroup_ballot).
+    virtual bool supports_compute_subgroup_ballot() const = 0;
+
     /// Writes a bit for each of the first 32 * @p count bindless texture slots, set for a slot
     /// that holds a texture not yet destroyed, for the GPU check (kGpuCheckLive).
     virtual void get_bindless_live(uint32_t* words, uint32_t count) = 0;

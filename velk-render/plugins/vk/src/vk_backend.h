@@ -33,6 +33,7 @@ public:
     bool supports_primitive_id() const override { return primitive_id_supported_; }
     bool supports_buffer_int64_atomics() const override { return buffer_int64_atomics_supported_; }
     bool supports_fragment_stores() const override { return fragment_stores_supported_; }
+    bool supports_compute_subgroup_ballot() const override { return compute_subgroup_ballot_; }
     bool supports_vertex_stores() const override { return vertex_stores_supported_; }
     void get_bindless_live(uint32_t* words, uint32_t count) override;
     uint64_t frame_completion_marker() const override;
@@ -447,6 +448,7 @@ private:
     bool primitive_id_supported_ = false; ///< The device's geometryShader feature is enabled.
     bool buffer_int64_atomics_supported_ = false; ///< shaderBufferInt64Atomics is enabled.
     bool fragment_stores_supported_ = false; ///< fragmentStoresAndAtomics is enabled.
+    bool compute_subgroup_ballot_ = false;   ///< Subgroup ballot operations in compute shaders.
     bool vertex_stores_supported_ = false;   ///< vertexPipelineStoresAndAtomics is enabled.
     bool device_lost_ = false;            ///< A lost device has already been reported.
     vector<IVkRenderTargetGroup*> live_render_target_groups_; ///< Walked at begin_frame to clear cleared-flags.

@@ -1949,9 +1949,18 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
     const LightPool& pool = vs.light_pool;
     if (!vs.visibility || !vs.gbuffer || !vs.light_ready || !vs.pixel_words.valid()) return;
 
-    constexpr uint64_t kKey = 0x4c69'6768'7443'6c6dULL;
+    // Where the device has subgroup ballot in compute, the marks of pages read are taken once a
+    // subgroup for each page (velk_light_mark_read, VELK_CLAIM_SUBGROUP); else an atomic a pixel.
+    const bool ballot = ctx.backend->supports_compute_subgroup_ballot();
+    const uint64_t kKey = ballot ? 0x4c69'6768'7443'6c6eULL : 0x4c69'6768'7443'6c6dULL;
     auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{kKey, PixelFormat::RGBA8, DepthFormat::None, 0});
-    auto pipeline = found ? found : ctx.render_ctx->pipelines().compile_compute(light_claim_src, kKey);
+    IGpuPipeline::Ptr pipeline = found;
+    if (!pipeline) {
+        const string source = with_define(light_claim_src, ballot ? string_view("#extension GL_KHR_shader_subgroup_ballot : require\n"
+                                                                              "#define VELK_CLAIM_SUBGROUP 1\n")
+                                                                  : string_view{});
+        pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(source), kKey);
+    }
     constexpr uint64_t kSearchKey = 0x4c69'6768'7453'7263ULL;
     auto found_search = ctx.render_ctx->pipelines().find(PipelineCacheKey{kSearchKey, PixelFormat::RGBA8, DepthFormat::None, 0});
     auto search_pipeline = found_search ? found_search : ctx.render_ctx->pipelines().compile_compute(light_search_src, kSearchKey);

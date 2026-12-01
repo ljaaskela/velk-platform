@@ -673,6 +673,16 @@ bool VkBackend::create_device()
     // Lets fragment shaders write storage buffers, for blended surfaces' fragments to list the
     // light they read.
     fragment_stores_supported_ = available.fragmentStoresAndAtomics == VK_TRUE;
+    {
+        VkPhysicalDeviceSubgroupProperties subgroup{};
+        subgroup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceProperties2 props{};
+        props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props.pNext = &subgroup;
+        vkGetPhysicalDeviceProperties2(physical_device_, &props);
+        compute_subgroup_ballot_ = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0
+                                && (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT) != 0;
+    }
     features2.features.fragmentStoresAndAtomics = fragment_stores_supported_ ? VK_TRUE : VK_FALSE;
     // Likewise vertex shaders, for the GPU check of what they read (VELK_GPU_CHECK=1).
     vertex_stores_supported_ = available.vertexPipelineStoresAndAtomics == VK_TRUE;
