@@ -22,8 +22,15 @@ void velk_check_words(uint site, uint word, uint words, uint a, uint b)
 {
     velk_check(site, word, velk_check_limit(uint(velk_culling.data.length()), words), a, b);
 }
+// velk_check, and whether `value` is below `limit`.
+bool velk_check_ok(uint site, uint value, uint limit, uint a, uint b)
+{
+    velk_check(site, value, limit, a, b);
+    return value < limit;
+}
 #else
 // Without VELK_GPU_CHECK=1 the checks and the reads in their arguments are not compiled.
 #define velk_check(site, value, limit, a, b)
 #define velk_check_words(site, word, words, a, b)
+#define velk_check_ok(site, value, limit, a, b) true
 #endif

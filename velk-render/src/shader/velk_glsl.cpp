@@ -567,7 +567,8 @@ R"(
 // noted in the debug arena at FrameGlobals::check (kGpuCheckWords): how many, then the first's
 // site, its value, its limit and two words the site says, then from VELK_CHECK_SITE_COUNTS a
 // count a site, and from VELK_CHECK_LIVE a bit for each bindless texture slot holding a texture,
-// which the CPU writes. Only noted, never changed. Compute sites (VELK_GPU_CHECK_GLSL):
+// which the CPU writes. Only noted, never changed, except the draw commands below. Compute
+// sites (VELK_GPU_CHECK_GLSL):
 #define VELK_CHECK_ENTRY 1u           // a cluster entry's words past the culling arena; entry, cluster
 #define VELK_CHECK_CLUSTER 2u         // a cluster past its entry's clusters; entry, slot
 #define VELK_CHECK_INSTANCE 3u        // an instance past the instance arena; slot, entry
@@ -593,6 +594,11 @@ R"(
 #define VELK_CHECK_INDEX_RUN 24u      // a cluster command's indices past the mesh words; entry, cluster
 #define VELK_CHECK_COMMAND 25u        // a cluster command's words past the culling arena; entry, cluster
 // 26 and 27 are the CPU's (kGpuCheckIndexBuffer, kGpuCheckStagedArgs in gpu_data.h).
+#define VELK_CHECK_TRIANGLES 28u      // a cluster's triangles past the most a cluster has; entry, cluster
+#define VELK_CHECK_TABLE 29u          // an entry's cluster table past the culling arena; entry, clusters
+// A command whose arguments fail a check at sites 24, 25, 28 or 29 is not drawn, so that the
+// frame lives to report it.
+#define VELK_CLUSTER_MAX_TRIANGLES 256u  // kClusterMaxTriangles in blas.h
 #define VELK_CHECK_SITE_COUNTS 8u
 #define VELK_CHECK_SITES 32u
 #define VELK_CHECK_LIVE 40u

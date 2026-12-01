@@ -50,7 +50,8 @@ void main()
     // The cluster's record says where its indices are, and the vertices they count from.
     uint first = velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX];
     uint vertices = velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTEX];
-    uint count = velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES];
+    // Never more than a cluster has, so that no word read wrong makes the loop run on.
+    uint count = min(velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES], VELK_CLUSTER_MAX_TRIANGLES);
     vec2 size = vec2(float(pc.width), float(pc.height));
     uint plane = pc.width * pc.height;
 

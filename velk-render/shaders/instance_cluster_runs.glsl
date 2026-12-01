@@ -39,19 +39,30 @@ void main()
 
     uint first = pc.second_phase != 0u ? velk_culling.data[entry + VELK_CLUSTER_ENTRY_FIRST_POSITIONS] : 0u;
     uint draws = 0u;
+    // Divided, not multiplied, so that no count wraps past the check.
+    const uint culling_words = uint(velk_culling.data.length());
+    if (!velk_check_ok(VELK_CHECK_TABLE, table, culling_words, entry, clusters)
+        || !velk_check_ok(VELK_CHECK_TABLE, clusters, (culling_words - table) / VELK_LOD_CLUSTER_WORDS + 1u, entry, clusters)
+        || !velk_check_ok(VELK_CHECK_RUN, first, capacity + 1u, entry, 0xFFFFFFFFu)) {
+        clusters = 0u;
+    }
     for (uint c = 0u; c < clusters; ++c) {
         velk_check(VELK_CHECK_RUN, velk_culling.data[counts + c], capacity - first + 1u, entry, c);
         uint count = min(velk_culling.data[counts + c], capacity - first);
         velk_culling.data[counts + c] = 0u;
         velk_culling.data[cursors + c] = first;
-        if (count != 0u) {
-            uint cluster = table + c * VELK_LOD_CLUSTER_WORDS;
-            uint command = commands + draws * 5u;
-            velk_check_words(VELK_CHECK_COMMAND, command, 5u, entry, c);
-            // Its indices, which the hardware fetches from the mesh words with no bound but theirs.
-            velk_check(VELK_CHECK_INDEX_RUN, velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX],
-                       velk_check_limit(uint(velk_mesh_words.data.length()), velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u),
-                       entry, c);
+        uint cluster = table + c * VELK_LOD_CLUSTER_WORDS;
+        uint command = commands + draws * 5u;
+        // Its indices, which the hardware fetches from the mesh words with no bound but theirs.
+        if (count != 0u
+            && velk_check_ok(VELK_CHECK_COMMAND, command,
+                             velk_check_limit(uint(velk_culling.data.length()), 5u), entry, c)
+            && velk_check_ok(VELK_CHECK_TRIANGLES, velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES],
+                             VELK_CLUSTER_MAX_TRIANGLES + 1u, entry, c)
+            && velk_check_ok(VELK_CHECK_INDEX_RUN, velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX],
+                             velk_check_limit(uint(velk_mesh_words.data.length()),
+                                              velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u),
+                             entry, c)) {
             velk_culling.data[command + 0u] = velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u;
             velk_culling.data[command + 1u] = count;
             velk_culling.data[command + 2u] = velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX];

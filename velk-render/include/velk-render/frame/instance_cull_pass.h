@@ -1608,7 +1608,9 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                     "fragment: material record past the material arena", "fragment: texture id past the bindless slots",
                     "fragment: texture slot holds no texture", "cluster command's indices past the mesh words",
                     "cluster command past the culling arena", "CPU: indexed draw's indices past its index buffer",
-                    "CPU: draw arguments in per-frame staging, replayed by a recorded pass"};
+                    "CPU: draw arguments in per-frame staging, replayed by a recorded pass",
+                    "cluster's triangles past the most a cluster has (not drawn)",
+                    "entry's cluster table past the culling arena (not drawn)"};
                 const uint32_t site = note[1];
                 const uint32_t sites = static_cast<uint32_t>(sizeof(kSites) / sizeof(kSites[0]));
                 char by_site[256] = {};
