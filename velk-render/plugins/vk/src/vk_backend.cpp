@@ -1803,10 +1803,27 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
     VmaAllocationCreateInfo alloc_ci{};
     alloc_ci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
+    // A slot in the bindless array first: with none left, no texture is made, as a slot past the
+    // array would be written outside the descriptor set.
+    uint32_t bindless_index;
+    if (!free_bindless_indices_.empty()) {
+        bindless_index = free_bindless_indices_.back();
+        free_bindless_indices_.pop_back();
+    } else if (next_bindless_index_ < kMaxBindlessTextures) {
+        bindless_index = next_bindless_index_++;
+    } else {
+        if (!bindless_overflow_logged_) {
+            bindless_overflow_logged_ = true;
+            VELK_LOG(E, "VkBackend: all %u bindless texture slots are in use; the texture is not made", kMaxBindlessTextures);
+        }
+        return {};
+    }
+
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation allocation = VK_NULL_HANDLE;
     if (vmaCreateImage(allocator_, &img_ci, &alloc_ci, &image, &allocation, nullptr) != VK_SUCCESS) {
         VELK_LOG(E, "VkBackend: failed to create texture image");
+        free_bindless_indices_.push_back(bindless_index);
         return {};
     }
 
@@ -1828,21 +1845,9 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
     transition_image_layout(cb, image, VK_IMAGE_LAYOUT_UNDEFINED, initial_layout, mip_levels);
     end_one_shot_commands(cb);
 
-    uint32_t bindless_index;
-    if (!free_bindless_indices_.empty()) {
-        bindless_index = free_bindless_indices_.back();
-        free_bindless_indices_.pop_back();
-    } else {
-        bindless_index = next_bindless_index_++;
-    }
     {
         std::lock_guard<std::mutex> lock(deferred_gpu_textures_mutex_);
-        if (bindless_index < kMaxBindlessTextures) {
-            bindless_live_[bindless_index / 32u] |= 1u << (bindless_index % 32u);
-        } else if (!bindless_overflow_logged_) {
-            bindless_overflow_logged_ = true;
-            VELK_LOG(E, "VkBackend: bindless texture slot %u past the %u there are", bindless_index, kMaxBindlessTextures);
-        }
+        bindless_live_[bindless_index / 32u] |= 1u << (bindless_index % 32u);
     }
 
     // An integer format cannot be filtered: its sampler takes the nearest texel.
