@@ -754,6 +754,9 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                                 buf->clear_dirty();
                                 resources_uploaded = true;
                                 resources_resident += was_resident ? 0u : 1u;
+                            } else {
+                                // No storage for it now: still dirty, so tried again in the next sweep.
+                                still_pending = true;
                             }
                         } else {
                             // Dirty but no pixels yet; try again next frame.
