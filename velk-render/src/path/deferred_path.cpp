@@ -2235,8 +2235,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         if (reads) main_src += "#define VELK_PROBE_READS\n";
         if (no_prior) main_src += "#define VELK_NO_PROBE_PRIOR\n";
-        if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";
-        main_src += light_probes_main_src;
+        if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";        main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
     if (!pipeline) return;
