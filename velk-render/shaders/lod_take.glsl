@@ -9,14 +9,14 @@ void velk_lod_take(uint entry, uint c, uint slot, uint cut_record, mat4 world, f
     uint taken =velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE] + c * VELK_LOD_CLUSTER_WORDS;
     uint own_mark = velk_culling.data[taken + VELK_LOD_CLUSTER_OWN_MARK];
     if (own_mark != 0xFFFFFFFFu) {
-        velk_culling.data[own_mark] = 1u;
+        atomicOr(velk_culling.data[own_mark], 1u);
     }
     uint mark = velk_culling.data[taken + VELK_LOD_CLUSTER_MARK];
     if (mark != 0xFFFFFFFFu) {
         float from = length(velk_lod_center(taken + VELK_LOD_CLUSTER_SPHERE, world, lod_cam))
                    - uintBitsToFloat(velk_culling.data[taken + VELK_LOD_CLUSTER_SPHERE + 3u]) * scale;
         if (uintBitsToFloat(velk_culling.data[taken + VELK_LOD_CLUSTER_FULL_ERROR]) * scale * pixels_per_unit / max(from, 1e-3) > pc.lod_max_pixels) {
-            velk_culling.data[mark] = 1u;
+            atomicOr(velk_culling.data[mark], 1u);
         }
     }
     uint draw = velk_culling.data[entry + VELK_CLUSTER_ENTRY_DRAW];

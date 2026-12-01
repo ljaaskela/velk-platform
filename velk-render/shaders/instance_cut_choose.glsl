@@ -745,7 +745,7 @@ void main()
     uint total = s_total;
     for (uint i = 0u; i < 64u; ++i) total += s_counts[i];
     // Some of it chosen coarse for being out of view: the partition chooses again on a turn.
-    if (g_out_of_view) velk_culling.data[state + VELK_PART_OUT_OF_VIEW] = 1u;
+    if (g_out_of_view) atomicOr(velk_culling.data[state + VELK_PART_OUT_OF_VIEW], 1u);
 
     if (pc.write == 0u) {
         // The longest walk and the most records of one walk, for the log.

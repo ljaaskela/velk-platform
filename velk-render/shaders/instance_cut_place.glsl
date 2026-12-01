@@ -14,7 +14,8 @@ layout(push_constant) uniform PC {
 bool velk_cut_take(uint cut, uint count, out uint base)
 {
     uint free_pages = velk_culling.data[cut + VELK_CUT_FREE_PAGES];
-    uint taken = velk_culling.data[cut + VELK_CUT_PAGES_TAKEN];
+    // Read atomically: other invocations may be swapping it.
+    uint taken = atomicAdd(velk_culling.data[cut + VELK_CUT_PAGES_TAKEN], 0u);
     base = 0u;
     for (uint tries = 0u; tries < 4096u; ++tries) {
         if (taken + count > free_pages) return false;

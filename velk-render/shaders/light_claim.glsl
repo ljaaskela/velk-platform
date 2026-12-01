@@ -25,7 +25,7 @@ void velk_light_list_record(uint page, uint instance, uint frame)
 {
     if (page >= velk_light.data[pc.pool_word + VELK_POOL_PAGES]) return;
     uint first = velk_light_page(pc.pool_word, page);
-    velk_light.data[first + VELK_PAGE_READ] = 1u;
+    atomicOr(velk_light.data[first + VELK_PAGE_READ], 1u);
     velk_light_list_coarse(pc.pool_word, page, instance, frame, pc.lights);
 }
 

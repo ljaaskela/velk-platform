@@ -97,7 +97,7 @@ bool velk_light_cull_reaches(uint light, vec3 lo, vec3 hi, uint casters)
         // Past the side toward the light, the map cannot stand in for the light points: none this frame.
         bool beyond;
         uint cascades = velk_light_cull_sun_cascades(light, lo, hi, beyond);
-        if (beyond) velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        if (beyond) atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return cascades != 0u;
     }
     vec3 at = velk_light_cull_vec3(light + LIGHT_MAP_ENTRY_POSITION);
@@ -157,7 +157,7 @@ void velk_light_cull_list(uint casters, uint triangles, uint instance, uint clus
     if (faces == 0u) return;
     uint i = atomicAdd(velk_light.data[casters + LIGHT_CASTERS_COUNT], 1u);
     if (i >= LIGHT_CASTER_CAPACITY) {
-        velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return;
     }
     atomicAdd(velk_light.data[casters + LIGHT_CASTERS_TRIANGLES], triangles);
@@ -190,7 +190,7 @@ void main()
     // What it cannot read is not known to cast nothing: the light gets no map this frame
     // (LIGHT_CASTERS_OVERFLOW), its shadows the light points'.
     if (velk_culling.data[top + VELK_RAY_TOP_BUILT] == 0u) {
-        velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return;
     }
     if (leaf_index >= velk_culling.data[top + VELK_RAY_TOP_LEAVES]) return;
@@ -201,7 +201,7 @@ void main()
     uint cut_index = velk_culling.data[leaf + VELK_RAY_TOP_LEAF_CUT];
     uint part = velk_culling.data[leaf + VELK_RAY_TOP_LEAF_PARTITION];
     if (cut_index >= cut_count) {
-        velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return;
     }
     uint cut_entry = cuts + cut_index * VELK_RAY_TOP_CUT_WORDS;
@@ -211,7 +211,7 @@ void main()
     uint capacity = velk_culling.data[cut + VELK_CUT_CAPACITY];
     uint pages = velk_culling.data[cut + VELK_CUT_PAGES];
     if (part >= velk_culling.data[cut + VELK_CUT_PARTITIONS]) {
-        velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return;
     }
     uint state = velk_cut_state(cut, part);
@@ -219,7 +219,7 @@ void main()
     uint table_first = velk_culling.data[state + VELK_PART_TABLE_FIRST];
     // Its page table within the cut's: no more pages than the pool has.
     if (count > capacity || table_first > pages || velk_cut_pages(count) > pages - table_first) {
-        velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+        atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
         return;
     }
     uint table = velk_cut_table(cut, true) + table_first;
@@ -228,7 +228,7 @@ void main()
     for (uint i = gl_LocalInvocationIndex; i < count; i += 64u) {
         uint place = velk_cut_place(table, i);
         if (place >= capacity) {
-            velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+            atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
             continue;
         }
         uint ray_entry = velk_cut_ray_word(cut, place);
@@ -238,7 +238,7 @@ void main()
         if (lo.x > hi.x || !velk_light_cull_reaches(light, lo, hi, casters)) continue;
         uint index = velk_culling.data[ray_entry + VELK_CUT_RAY_INDEX];
         if (index >= capacity) {
-            velk_light.data[casters + LIGHT_CASTERS_OVERFLOW] = 1u;
+            atomicOr(velk_light.data[casters + LIGHT_CASTERS_OVERFLOW], 1u);
             continue;
         }
         uint r = records + index * VELK_RECORD_END;

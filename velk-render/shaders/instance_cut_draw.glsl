@@ -205,7 +205,7 @@ void main()
                                      + (place / VELK_CUT_PAGE_RECORDS) * VELK_CUT_PAGE_WORDS + VELK_CUT_PAGE_OWNER];
         if (owner < velk_culling.data[pc.cut_word + VELK_CUT_PARTITIONS]) {
             uint owner_state = velk_cut_state(pc.cut_word, owner);
-            if (changed > velk_culling.data[owner_state + VELK_PART_CHOSE]) velk_culling.data[owner_state + VELK_PART_RETRY] = 1u;
+            if (changed > velk_culling.data[owner_state + VELK_PART_CHOSE]) atomicOr(velk_culling.data[owner_state + VELK_PART_RETRY], 1u);
         }
     }
     uint entry_flags = velk_culling.data[entry + VELK_CLUSTER_ENTRY_FLAGS];
