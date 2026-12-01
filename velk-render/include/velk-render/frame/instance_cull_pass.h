@@ -807,6 +807,14 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         vector<uint32_t> item_objects;  ///< By item: its object id.
         vector<uint32_t> entries;
         uint64_t chosen = 0;
+        // An entry once, however many batches name it: the pass that lays out its draws
+        // (instance_cluster_runs_src) takes each entry in one invocation.
+        const auto add_entry = [&](const InstanceCullInfo& info) {
+            if (std::find(entries.begin(), entries.end(), info.cluster_entry_word) == entries.end()) {
+                chosen += info.cluster_capacity;
+                entries.push_back(info.cluster_entry_word);
+            }
+        };
         uint64_t retest_records = 0;
         vector<const void*> counted;
         // A plain item for each instance of @p batch: its index, its slot, its table, its
@@ -868,8 +876,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 batch_ray_words(*batch, ctx, ray_draw, ray_kind, ray_mesh);
                 if (plain_table_word != kCullNoSlot && ray_kind == kRayShapeMesh && batch->get_ray_cull(info)) {
                     note_tables(info);
-                    chosen += info.cluster_capacity;
-                    entries.push_back(info.cluster_entry_word);
+                    add_entry(info);
                     state.own_clusters.push_back(batch.get());
                     add_items(*batch, info.instances_base, info.slot_count, info.table_word);
                     continue;
@@ -893,8 +900,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 // Its clusters go to the one chosen list and are laid out by their entry's draw;
                 // a mesh without clusters is drawn from its visible list by its count.
                 if (info.cluster_count != 0) {
-                    chosen += info.cluster_capacity;
-                    entries.push_back(info.cluster_entry_word);
+                    add_entry(info);
                 } else if (std::find(state.count_words.begin(), state.count_words.end(), info.count_word)
                            == state.count_words.end()) {
                     state.count_words.push_back(info.count_word);
@@ -904,8 +910,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                     instanced.push_back({info.key, info.slot_table_count, info.object_base, info.table_word, info.max_displacement});
                 }
             } else if (info.cull_together) {
-                chosen += info.cluster_capacity;
-                entries.push_back(info.cluster_entry_word);
+                add_entry(info);
                 add_items(*batch, info.instances_base, info.slot_count, info.table_word);
             } else if (std::find(state.count_words.begin(), state.count_words.end(), info.count_word)
                        == state.count_words.end()) {
