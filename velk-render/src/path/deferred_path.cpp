@@ -1951,7 +1951,9 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
 
     // Where the device has subgroup ballot in compute, the marks of pages read are taken once a
     // subgroup for each page (velk_light_mark_read, VELK_CLAIM_SUBGROUP); else an atomic a pixel.
-    const bool ballot = ctx.backend->supports_compute_subgroup_ballot();
+    // VELK_NO_CLAIM_SUBGROUP=1: an atomic a pixel even where the device has ballot.
+    const char* no_subgroup = std::getenv("VELK_NO_CLAIM_SUBGROUP");
+    const bool ballot = ctx.backend->supports_compute_subgroup_ballot() && !(no_subgroup && no_subgroup[0] == '1');
     const uint64_t kKey = ballot ? 0x4c69'6768'7443'6c6eULL : 0x4c69'6768'7443'6c6dULL;
     auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{kKey, PixelFormat::RGBA8, DepthFormat::None, 0});
     IGpuPipeline::Ptr pipeline = found;
