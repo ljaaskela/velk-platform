@@ -21,6 +21,8 @@
 #include <velk-render/interface/intf_buffer.h>
 #include <velk-render/interface/intf_image.h>
 #include <velk-render/interface/intf_render_context.h>
+
+#include <cmath>
 #include <velk-render/interface/material/intf_material_property.h>
 #include <velk-render/render_types.h>
 
@@ -657,14 +659,19 @@ IMesh::Ptr build_mesh(IMeshBuilder& builder, const cgltf_data* /*data*/,
             } else {
                 v.uv[0] = 0; v.uv[1] = 0;
             }
-            if (tan) {
+            const float* t = tan ? tangents.data() + k * 4 : nullptr;
+            if (t && std::isfinite(t[0]) && std::isfinite(t[1]) && std::isfinite(t[2]) && std::isfinite(t[3])) {
                 // Same Y-up -> Y-down reflection as pos/normal on the tangent
                 // direction; the reflection flips chirality, so the handedness
                 // (w) is negated too (so cross(N,T)*w stays the right bitangent).
-                v.tangent[0] =  tangents[k * 4 + 0];
-                v.tangent[1] = -tangents[k * 4 + 1];
-                v.tangent[2] =  tangents[k * 4 + 2];
-                v.tangent[3] = -tangents[k * 4 + 3];
+                v.tangent[0] =  t[0];
+                v.tangent[1] = -t[1];
+                v.tangent[2] =  t[2];
+                v.tangent[3] = -t[3];
+            } else if (t) {
+                // A tangent that is not a number is none: zero, which shading takes as no
+                // normal map for the vertex, rather than spreading across its triangles.
+                v.tangent[0] = 0; v.tangent[1] = 0; v.tangent[2] = 0; v.tangent[3] = 1;
             } else {
                 v.tangent[0] = 1; v.tangent[1] = 0; v.tangent[2] = 0; v.tangent[3] = 1;
             }
