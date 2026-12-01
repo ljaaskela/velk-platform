@@ -311,9 +311,10 @@ inline constexpr string_view instance_retest_compute_src = VELK_INSTANCE_RETEST_
  * the draw data record its pixels name (kClusterEntryDrawWord), and the word of its clusters'
  * ray headers (kClusterEntryRayWord).
  *
- * With entries_word set, one dispatch goes through the entries listed there. The first
- * invocation writes the group counts of the dispatch that sorts the records at chosen_word.
- * With second_phase, the runs follow the positions the first phase used.
+ * A workgroup an entry, its threads taking its clusters 128 at a time. With entries_word set, one
+ * dispatch goes through the entries listed there, a group each. The first group writes the group
+ * counts of the dispatch that sorts the records at chosen_word. With second_phase, the runs
+ * follow the positions the first phase used.
  */
 #include <velk-render/glsl/instance_cluster_runs.inc>
 inline constexpr string_view instance_cluster_runs_src = VELK_INSTANCE_CLUSTER_RUNS_GLSL;

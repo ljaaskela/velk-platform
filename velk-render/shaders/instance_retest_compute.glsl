@@ -96,6 +96,9 @@ void main()
         velk_check(VELK_CHECK_CLUSTER, cluster, velk_culling.data[entry + VELK_CLUSTER_ENTRY_CLUSTERS], entry, slot);
         uint sphere = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_SPHERE;
         if (!velk_lod_occluded(sphere, world, scale, cam)) {
+#ifdef VELK_CULL_COUNTS
+            atomicAdd(velk_culling.data[pc.retest_word + VELK_RETEST_LIST_PASSED], 1u);
+#endif
             mat4 vp = globals.view_projection;
             float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * globals.viewport.y * 0.5;
             velk_lod_take(entry, cluster, slot, velk_culling.data[record + VELK_RETEST_CUT_RECORD], world, scale, cam, lod_cam,
@@ -109,9 +112,15 @@ void main()
                              uintBitsToFloat(velk_culling.data[table + VELK_TABLE_CENTER + 1u]),
                              uintBitsToFloat(velk_culling.data[table + VELK_TABLE_CENTER + 2u]));
     float radius = uintBitsToFloat(velk_culling.data[table + VELK_TABLE_RADIUS]) * scale;
+#ifdef VELK_CULL_COUNTS
+    atomicAdd(velk_culling.data[pc.retest_word + VELK_RETEST_LIST_INSTANCES], 1u);
+#endif
     if (velk_behind_pyramid(pc.pyramid_word, globals.view_projection, velk_rel_position(world, local_center, globals), radius)) {
         return;
     }
+#ifdef VELK_CULL_COUNTS
+    atomicAdd(velk_culling.data[pc.retest_word + VELK_RETEST_LIST_PASSED], 1u);
+#endif
 
     // After the positions the first test filled. A table without a list has no capacity.
     uint position = velk_culling.data[table + VELK_TABLE_COUNT] + atomicAdd(velk_culling.data[table + VELK_TABLE_SECOND_COUNT], 1u);

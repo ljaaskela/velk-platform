@@ -491,7 +491,11 @@ namespace velk {
 /// The list of what failed the first occlusion test (kRetestList, VELK_RETEST_LIST).
 #define VELK_RETEST_LIST(X, cp, gp)                                                                \
     X(cp, gp, Count, COUNT, 0)          /* records added, past its room too */                     \
-    X(cp, gp, Records, RECORDS, 1)      /* the first record */
+    X(cp, gp, Instances, INSTANCES, 1)  /* with VELK_CULL_COUNTS: of those tested, whole instances */ \
+    X(cp, gp, Passed, PASSED, 2)        /* and those in front of the pyramid */                    \
+    X(cp, gp, TinyBefore, TINY_BEFORE, 3) /* and the tiny list's count when the retest began */    \
+    X(cp, gp, ChosenFirst, CHOSEN_FIRST, 4) /* and the first phase's chosen list count */          \
+    X(cp, gp, Records, RECORDS, 5)      /* the first record */
 /// A record of the retest list (kRetest, VELK_RETEST). What does not fit is drawn.
 #define VELK_RETEST(X, cp, gp)                                                                     \
     X(cp, gp, Instance, INSTANCE, 0)    /* its instance's index in the instance arena */           \

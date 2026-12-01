@@ -89,6 +89,7 @@ struct InstanceCullPass
     bool items_move = false;
     ArenaRegion retest;            ///< What failed the first occlusion test.
     uint32_t retest_capacity = 0;
+    uint64_t counts_logged = 0;  ///< The frame VELK_CULL_COUNTS last logged.
     /// Where clusters with triangles too small on screen for the hardware go, set by the path
     /// before culling: see kTinyHeaderWords. kCullNoSlot for none.
     uint32_t tiny_word = kCullNoSlot;
@@ -243,6 +244,9 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
                                   IGpuPipeline* fill_pipeline, IGpuBuffer* arena_buffer, uint32_t together_word,
                                   uint32_t together_entries_word, bool second_phase)
 {
+    // VELK_CULL_COUNTS=1 (debug): the runs and the fill timed apart, in the pass that records them.
+    const char* counts_env = std::getenv("VELK_CULL_COUNTS");
+    const bool timed = counts_env && counts_env[0] == '1';
     if (state.together_items == 0) {
         return;
     }
@@ -274,10 +278,16 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         cmd.record_dispatch(dc);
     };
     const uint32_t phase = second_phase ? 1u : 0u;
-    record_runs({0u, together_entries_word, state.together_entries, together_word, phase, check_word},
-                (state.together_entries + 63u) / 64u);
+    // A group an entry, its clusters taken by the group's threads (instance_cluster_runs_src), in
+    // dispatches of at most the groups every device takes in one.
+    constexpr uint32_t kMostGroups = 65535u;
+    for (uint32_t first = 0; first < state.together_entries; first += kMostGroups) {
+        const uint32_t count = std::min(state.together_entries - first, kMostGroups);
+        record_runs({0u, together_entries_word + first, count, together_word, phase, check_word}, count);
+    }
     // The fill takes its groups and runs from what the runs wrote.
     cmd.record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
+    if (timed) cmd.record_timestamp(second_phase ? "runs" : "runs (first)");
     struct FillPushC
     {
         uint32_t chosen_word;
@@ -295,6 +305,10 @@ inline void record_cluster_layout(Command& cmd, InstanceCullPass& state, IGpuPip
         cmd.record_dispatch_indirect(dc, arena_buffer, uint64_t(pc.chosen_word + kChosenListGroups) * sizeof(uint32_t));
     };
     record_fill({together_word, state.together_chosen, check_word});
+    if (timed) {
+        cmd.record_barrier(GpuWork::Compute, GpuWork::Compute);
+        cmd.record_timestamp(second_phase ? "fill" : "fill (first)");
+    }
 }
 
 /// What the kept cut of a view's plain objects is found by, among the visuals' (InstanceCullPass::Cut::key).
@@ -763,6 +777,45 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         return;
     }
 
+    // VELK_CULL_COUNTS=1 (debug): what the retest and the tiny list held, as the frames in flight
+    // left them, every 60 frames.
+    if (const char* counts = std::getenv("VELK_CULL_COUNTS");
+        counts && counts[0] == '1' && state.retest.valid() && state.together.valid()
+        && (state.counts_logged == 0 || ctx.present_counter >= state.counts_logged + 60u) && ctx.present_counter > 2u) {
+        state.counts_logged = ctx.present_counter;
+        uint32_t retest[kCullRetestHeaderWords] = {};
+        arena->read_at(state.retest.offset(), retest, sizeof(retest));
+        uint32_t tiny[kTinyHeaderWords] = {};
+        if (state.tiny_word != kCullNoSlot) {
+            arena->read_at(uint64_t(state.tiny_word) * sizeof(uint32_t), tiny, sizeof(tiny));
+        }
+        // The clustered entries the layout's runs walk, and their clusters.
+        const uint64_t together_word = state.together.offset() / sizeof(uint32_t);
+        uint32_t chosen_second = 0;
+        arena->read_at((together_word + kChosenListCount) * sizeof(uint32_t), &chosen_second, sizeof(chosen_second));
+        vector<uint32_t> entries(state.together_entries, 0u);
+        if (!entries.empty()) {
+            arena->read_at((together_word + kCullChosenHeaderWords + uint64_t(state.together_chosen) * kCullChosenRecordWords)
+                               * sizeof(uint32_t),
+                           entries.data(), entries.size() * sizeof(uint32_t));
+        }
+        uint64_t clusters_sum = 0;
+        uint32_t clusters_most = 0;
+        for (uint32_t entry : entries) {
+            uint32_t clusters = 0;
+            arena->read_at((uint64_t(entry) + kClusterEntryClustersWord) * sizeof(uint32_t), &clusters, sizeof(clusters));
+            clusters_sum += clusters;
+            clusters_most = std::max(clusters_most, clusters);
+        }
+        VELK_LOG(I, "cull counts (frame %llu): retest listed %u of room %u, %u whole instances, %u passed the pyramid; "
+                    "tiny list %u before the retest, %u after, %u drawn (room %u); %zu clustered entries, %llu clusters, "
+                    "the most %u in one; chosen %u in the first phase, %u in the second (room %u)",
+                 static_cast<unsigned long long>(ctx.present_counter), retest[kRetestListCount], state.retest_capacity,
+                 retest[kRetestListInstances], retest[kRetestListPassed], retest[kRetestListTinyBefore], tiny[kTinyListCount],
+                 tiny[kTinyListDrawn], state.tiny_capacity, entries.size(), static_cast<unsigned long long>(clusters_sum),
+                 clusters_most, retest[kRetestListChosenFirst], chosen_second, state.together_chosen);
+    }
+
     bool record = false;
     // Last frame's recording named records again; this one does not.
     if (state.renamed) {
@@ -836,7 +889,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         vector<uint32_t> entries;
         uint64_t chosen = 0;
         // An entry once, however many batches name it: the pass that lays out its draws
-        // (instance_cluster_runs_src) takes each entry in one invocation.
+        // (instance_cluster_runs_src) takes each entry in one workgroup.
         const auto add_entry = [&](const InstanceCullInfo& info) {
             if (std::find(entries.begin(), entries.end(), info.cluster_entry_word) == entries.end()) {
                 chosen += info.cluster_capacity;
@@ -2053,7 +2106,7 @@ inline void emit_instance_cull_pass(InstanceCullPass& state, const vector<IBatch
                                      uint64_t(state.together_items) * sizeof(uint32_t));
         }
         if (state.retest.valid()) {
-            cmd->record_clear_buffer(arena_buffer, state.retest.offset(), sizeof(uint32_t));
+            cmd->record_clear_buffer(arena_buffer, state.retest.offset(), uint64_t(kCullRetestHeaderWords) * sizeof(uint32_t));
         }
         // Only the count: the rest of the header holds what the last frame drew until
         // instance_tiny_args_src writes it again.
@@ -2552,7 +2605,20 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
             auto found = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
             return found ? found : ctx.render_ctx->pipelines().compile_compute(src, key);
         };
-        auto pipeline = pipeline_for(instance_retest_compute_src, 0x4375'6c6c'5265'7473ULL);
+        // VELK_CULL_COUNTS=1 (debug): the retest counts what it tests and passes (VELK_RETEST_LIST),
+        // which reserve_instance_cull logs, and its test and its layout are timed apart.
+        const char* counts_env = std::getenv("VELK_CULL_COUNTS");
+        const bool counts = counts_env && counts_env[0] == '1';
+        string counted_src;
+        if (counts) {
+            const string_view src(instance_retest_compute_src);
+            const size_t line_end = src.find('\n', src.find(string_view("#version")));
+            counted_src.append(src.substr(0, line_end + 1));
+            counted_src.append(string_view("#define VELK_CULL_COUNTS\n"));
+            counted_src.append(src.substr(line_end + 1));
+        }
+        auto pipeline = counts ? pipeline_for(string_view(counted_src), 0x4375'6c6c'5265'7443ULL)
+                               : pipeline_for(instance_retest_compute_src, 0x4375'6c6c'5265'7473ULL);
         auto runs_pipeline = pipeline_for(instance_cluster_runs_src, 0x4375'6c6c'5275'6e73ULL);
         auto fill_pipeline = pipeline_for(instance_cluster_fill_src, 0x4375'6c6c'4669'6c6cULL);
         auto cmd = pipeline && runs_pipeline && fill_pipeline ? ctx.backend->create_command_buffer() : nullptr;
@@ -2568,6 +2634,11 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
         cmd->begin_recording();
         cmd->push_label("Instance retest");
         if (together) {
+            if (counts) {
+                cmd->record_copy_buffer(arena_buffer, uint64_t(together_word + kChosenListCount) * sizeof(uint32_t), arena_buffer,
+                                        state.retest.offset() + uint64_t(kRetestListChosenFirst) * sizeof(uint32_t), sizeof(uint32_t));
+                cmd->record_barrier(GpuWork::Transfer, GpuWork::Transfer);
+            }
             cmd->record_clear_buffer(arena_buffer, uint64_t(together_word) * sizeof(uint32_t), sizeof(uint32_t));
             cmd->record_barrier(GpuWork::Transfer, GpuWork::Compute);
         }
@@ -2592,8 +2663,14 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
         dc.groups_z = 1;
         dc.root_constants_size = sizeof(pc);
         std::memcpy(dc.root_constants, &pc, sizeof(pc));
+        if (counts && state.tiny_word != kCullNoSlot) {
+            cmd->record_copy_buffer(arena_buffer, uint64_t(state.tiny_word) * sizeof(uint32_t), arena_buffer,
+                                    state.retest.offset() + uint64_t(kRetestListTinyBefore) * sizeof(uint32_t), sizeof(uint32_t));
+            cmd->record_barrier(GpuWork::Transfer, GpuWork::Compute);
+        }
         cmd->record_dispatch(dc);
         cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Transfer);
+        if (counts) cmd->record_timestamp("test");
 
         record_cluster_layout(*cmd, state, runs_pipeline.get(), fill_pipeline.get(), arena_buffer, together_word,
                               together_entries_word, true);
@@ -2612,6 +2689,7 @@ inline void emit_instance_retest_pass(InstanceCullPass& state, const vector<IBat
             cmd->record_copy_buffer(arena_buffer, uint64_t(info.count_word) * word, arena_buffer,
                                     uint64_t(info.second_args_first_word) * word, sizeof(uint32_t));
         }
+        if (counts) cmd->record_timestamp("layout");
 
         cmd->pop_label();
         cmd->end_recording();
