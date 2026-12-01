@@ -63,6 +63,7 @@ void Image::init(string_view uri, int width, int height, PixelFormat format,
     pixels_ = std::move(pixels);
     status_ = ImageStatus::Loaded;
     dirty_ = true; // The renderer will pick this up on next frame.
+    on_data_changed().invoke();
     const size_t texels = size_t(width > 0 ? width : 0) * size_t(height > 0 ? height : 0);
     const bool rgba8 = format == PixelFormat::RGBA8 || format == PixelFormat::RGBA8_SRGB;
     averages_ = rgba8 && pixels_.size() == texels * 4u ? average_rgba8(pixels_.data(), texels) : ImageAverages{};
@@ -92,6 +93,7 @@ void Image::finish_loading_levels(int width, int height, PixelFormat format, uin
     averages_ = averages;
     status_ = ImageStatus::Loaded;
     dirty_ = true; // The renderer will pick this up on next frame.
+    on_data_changed().invoke();
     on_loaded().invoke();
 }
 
@@ -136,6 +138,7 @@ void Image::finish_loading(int width, int height, vector<uint8_t> pixels, const 
     averages_ = averages;
     status_ = ImageStatus::Loaded;
     dirty_ = true; // The renderer will pick this up on next frame.
+    on_data_changed().invoke();
     on_loaded().invoke();
 }
 

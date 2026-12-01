@@ -78,7 +78,7 @@ public:
         if (sz == 0 || !fn) {
             if (!data_.empty()) {
                 data_.clear();
-                dirty_ = true;
+                set_dirty();
                 return true;
             }
             return false;
@@ -89,7 +89,7 @@ public:
             return false;
         }
         std::swap(data_, pending_);
-        dirty_ = true;
+        set_dirty();
         return true;
     }
 
@@ -105,7 +105,7 @@ public:
         if (size) {
             std::memcpy(data_.data(), bytes, size);
         }
-        dirty_ = true;
+        set_dirty();
         return true;
     }
 
@@ -114,10 +114,15 @@ protected:
     ::velk::vector<uint8_t>& pending_data() { return pending_; }
 
     /// Marks the buffer dirty so the next upload sweep re-uploads
-    /// `data_`. Counterpart to the public `clear_dirty`. Used by
-    /// derived classes that mutate `data_` through `mutable_data()`
+    /// `data_`, and says so (IBuffer::on_data_changed). Counterpart to the
+    /// public `clear_dirty`. Every change to `data_` goes through here,
+    /// including derived classes that mutate it through `mutable_data()`
     /// directly (e.g. `MeshBuffer::set_data`).
-    void set_dirty() { dirty_ = true; }
+    void set_dirty()
+    {
+        dirty_ = true;
+        static_cast<::velk::IBuffer*>(static_cast<FinalClass*>(this))->on_data_changed().invoke();
+    }
 
 private:
     /// GPU-side storage. Null until attached via `attach_gpu_buffer`.

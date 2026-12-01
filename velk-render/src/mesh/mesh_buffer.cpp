@@ -53,14 +53,21 @@ bool MeshBuffer::ensure_geometry(IGpuResourceManager& resources)
     arena_ = arena;
 
     // A size change takes a fresh region; the old one retires on the fence.
-    if (region_.size() != need) {
+    const bool fresh = region_.size() != need;
+    if (fresh) {
         region_ = arena->alloc(need, kMeshRegionAlign);
         if (!region_.valid()) return false;
     }
 
     const uint8_t* bytes = get_data();
     if (!bytes) return false;
-    arena->write_at(region_.offset(), bytes, need);
+    // A fresh region is read by nothing yet; the region in use may be read by frames in flight,
+    // so new bytes for it are queued, to be copied in order with the frame's work.
+    if (fresh) {
+        arena->write_at(region_.offset(), bytes, need);
+    } else {
+        arena->update_at(region_.offset(), bytes, need);
+    }
     return true;
 }
 

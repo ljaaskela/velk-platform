@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <velk/api/velk.h>
+#include <velk/interface/intf_metadata.h>
 #include <velk-render/interface/intf_gpu_buffer.h>
 
 namespace velk {
@@ -31,6 +32,14 @@ namespace velk {
 class IBuffer : public Interface<IBuffer, IInterface>
 {
 public:
+    // on_data_changed: fired, on the thread that made the change, after the bytes get_data()
+    // returns (or their size) changed and the buffer is dirty: on each change, so a buffer that
+    // was dirty already fires again. The renderer listens, so that a change in an otherwise still
+    // scene is uploaded. A buffer whose bytes are written elsewhere (ArenaBuffer) does not fire.
+    VELK_INTERFACE(
+        (EVT, on_data_changed)
+    )
+
     /** @brief Returns the size of the CPU-resident byte block, in bytes. */
     virtual size_t get_data_size() const = 0;
 

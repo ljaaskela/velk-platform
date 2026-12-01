@@ -29,6 +29,7 @@ void Environment::init(string_view uri, int width, int height, vector<uint8_t> p
     height_ = height;
     pixels_ = std::move(pixels);
     dirty_ = true;
+    on_data_changed().invoke();
     init_material();
 }
 

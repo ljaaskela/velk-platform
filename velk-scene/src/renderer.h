@@ -5,8 +5,10 @@
 #include <velk/vector.h>
 #include <velk/string.h>
 
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
+#include <velk/api/event.h>
 #include "batch_builder.h"
 #include "render_target_cache.h"
 #include "view_preparer.h"
@@ -232,6 +234,18 @@ private:
     // textures without pixels), so the next prepare sweeps again even if no
     // scene changed.
     bool uploads_pending_{false};
+    /// Set by a resource the sweep has seen when its bytes change (IBuffer::on_data_changed), on
+    /// any thread, so that the next prepare sweeps even if no scene changed; taken at the sweep's
+    /// start, so that a change during the sweep is not lost.
+    std::atomic<bool> uploads_woken_{false};
+    /// The resources the sweep has seen, each heard once: the subscription ends with the entry,
+    /// which goes when its resource does or with the renderer.
+    struct HeardResource
+    {
+        IBuffer::WeakPtr resource;
+        ScopedHandler changed;
+    };
+    std::unordered_map<const IBuffer*, HeardResource> heard_resources_;
     /// While VELK_HOLD_MESH is set (hold_mesh_switch): the mesh buffer the upload sweep keeps
     /// off the GPU, fixed the first time it is seen, and how many buffers of its triangle count
     /// the sweep has seen until then.

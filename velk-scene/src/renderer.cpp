@@ -698,17 +698,30 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
         // How many resources became resident or had their storage replaced. Draws recorded
         // before left them out, unlike new bytes in storage that stays.
         uint32_t resources_resident = 0;
-        const bool pending_only = !has_changes && uploads_pending_;
-        if (has_changes || uploads_pending_) {
+        // A resource whose bytes changed since the last sweep (heard_resources_) wakes it too.
+        const bool woken = uploads_woken_.exchange(false);
+        const bool pending_only = !has_changes && (uploads_pending_ || woken);
+        if (has_changes || uploads_pending_ || woken) {
             ++resources_log_sweeps_;
             bool still_pending = false;
             backend_->begin_upload_batch();
+            // Those heard of that are gone.
+            for (auto it = heard_resources_.begin(); it != heard_resources_.end();) {
+                it = it->second.resource.lock() ? std::next(it) : heard_resources_.erase(it);
+            }
             for (auto& [elem, cache] : batch_builder_.element_cache()) {
                 for (auto& weak : cache.gpu_resources) {
                     auto buf_ptr = weak.lock();
                     auto* buf = buf_ptr.get();
                     if (!buf) {
                         continue;
+                    }
+                    // Heard from from now on, once however many elements share it.
+                    if (heard_resources_.find(buf) == heard_resources_.end()) {
+                        heard_resources_.emplace(
+                            buf, HeardResource{buf_ptr, ScopedHandler(buf->on_data_changed(), [this]() {
+                                                   uploads_woken_.store(true);
+                                               })});
                     }
                     if (auto* img = interface_cast<IImage>(buf); img && img->status() == ImageStatus::Loading) {
                         still_pending = true;
@@ -765,9 +778,11 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                     } else {
                         size_t bsize = buf->get_data_size();
                         const uint8_t* bytes = buf->get_data();
-                        // An empty buffer stays empty until it is written, which makes its
-                        // scene change. One with a size but no bytes yet is waiting for them.
+                        // An empty buffer has nothing to upload: its dirtiness is taken, and its
+                        // bytes, when it is written, wake the sweep (heard_resources_). One with a
+                        // size but no bytes yet is waiting for them.
                         if (bsize == 0) {
+                            buf->clear_dirty();
                             continue;
                         }
                         if (!bytes) {
