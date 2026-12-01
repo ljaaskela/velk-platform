@@ -80,7 +80,12 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     }
     const string_view discard_src =
         shader_source_ptr ? shader_source_ptr->get_source(shader_role::kDiscard) : string_view{};
-    const float threshold = !eval_src.empty() && !eval_fn.empty() ? mat->get_discard_threshold() : 0.f;
+    // VELK_VISIBILITY_NO_MASK=1: a material cut out by its alpha is drawn whole, without its eval,
+    // to tell a fault in the masked fragment path from others.
+    const char* no_mask = std::getenv("VELK_VISIBILITY_NO_MASK");
+    const float threshold = !(no_mask && no_mask[0] == '1') && !eval_src.empty() && !eval_fn.empty()
+                                ? mat->get_discard_threshold()
+                                : 0.f;
 
     PipelineOptions po = batch.pipeline_options();
     po.blend_mode = BlendMode::Opaque;
