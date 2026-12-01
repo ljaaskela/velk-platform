@@ -54,7 +54,16 @@ void main()
         uint radiance = VELK_LIGHT_NONE;
         uint radiance_dir = VELK_LIGHT_NONE;
         if (pc.pool_word != VELK_LIGHT_NONE) {
-            uvec2 ids = uvec2(pc.draw_base + 1u, (v_instance << d.triangle_bits) | uint(gl_PrimitiveID));
+            // Its triangle as visibility takes it (VELK_VISIBILITY_PRIMITIVE), chosen here, after the
+            // driver's defines, which come after velk.glsl.
+#if defined(VELK_LIST_TRIANGLE)
+            uint triangle = v_triangle / 3u;
+#elif defined(VELK_STRIP_TRIANGLE)
+            uint triangle = v_triangle;
+#else
+            uint triangle = uint(gl_PrimitiveID);
+#endif
+            uvec2 ids = uvec2(pc.draw_base + 1u, (v_instance << d.triangle_bits) | triangle);
             vec3 b;
             float longest;
             velk_fragment_triangle(d, ids, v_rel_pos, b, longest);

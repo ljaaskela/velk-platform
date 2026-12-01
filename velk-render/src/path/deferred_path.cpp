@@ -42,10 +42,59 @@ namespace {
 // (VELK_LIGHT_MAPS).
 constexpr uint64_t kLightMapsVariant = 0x4d41'5053'0000'0001ULL;
 
+/// Whether @p batch is drawn by cluster, as emit_draw_calls decides it: by its culling's
+/// clusters, or, not culled and one of @p own, by the clusters laid out for its rays.
+bool drawn_by_cluster(const IBatch& batch, const vector<const IBatch*>& own)
+{
+    InstanceCullInfo info{};
+    if (batch.get_instance_cull(info)) {
+        return info.cluster_count != 0;
+    }
+    return std::find(own.begin(), own.end(), &batch) != own.end() && batch.get_ray_cull(info) && info.cluster_count != 0;
+}
+
+/// Where the fragments of @p batch, drawn by cluster or not, take their triangle from
+/// (VELK_VISIBILITY_PRIMITIVE): 1 three corners a triangle (a list without indices, as every
+/// cluster draw is), 2 one a triangle (a strip without indices), 0 gl_PrimitiveID (a draw with
+/// indices, or a vertex shader @p vsrc not made from the element vertex body, which alone passes
+/// its corner on and marks itself with VELK_PASSES_CORNER).
+uint8_t triangle_source(const IBatch& batch, bool by_cluster, string_view vsrc)
+{
+    if (vsrc.find(string_view("VELK_PASSES_CORNER")) == string_view::npos) return 0u;
+    if (by_cluster) return 1u;
+    const auto primitive = batch.primitive();
+    if (!primitive || primitive->get_index_count() != 0) return 0u;
+    return primitive->get_topology() == MeshTopology::TriangleStrip ? 2u : 1u;
+}
+
+/// The define that picks @p source (triangle_source) in velk.glsl, or none for gl_PrimitiveID.
+string_view triangle_define(uint8_t source)
+{
+    return source == 1u ? string_view("#define VELK_LIST_TRIANGLE 1\n")
+         : source == 2u ? string_view("#define VELK_STRIP_TRIANGLE 1\n")
+                        : string_view{};
+}
+
+/// @p shader with @p define said after its #version line.
+string with_define(string_view shader, string_view define)
+{
+    string out;
+    const size_t version = shader.find(string_view("#version"));
+    const size_t line_end = version != string_view::npos ? shader.find('\n', version) : string_view::npos;
+    if (define.empty() || line_end == string_view::npos) {
+        out.append(shader);
+        return out;
+    }
+    out.append(string_view(shader.data(), line_end + 1));
+    out.append(define);
+    out.append(string_view(shader.data() + line_end + 1, shader.size() - line_end - 1));
+    return out;
+}
+
 /// The pipeline writing a batch's pixels to the visibility buffer. Only a material with an
 /// eval has a vertex shader that writes the varyings the fragment reads. Everything shares
 /// one fragment shader but what is cut out, by its visual or its material's alpha.
-IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatch& batch)
+IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatch& batch, const vector<const IBatch*>& own)
 {
     auto material_ptr = batch.material();
     auto shader_source_ptr = batch.shader_source();
@@ -87,18 +136,7 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
                                 ? mat->get_discard_threshold()
                                 : 0.f;
 
-    // Drawn without indices, as every cluster draw is, its triangle comes from its vertices
-    // (VELK_VISIBILITY_PRIMITIVE): three corners a triangle in a list, one a triangle in a strip.
-    // Drawn with indices, from gl_PrimitiveID.
-    InstanceCullInfo cull_info{};
-    const bool by_cluster = batch.get_instance_cull(cull_info) && cull_info.cluster_count != 0;
-    const auto primitive = batch.primitive();
-    const bool unindexed = by_cluster || (primitive && primitive->get_index_count() == 0);
-    const bool strip = !by_cluster && primitive && primitive->get_topology() == MeshTopology::TriangleStrip;
-    // Only a vertex shader made from the element vertex body passes its corner on (v_triangle,
-    // which the body marks with VELK_PASSES_CORNER); any other leaves the triangle to gl_PrimitiveID.
-    const bool passes_corner = vsrc.find(string_view("VELK_PASSES_CORNER")) != string_view::npos;
-    const uint8_t triangle_source = !unindexed || !passes_corner ? 0u : strip ? 2u : 1u;
+    const uint8_t source = triangle_source(batch, drawn_by_cluster(batch, own), vsrc);
 
     PipelineOptions po = batch.pipeline_options();
     po.blend_mode = BlendMode::Opaque;
@@ -106,7 +144,7 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     hasher.str(vsrc);
     hasher.str(discard_src);
     hasher.f32(threshold);
-    hasher.byte(triangle_source);
+    hasher.byte(source);
     if (threshold > 0.f) {
         hasher.str(eval_src);
         hasher.str(eval_fn);
@@ -134,21 +172,10 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     // Where its triangle comes from (VELK_VISIBILITY_PRIMITIVE), see triangle_source; or nowhere,
     // with VELK_VISIBILITY_NO_PRIMITIVE_ID=1.
     const char* no_id = std::getenv("VELK_VISIBILITY_NO_PRIMITIVE_ID");
-    const string_view triangle_define = triangle_source == 1u ? string_view("#define VELK_LIST_TRIANGLE 1\n")
-                                      : triangle_source == 2u ? string_view("#define VELK_STRIP_TRIANGLE 1\n")
-                                      : (no_id && no_id[0] == '1') ? string_view("#define VELK_NO_PRIMITIVE_ID 1\n")
-                                                                   : string_view{};
-    if (!triangle_define.empty()) {
-        const size_t version = composed.find(string_view("#version"));
-        const size_t line_end = version != string::npos ? composed.find('\n', version) : string::npos;
-        if (line_end != string::npos) {
-            string with;
-            with.append(string_view(composed.data(), line_end + 1));
-            with.append(triangle_define);
-            with.append(string_view(composed.data() + line_end + 1, composed.size() - line_end - 1));
-            composed = std::move(with);
-        }
-    }
+    const string_view define = source != 0u ? triangle_define(source)
+                             : (no_id && no_id[0] == '1') ? string_view("#define VELK_NO_PRIMITIVE_ID 1\n")
+                                                          : string_view{};
+    composed = with_define(string_view(composed), define);
     // The culling's trace notes fragments where fragment shaders can write buffers
     // (VELK_TRACE_FRAGMENT_GLSL), and the GPU check what they read (VELK_FRAGMENT_CHECK): said
     // after the #version line.
@@ -171,6 +198,8 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     if (const char* marks = std::getenv("VELK_DRAW_MARKERS"); marks && marks[0] == '1') {
         VELK_LOG(I, "draw markers: visibility pipeline %p: %s", static_cast<const void*>(compiled.get()),
                  threshold > 0.f ? "masked" : (discard_src.empty() ? "plain" : "discard"));
+        VELK_LOG(I, "draw markers: visibility pipeline %p takes its triangle from %s", static_cast<const void*>(compiled.get()),
+                 source == 1u ? "corners, three a triangle" : source == 2u ? "corners, a strip" : "gl_PrimitiveID");
     }
     return compiled;
 }
@@ -178,7 +207,8 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
 /// The pipeline the claim's pass over blended surfaces (light_claim_blended_src) draws a blended
 /// batch with: its vertices as its own pass has them, no colour, tested against the visibility
 /// buffer's depth without writing it.
-IGpuPipeline::Ptr resolve_or_compile_blended_claim(IRenderContext& ctx, const IBatch& batch)
+IGpuPipeline::Ptr resolve_or_compile_blended_claim(IRenderContext& ctx, const IBatch& batch,
+                                                   const vector<const IBatch*>& own)
 {
     constexpr uint64_t kBlendedClaimContentTag = 0x426c6e64'436c6d73ULL; // "BlndClms"
     auto material_ptr = batch.material();
@@ -187,11 +217,13 @@ IGpuPipeline::Ptr resolve_or_compile_blended_claim(IRenderContext& ctx, const IB
     if (vsrc.empty()) {
         vsrc = ext::element_vertex_src;
     }
+    const uint8_t source = triangle_source(batch, drawn_by_cluster(batch, own), vsrc);
     PipelineOptions po = batch.pipeline_options();
     po.blend_mode = BlendMode::Opaque;
     po.depth_write = false;
     PipelineContentHasher hasher(kBlendedClaimContentTag);
     hasher.str(vsrc);
+    hasher.byte(source);
     hasher.options(po);
     const uint64_t key = hasher.key();
 
@@ -200,7 +232,8 @@ IGpuPipeline::Ptr resolve_or_compile_blended_claim(IRenderContext& ctx, const IB
     if (auto pipeline = ctx.pipelines().find(cache_key)) {
         return pipeline;
     }
-    return ctx.pipelines().compile_dynamic(light_claim_blended_src, vsrc, key, formats, DepthFormat::Default, po);
+    const string fragment = with_define(light_claim_blended_src, triangle_define(source));
+    return ctx.pipelines().compile_dynamic(string_view(fragment), vsrc, key, formats, DepthFormat::Default, po);
 }
 
 } // namespace
@@ -1382,7 +1415,7 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
                 if (b.pipeline_options().blend_mode == BlendMode::Alpha) {
                     return nullptr;
                 }
-                auto p = resolve_or_compile_visibility(*ctx.render_ctx, b);
+                auto p = resolve_or_compile_visibility(*ctx.render_ctx, b, vs.cut_draw_words.own_clusters);
                 if (!p) return nullptr;
                 IGpuPipeline* raw = p.get();
                 rec.held.push_back(std::move(p));
@@ -2055,7 +2088,7 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
                 // Only clusters of meshes: the quads' instances are not where the claim again
                 // finds a fragment's instance (light_claim_src reads the instance list).
                 if (b.draws_quads() || std::find(own.begin(), own.end(), &b) == own.end()) return nullptr;
-                auto p = resolve_or_compile_blended_claim(*ctx.render_ctx, b);
+                auto p = resolve_or_compile_blended_claim(*ctx.render_ctx, b, own);
                 if (!p) return nullptr;
                 IGpuPipeline* raw = p.get();
                 rec.held.push_back(std::move(p));
@@ -3186,13 +3219,23 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                 if (b.pipeline_options().blend_mode != BlendMode::Alpha) {
                     return nullptr;
                 }
-                // Glass driver: Fresnel-boosted opacity at grazing angles; lit when it can be.
-                auto p = lit ? resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format,
-                                                          string_view(lit_driver),
-                                                          has_area_light ? kTransparentLitAreaContentTag
-                                                                         : kTransparentLitContentTag)
-                             : resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format,
-                                                          transparent_fragment_driver_template, kTransparentEvalContentTag);
+                // Glass driver: Fresnel-boosted opacity at grazing angles; lit when it can be. Lit, it
+                // takes its triangle as visibility does (triangle_source), which picks its variant.
+                IGpuPipeline::Ptr p;
+                if (lit) {
+                    auto material = b.material();
+                    auto* src = material ? interface_cast<IShaderSource>(material.get()) : nullptr;
+                    const string_view vsrc = src ? src->get_source(shader_role::kVertex) : string_view{};
+                    const uint8_t source = triangle_source(b, drawn_by_cluster(b, vs.cut_draw_words.own_clusters), vsrc);
+                    string driver(triangle_define(source));
+                    driver.append(string_view(lit_driver));
+                    const uint64_t tag = (has_area_light ? kTransparentLitAreaContentTag : kTransparentLitContentTag)
+                                       ^ (uint64_t(source) << 48);
+                    p = resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format, string_view(driver), tag);
+                } else {
+                    p = resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format,
+                                                   transparent_fragment_driver_template, kTransparentEvalContentTag);
+                }
                 if (!p) return nullptr;
                 IGpuPipeline* raw = p.get();
                 rec.held.push_back(std::move(p));

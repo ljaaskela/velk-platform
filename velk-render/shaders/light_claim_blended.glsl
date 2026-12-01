@@ -73,7 +73,15 @@ void main()
     // A helper invocation's atomics give nothing back to go by.
     if (gl_HelperInvocation) return;
     VelkDrawData d = velk_draw_data.data[pc.draw_base];
-    g_ids = uvec2(pc.draw_base + 1u, (v_instance << d.triangle_bits) | uint(gl_PrimitiveID));
+    // Its triangle as visibility takes it (VELK_VISIBILITY_PRIMITIVE).
+#if defined(VELK_LIST_TRIANGLE)
+    uint triangle = v_triangle / 3u;
+#elif defined(VELK_STRIP_TRIANGLE)
+    uint triangle = v_triangle;
+#else
+    uint triangle = uint(gl_PrimitiveID);
+#endif
+    g_ids = uvec2(pc.draw_base + 1u, (v_instance << d.triangle_bits) | triangle);
     uint record = velk_ids_record(d, g_ids);
     if (record == VELK_NO_RECORD) return;
     velk_fragment_triangle(d, g_ids, v_rel_pos, g_weights, g_longest);
