@@ -40,6 +40,9 @@ struct TransparentLitPushC
 };
 inline constexpr uint32_t kTransparentLitPushBytes = 10 * sizeof(uint32_t);
 
+/// ViewState::light_changes_frame of a view that has made no change list yet.
+inline constexpr uint64_t kNoLightChangesFrame = ~0ull;
+
 /**
  * @brief Deferred shading path: visibility buffer + material resolve +
  *        compute lighting + blit.
@@ -159,9 +162,10 @@ public:
         /// which all the probes' cells take new rays again (kProbeCellWoken).
         bool lights_moved = false;
         bool light_changes_all = false;
-        /// The frame the change list was last made for, 0 for none: a view left out of frames
-        /// between missed what moved in them, so its next list says everything changed.
-        uint64_t light_changes_frame = 0;
+        /// The frame the change list was last made for, kNoLightChangesFrame for none: a view
+        /// that made none for frames between missed what moved in them, so its next list says
+        /// everything changed.
+        uint64_t light_changes_frame = kNoLightChangesFrame;
         /// Whether a moving directional light with a map was listed: its bounce changes everywhere.
         bool light_changes_sun = false;
         /// What a directional light's cascades hold this frame, from and to along the view, and the

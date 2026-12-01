@@ -1680,10 +1680,9 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
 {
     const LightPool& pool = vs.light_pool;
     const vector<uint32_t>& cuts = vs.instance_cull.ray_top_cuts;
-    // What moved comes a frame at a time (render_view.bvh.changed): frames this view was left out
-    // of went by unseen, so after any, everything is taken as changed.
-    const bool missed = vs.light_changes_frame != 0 && vs.light_changes_frame + 1u < ctx.present_counter;
-    vs.light_changes_frame = ctx.present_counter;
+    // What moved comes a frame at a time (render_view.bvh.changed): frames this view made no list
+    // for went by unseen, so after any, everything is taken as changed.
+    const bool missed = vs.light_changes_frame != kNoLightChangesFrame && vs.light_changes_frame + 1u < ctx.present_counter;
     vs.lights_moved = false;
     vs.light_changes_all = false;
     vs.light_changes_sun = false;
@@ -1697,6 +1696,8 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     auto arena = light_arena(ctx);
     IGpuBuffer* arena_buffer = ctx.resources->shared_buffer(IRenderBackend::kGlobalCulling);
     if (!arena || !arena_buffer) return;
+    // From here this frame's list is made, changes or none.
+    vs.light_changes_frame = ctx.present_counter;
 
     vector<uint32_t> words(kLightChangeHeaderWords, 0u);
     uint32_t count = 0;
