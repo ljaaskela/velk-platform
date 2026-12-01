@@ -11,6 +11,9 @@ namespace velk::ext {
 #define VELK_ELEMENT_VERTEX_BODY R"(
 #ifndef VELK_VERTEX_FN
 #define VELK_VERTEX_FN velk_default_varyings
+#define VELK_VERTEX_OWN_POSITIONS true
+#else
+#define VELK_VERTEX_OWN_POSITIONS false
 #endif
 
 VELK_DRAW_DATA(root)
@@ -20,8 +23,15 @@ VELK_VARYINGS_OUT
 void main()
 {
     GlobalData globals = velk_global_data(root);
-    VelkVaryings s = VELK_VERTEX_FN(velk_vertex3d(root), velk_draw_instance(velk_draw(root), velk_instance_slot(root)), globals);
+    VelkVertex3D vertex = velk_vertex3d(root);
+    VelkVaryings s = VELK_VERTEX_FN(vertex, velk_draw_instance(velk_draw(root), velk_instance_slot(root)), globals);
     gl_Position = globals.view_projection * vec4(s.rel_pos, 1.0);
+#ifdef VELK_VERTEX_CHECK
+    if (!velk_vertex_sane(root.draw_base, uint(gl_InstanceIndex), vertex.position, gl_Position, VELK_VERTEX_OWN_POSITIONS)) {
+        // Beyond the far plane, finite: its triangles are clipped where they reach it.
+        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    }
+#endif
 
     v_color        = s.color * velk_vertex_color(root);
     v_local_uv     = s.local_uv;

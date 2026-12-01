@@ -585,6 +585,7 @@ R"(
 #define VELK_CHECK_SLOT 16u           // an instance past the instance arena; the draw's instances base, slot
 #define VELK_CHECK_STREAM_WORD 17u    // a vertex's second uv or colour word past the mesh words; draw, cluster
 #define VELK_CHECK_QUAD 18u           // a quad's words past the culling arena; the draw's instances base, slot
+#define VELK_CHECK_POSITION 19u       // a vertex out of its cluster's sphere, or not finite (dropped); draw, cluster
 // Fragment sites, with VELK_FRAGMENT_CHECK:
 #define VELK_CHECK_FRAGMENT_DRAW 20u  // a draw record past the draw data; 0, 0
 #define VELK_CHECK_MATERIAL 21u       // a material record's first word past the material arena; draw, material id
@@ -730,6 +731,26 @@ uint velk_checked_slot(uint draw_base, uint instance)
     velk_vertex_check(draw_base, VELK_CHECK_VISIBLE, d.visible_base + instance, uint(velk_culling.data.length()), draw_base,
                       instance);
     return velk_culling.data[d.visible_base + instance];
+}
+
+// Whether a vertex may be drawn: its clip position finite, and, for a cluster with a run of
+// vertices of its own, its position `local` (as read, before the vertex function) in the
+// cluster's own sphere, which was made from those same positions. Notes it at
+// VELK_CHECK_POSITION otherwise; the caller then drops the vertex, so that the frame lives to
+// report it.
+bool velk_vertex_sane(uint draw_base, uint instance, vec3 local, vec4 clip, bool own_positions)
+{
+    bool sane = !any(isnan(clip)) && !any(isinf(clip));
+    uint cluster = velk_checked_cluster(draw_base, instance);
+    if (own_positions && cluster != VELK_NO_CLUSTER && velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTICES] != 0u) {
+        uint s = cluster + VELK_LOD_CLUSTER_OWN_SPHERE;
+        vec3 center = vec3(uintBitsToFloat(velk_culling.data[s]), uintBitsToFloat(velk_culling.data[s + 1u]),
+                           uintBitsToFloat(velk_culling.data[s + 2u]));
+        float radius = uintBitsToFloat(velk_culling.data[s + 3u]);
+        sane = sane && length(local - center) <= radius * 1.01 + 1e-4 * max(1.0, length(center));
+    }
+    velk_vertex_check(draw_base, VELK_CHECK_POSITION, sane ? 0u : 1u, 1u, draw_base, cluster);
+    return sane;
 }
 #endif
 
