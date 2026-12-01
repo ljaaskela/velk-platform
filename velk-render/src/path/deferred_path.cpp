@@ -87,9 +87,18 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
                                 ? mat->get_discard_threshold()
                                 : 0.f;
 
-    // Drawn by cluster: without indices, its triangle from its vertices (VELK_CLUSTER_TRIANGLE).
+    // Drawn without indices, as every cluster draw is, its triangle comes from its vertices
+    // (VELK_VISIBILITY_PRIMITIVE): three corners a triangle in a list, one a triangle in a strip.
+    // Drawn with indices, from gl_PrimitiveID.
     InstanceCullInfo cull_info{};
     const bool by_cluster = batch.get_instance_cull(cull_info) && cull_info.cluster_count != 0;
+    const auto primitive = batch.primitive();
+    const bool unindexed = by_cluster || (primitive && primitive->get_index_count() == 0);
+    const bool strip = !by_cluster && primitive && primitive->get_topology() == MeshTopology::TriangleStrip;
+    // Only a vertex shader made from the element vertex body passes its corner on (v_triangle,
+    // which the body marks with VELK_PASSES_CORNER); any other leaves the triangle to gl_PrimitiveID.
+    const bool passes_corner = vsrc.find(string_view("VELK_PASSES_CORNER")) != string_view::npos;
+    const uint8_t triangle_source = !unindexed || !passes_corner ? 0u : strip ? 2u : 1u;
 
     PipelineOptions po = batch.pipeline_options();
     po.blend_mode = BlendMode::Opaque;
@@ -97,7 +106,7 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     hasher.str(vsrc);
     hasher.str(discard_src);
     hasher.f32(threshold);
-    hasher.byte(by_cluster ? 1u : 0u);
+    hasher.byte(triangle_source);
     if (threshold > 0.f) {
         hasher.str(eval_src);
         hasher.str(eval_fn);
@@ -122,10 +131,11 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     } else {
         composed.append(discard_src);
     }
-    // Where its triangle comes from (VELK_VISIBILITY_PRIMITIVE): its vertices, drawn by cluster;
-    // or nowhere, with VELK_VISIBILITY_NO_PRIMITIVE_ID=1.
+    // Where its triangle comes from (VELK_VISIBILITY_PRIMITIVE), see triangle_source; or nowhere,
+    // with VELK_VISIBILITY_NO_PRIMITIVE_ID=1.
     const char* no_id = std::getenv("VELK_VISIBILITY_NO_PRIMITIVE_ID");
-    const string_view triangle_define = by_cluster ? string_view("#define VELK_CLUSTER_TRIANGLE 1\n")
+    const string_view triangle_define = triangle_source == 1u ? string_view("#define VELK_LIST_TRIANGLE 1\n")
+                                      : triangle_source == 2u ? string_view("#define VELK_STRIP_TRIANGLE 1\n")
                                       : (no_id && no_id[0] == '1') ? string_view("#define VELK_NO_PRIMITIVE_ID 1\n")
                                                                    : string_view{};
     if (!triangle_define.empty()) {

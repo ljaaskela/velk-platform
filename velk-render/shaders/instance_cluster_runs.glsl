@@ -75,16 +75,6 @@ void main()
         }
         first += count;
     }
-    // The slots past the commands written draw nothing, for a draw of every slot without a count.
-    uint slots = velk_culling.data[entry + VELK_CLUSTER_ENTRY_CLUSTERS];
-    for (uint k = draws; k < slots; ++k) {
-        uint command = commands + k * 5u;
-        velk_culling.data[command + 0u] = 0u;
-        velk_culling.data[command + 1u] = 0u;
-        velk_culling.data[command + 2u] = 0u;
-        velk_culling.data[command + 3u] = 0u;
-        velk_culling.data[command + 4u] = 0u;
-    }
     if (pc.second_phase != 0u) {
         velk_culling.data[entry + VELK_CLUSTER_ENTRY_SECOND_DRAWS] = draws;
     } else {

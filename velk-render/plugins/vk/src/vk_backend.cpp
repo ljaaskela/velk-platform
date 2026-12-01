@@ -2766,10 +2766,6 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
             }
         }
     }
-    // VELK_NO_INDIRECT_COUNT=1: every command slot is drawn without a count (the slots past the
-    // count hold no instances), to tell a fault of count-indirect draws from others.
-    const char* no_count_env = std::getenv("VELK_NO_INDIRECT_COUNT");
-    const bool no_indirect_count = no_count_env && no_count_env[0] == '1';
     // What this loop has bound in @p cb; nothing is assumed of what was bound before it.
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     VkBuffer bound_index_buffer = VK_NULL_HANDLE;
@@ -2830,16 +2826,10 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
                 bound_index_buffer = ibo_vk;
                 bound_index_offset = call.index_buffer_offset;
             }
-            if (no_indirect_count) {
-                vkCmdDrawIndexedIndirect(cb, args_vk, call.args_buffer_offset, call.max_draw_count, call.args_stride);
-            } else {
-                vkCmdDrawIndexedIndirectCount(cb,
-                                              args_vk, call.args_buffer_offset,
-                                              count_vk, call.count_buffer_offset,
-                                              call.max_draw_count, call.args_stride);
-            }
-        } else if (no_indirect_count) {
-            vkCmdDrawIndirect(cb, args_vk, call.args_buffer_offset, call.max_draw_count, call.args_stride);
+            vkCmdDrawIndexedIndirectCount(cb,
+                                          args_vk, call.args_buffer_offset,
+                                          count_vk, call.count_buffer_offset,
+                                          call.max_draw_count, call.args_stride);
         } else {
             vkCmdDrawIndirectCount(cb,
                                    args_vk, call.args_buffer_offset,

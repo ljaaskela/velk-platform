@@ -9,6 +9,7 @@ namespace velk::ext {
 #define VELK_ELEMENT_VERTEX_HEADER "#version 450\n#include \"velk.glsl\"\n#include \"velk-ui.glsl\"\n"
 
 #define VELK_ELEMENT_VERTEX_BODY R"(
+// VELK_PASSES_CORNER: this body writes v_triangle, which the visibility pipeline looks for.
 #ifndef VELK_VERTEX_FN
 #define VELK_VERTEX_FN velk_default_varyings
 #define VELK_VERTEX_OWN_POSITIONS true
@@ -42,8 +43,8 @@ void main()
     v_uv1          = velk_uv1(root);
     v_world_tangent = s.world_tangent;
     v_instance      = uint(gl_InstanceIndex);
-    // Drawn by cluster, without indices: three corners a triangle.
-    v_triangle      = uint(gl_VertexIndex) / 3u;
+    // Its corner, drawn without indices; a triangle's flat value is its first corner's.
+    v_triangle      = uint(gl_VertexIndex);
 }
 )"
 

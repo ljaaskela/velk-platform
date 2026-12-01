@@ -391,7 +391,7 @@ VelkVertex3D velk_unpack_vertex3d(uint base)
 // A draw by cluster reads the vertices and second uvs of the cluster this instance of the
 // command draws, which its indices count from: see velk_cluster_vertex_word. It draws without
 // indices, three corners a triangle, and takes each corner's index from the cluster's indices
-// itself (velk_vertex_id), so that its triangle is its corner over three (v_triangle).
+// itself (velk_vertex_id), so that its triangle is its first corner over three (v_triangle).
 //
 // With VELK_VERTEX_CHECK defined (the GPU check, VELK_GPU_CHECK=1), each read is checked first
 // (velk_vertex_check below).
@@ -933,12 +933,14 @@ R"(
     layout(location = 0) out uvec2 g_visibility; \
     layout(location = 1) out float g_depth;
 
-// The triangle a visibility fragment is of. A cluster draw (VELK_CLUSTER_TRIANGLE) draws without
-// indices, three corners a triangle, and its vertices pass their triangle on (v_triangle), so
-// that the fragment needs no gl_PrimitiveID. VELK_NO_PRIMITIVE_ID
-// (VELK_VISIBILITY_NO_PRIMITIVE_ID=1) writes 0 instead, which draws wrong, to tell a fault that
-// needs gl_PrimitiveID from others.
-#if defined(VELK_CLUSTER_TRIANGLE)
+// The triangle a visibility fragment is of, from the first corner of its triangle (v_triangle)
+// where the draw has no indices, so that the fragment needs no gl_PrimitiveID: a list, as every
+// cluster draw is (VELK_LIST_TRIANGLE), has three corners a triangle, a strip (VELK_STRIP_TRIANGLE) starts
+// triangle i at corner i. VELK_NO_PRIMITIVE_ID (VELK_VISIBILITY_NO_PRIMITIVE_ID=1) writes 0
+// instead, which draws wrong, to tell a fault that needs gl_PrimitiveID from others.
+#if defined(VELK_LIST_TRIANGLE)
+#define VELK_VISIBILITY_PRIMITIVE (v_triangle / 3u)
+#elif defined(VELK_STRIP_TRIANGLE)
 #define VELK_VISIBILITY_PRIMITIVE v_triangle
 #elif defined(VELK_NO_PRIMITIVE_ID)
 #define VELK_VISIBILITY_PRIMITIVE 0u
