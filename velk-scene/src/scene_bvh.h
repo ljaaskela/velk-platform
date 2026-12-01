@@ -108,6 +108,10 @@ public:
 
     void invalidate() override { needs_full_build_ = true; }
 
+    /// Takes a scene update for a frame the tree is not used in. The removed elements leave it at
+    /// once, while @p state still holds them; any other change makes the next update() a full build.
+    void skip_update(const SceneState& state);
+
 private:
     static constexpr uint32_t kUnplaced = 0xFFFFFFFFu;
     static constexpr uint32_t kDynamic = 0xFFFFFFFEu;
@@ -137,7 +141,7 @@ private:
             uint32_t shape_count = 0;
             BvhItemBounds bounds{};
         };
-        IInstancedMeshInternal* visual = nullptr;
+        IInstancedMeshInternal::Ptr visual;  ///< Held, so the group never outlives it.
         uint32_t id = kUnplaced;  ///< Its index in groups_, which its members carry.
         mat4 world{};
         vector<RtShape> shapes;  ///< All meshes' runs, kept to tell when they change.
@@ -261,7 +265,9 @@ private:
     void update_element(IElement* element, const EmitContext& emit);
     void remove_element(IElement* element);
     /// Brings @p element's instance group up to date with its visual.
-    void update_instances(IElement* element, IInstancedMeshInternal& visual, const EmitContext& emit);
+    void update_instances(IElement* element, const IInstancedMeshInternal::Ptr& held, const EmitContext& emit);
+    /// Takes @p element's instance group out of the tree, if it has one.
+    void drop_group(IElement* element);
     /// Takes every instance of @p group out of the partitions.
     void remove_group_members(InstanceGroup& group);
     /// Places every live instance of @p group in the partitions: a few by insertion, many cut

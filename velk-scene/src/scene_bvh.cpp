@@ -1162,8 +1162,9 @@ void SceneBvh::place_group(InstanceGroup& group)
     group.slot_table_dirty = true;
 }
 
-void SceneBvh::update_instances(IElement* element, IInstancedMeshInternal& visual, const EmitContext& emit)
+void SceneBvh::update_instances(IElement* element, const IInstancedMeshInternal::Ptr& held, const EmitContext& emit)
 {
+    IInstancedMeshInternal& visual = *held;
     auto element_state = read_state<IElement>(element);
     if (!element_state) {
         return;
@@ -1206,8 +1207,8 @@ void SceneBvh::update_instances(IElement* element, IInstancedMeshInternal& visua
     }
 
     auto& group = instance_groups_[element];
-    const bool new_group = group.visual == nullptr;
-    group.visual = &visual;
+    const bool new_group = !group.visual;
+    group.visual = held;
     if (new_group) {
         // An id its members carry: the first free one not freed in this update.
         uint32_t id = 0;
@@ -1382,8 +1383,14 @@ void SceneBvh::update_instances(IElement* element, IInstancedMeshInternal& visua
 
 void SceneBvh::update_element(IElement* element, const EmitContext& emit)
 {
-    if (auto instanced = ::velk::find_attachment<IInstancedMeshInternal>(element)) {
-        update_instances(element, *instanced, emit);
+    auto instanced = ::velk::find_attachment<IInstancedMeshInternal>(element);
+    // An element whose instanced visual was taken away or replaced leaves its old group first.
+    auto group = instance_groups_.find(element);
+    if (group != instance_groups_.end() && group->second.visual != instanced) {
+        drop_group(element);
+    }
+    if (instanced) {
+        update_instances(element, instanced, emit);
         return;
     }
 
@@ -1676,6 +1683,12 @@ void SceneBvh::remove_element(IElement* element)
         }
         element_records_.erase(found);
     }
+    drop_group(element);
+    unresolved_.erase(std::remove(unresolved_.begin(), unresolved_.end(), element), unresolved_.end());
+}
+
+void SceneBvh::drop_group(IElement* element)
+{
     auto group = instance_groups_.find(element);
     if (group != instance_groups_.end()) {
         clear_object_transforms(group->second.object_base, group->second.object_count);
@@ -1688,7 +1701,6 @@ void SceneBvh::remove_element(IElement* element)
         }
         instance_groups_.erase(group);
     }
-    unresolved_.erase(std::remove(unresolved_.begin(), unresolved_.end(), element), unresolved_.end());
 }
 
 void SceneBvh::promote(uint32_t member)
@@ -2028,6 +2040,16 @@ void SceneBvh::full_build(IScene* scene, const EmitContext& emit)
     needs_full_build_ = false;
 }
 
+void SceneBvh::skip_update(const SceneState& state)
+{
+    for (const auto& removed : state.removed_list) {
+        remove_element(removed.get());
+    }
+    if (!state.removed_list.empty() || !state.redraw_list.empty() || state.flags != DirtyFlags::None) {
+        needs_full_build_ = true;
+    }
+}
+
 void SceneBvh::update(const SceneState& state, FrameContext& ctx)
 {
     VELK_PERF_SCOPE("renderer.bvh_rebuild");
@@ -2063,6 +2085,7 @@ void SceneBvh::update(const SceneState& state, FrameContext& ctx)
             for (size_t i = 0; i < state.redraw_list.size(); ++i) {
                 IElement* element = state.redraw_list[i];
                 if (element_records_.find(element) == element_records_.end()
+                    && instance_groups_.find(element) == instance_groups_.end()
                     && !::velk::has_attachment<IVisual>(element)) {
                     continue;
                 }

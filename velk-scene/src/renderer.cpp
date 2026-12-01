@@ -1015,11 +1015,6 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
                 }
                 ctx.view_camera_trait = nullptr;
             }
-            if (!traced) {
-                continue;
-            }
-
-            impl::SceneBvh* bvh = nullptr;
             auto* root = interface_cast<IObjectStorage>(scene->root().get());
             if (!root) {
                 continue;
@@ -1034,6 +1029,15 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
                     cit = scene_bvh_cache_.end();
                 }
             }
+            if (!traced) {
+                // Its tree, if it has one, takes the removals while this state still holds them.
+                if (cit != scene_bvh_cache_.end()) {
+                    cit->second.bvh->skip_update(state);
+                }
+                continue;
+            }
+
+            impl::SceneBvh* bvh = nullptr;
             if (cit != scene_bvh_cache_.end()) {
                 bvh = cit->second.bvh;
             } else {
@@ -1055,6 +1059,9 @@ void Renderer::build_frame_passes(const FrameDesc& desc,
             // Where each view is, and how many pixels a unit covers at a unit from it.
             vector<impl::SceneBvh::ViewPoint> view_points;
             for (const auto& view_slot : views_) {
+                if (interface_cast<IScene>(view_slot.camera_element->get_scene()) != scene) {
+                    continue;
+                }
                 auto camera_state = read_state<IElement>(view_slot.camera_element);
                 auto camera = ::velk::find_attachment<ICamera>(view_slot.camera_element);
                 if (!camera_state || !camera || !view_slot.entry) {
