@@ -195,14 +195,37 @@ void main()
         g_light_codes_first = VELK_LIGHT_NONE;
         g_light_pending_slots = 0u;
 #endif
+#if defined(VELK_LIGHTING_SKIP_DIRECT) || defined(VELK_LIGHTING_SKIP_POINTS)
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
+            point_lights[k] = VELK_LIGHT_NONE;
+            point_through[k] = 0.0;
+        }
+#ifdef VELK_LIGHTING_SKIP_POINTS
+        // In place of the points' slots: the scene's first lights, all of each getting through, so
+        // that the lights are evaluated as the points' slots have them, without reading the points.
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS && k < pc.light_count; ++k) {
+            point_lights[k] = k;
+            point_through[k] = 1.0;
+        }
+        points = true;
+#endif
+        if (false) {
+#else
         if (pc.spare3 != VELK_LIGHT_NONE) {
+#endif
             points = velk_light_direct(pc.spare3, velk_pixel_ids(pc.spare4, pc.spare2, coord),
                                        velk_pixel_weights(pc.spare4, pc.spare2, coord), world_pos, position.w,
                                        uintBitsToFloat(pc.spare5), point_lights, point_through, radiance, radiance_dir);
         }
-#ifdef VELK_LIGHT_MAPS
+        // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
+        // each light their softening spread over its penumbra, in place of what the points keep,
+        // and the slots they set, which a moving light's map below need not be read for.
+        uint shadow_base = floatBitsToUint(pc.cam_pos.w);
+        uint softened = points && shadow_base != 0u ? velk_shadow_apply(shadow_base - 1u, coord, point_lights, point_through) : 0u;
+#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS)
         // A moving light's shadow map in place of its points: while it moves, then where its
-        // points have not traced it yet, before the soft shadows spread what the maps found.
+        // points have not traced it yet; not where the soft shadows already spread what the maps
+        // found over its penumbra.
         for (uint k = 0u; k < VELK_LIGHT_SLOTS && points; ++k) {
             uint i = point_lights[k];
             if (i == VELK_LIGHT_NONE || i >= pc.light_count) continue;
@@ -214,6 +237,7 @@ void main()
             bool pending = s < VELK_LIGHT_SLOTS && (g_light_pending_slots & (1u << s)) != 0u;
             if (!velk_light_map_used(map, pending)) continue;
             if (pending) velk_light_map_count_pending(map);
+            if ((softened & (1u << k)) != 0u) continue;
             uint code;
             float mapped = velk_light_map_through(i, map, world_pos, N, code);
             if (mapped >= 0.0) point_through[k] = mapped;
@@ -221,10 +245,6 @@ void main()
 #endif
         // Counted, for the log: a lit pixel whose light is not traced yet.
         if (!points && pc.spare3 != VELK_LIGHT_NONE) atomicAdd(velk_light.data[pc.spare3 + VELK_POOL_UNTRACED_PIXELS], 1u);
-        // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
-        // each light their softening spread over its penumbra, in place of what the points keep.
-        uint shadow_base = floatBitsToUint(pc.cam_pos.w);
-        if (points && shadow_base != 0u) velk_shadow_apply(shadow_base - 1u, coord, point_lights, point_through);
 #ifdef VELK_LIGHT_CODES
         // For the log, while VELK_LIGHT_READ is set: this pixel's lights that bring it light and
         // whose points have not traced them yet, or a change made stale; before its points are
@@ -253,9 +273,16 @@ void main()
         vec3 highlights;
         vec3 area_irr;
         vec3 area_spec;
+#ifdef VELK_LIGHTING_SKIP_DIRECT
+        direct = vec3(0.0);
+        highlights = vec3(0.0);
+        area_irr = vec3(0.0);
+        area_spec = vec3(0.0);
+#else
         velk_surface_lights(points, point_lights, point_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
                             highlights, area_irr, area_spec);
-#ifdef VELK_LIGHT_MAPS
+#endif
+#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS)
         // A moving light the pixel's record does not keep (it came into reach as it moved, or its
         // slots are full): by its map alone.
         for (uint m = 0u; m < velk_light_map_lights() && points; ++m) {
@@ -279,9 +306,15 @@ void main()
         // Env lighting: single-sample approximation. Diffuse reads along N with a deep LOD
         // so it reads roughly the irradiance average; specular reads the mirror reflection
         // with LOD scaled by roughness as a cheap GGX-prefilter stand-in.
+#ifdef VELK_LIGHTING_SKIP_ENV
+        float env_max_lod = 0.0;
+        vec3 env_diffuse = vec3(0.0);
+        vec3 env_specular = vec3(0.0);
+#else
         float env_max_lod = float(textureQueryLevels(velk_textures[nonuniformEXT(pc.env_texture_id)])) - 1.0;
         vec3 env_diffuse = env_miss_color_lod(N, env_max_lod);
         vec3 env_specular = env_miss_color_lod(reflect(-V, N), roughness * env_max_lod);
+#endif
 
         // Light from other surfaces and the sky: the screen probes around it, as far as they are
         // sure, and for the rest what its record keeps of its pixels' indirect light, or the
@@ -291,7 +324,15 @@ void main()
         vec3 probe_specular;
         float match;
         float sure;
+#ifdef VELK_LIGHTING_SKIP_PROBES
+        indirect = vec3(0.0);
+        probe_specular = vec3(0.0);
+        match = 0.0;
+        sure = 0.0;
+        bool probed = false;
+#else
         bool probed = velk_probe_indirect(coord, world_pos, N, reflect(-V, N), indirect, probe_specular, match, sure);
+#endif
         // A pixel in 16 each frame, a 4 by 4 pattern that moves every frame, that the probes are
         // sure of keeps its record's indirect light (below).
         bool keeps = probed && sure >= 1.0 && radiance != VELK_LIGHT_NONE
@@ -341,7 +382,11 @@ void main()
         }
 
         // A thin sheet passing light through: that share of its diffuse light from its other side.
+#ifdef VELK_LIGHTING_SKIP_TRANSMISSION
+        if (false) {
+#else
         if (transmission > 0.0) {
+#endif
             vec3 back;
             vec3 back_specular;
             float back_match;

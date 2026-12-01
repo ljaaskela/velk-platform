@@ -49,6 +49,16 @@ bool velk_light_direct(uint pool, uvec2 ids, vec3 b, vec3 at, float tri_size, fl
                            sums);
     } else {
         uint value = velk_light.data[record_light + VELK_RECORD_LIGHT_VALUE];
+#ifdef VELK_LIGHTING_SKIP_RECORD
+        // VELK_LIGHTING_SKIP=record (debug, the lighting's own build): what is read up to here
+        // only, the scene's first lights in the slots; the value read kept in what gets through by
+        // a part in ten million, so that the reads stay.
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS && k < pc.light_count; ++k) {
+            lights[k] = k;
+            through[k] = 1.0 - float(value & 1u) * 1e-7;
+        }
+        return true;
+#endif
         if (value >= VELK_LIGHT_PENDING) return false;
         ElementInstance inst = velk_instances.data[d.instances_base + velk_ids_slot(d, ids)];
         if (value >= VELK_LIGHT_ONE_VALUE) {

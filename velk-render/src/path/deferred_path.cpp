@@ -482,9 +482,32 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     if (term_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_TERM_DIRECT\n"));
     if (term_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_TERM_INDIRECT\n"));
     if (term_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_TERM_REFLECT\n"));
+    // VELK_LIGHTING_SKIP=probes, transmission, direct, maps, env, points, record or walk (debug):
+    // that part of the lighting left out, to tell what it costs; points: the lights evaluated in
+    // the slots the points would fill, without reading the points; record: the points read up to
+    // the pixel's record's light only; walk: up to the way down its pieces, not its points.
+    const char* skip = std::getenv("VELK_LIGHTING_SKIP");
+    const string_view skip_name = skip ? string_view(skip, std::strlen(skip)) : string_view{};
+    const uint64_t skip_tag = skip_name == string_view("probes")         ? 1ull
+                            : skip_name == string_view("transmission") ? 2ull
+                            : skip_name == string_view("direct")       ? 3ull
+                            : skip_name == string_view("maps")         ? 4ull
+                            : skip_name == string_view("env")          ? 5ull
+                            : skip_name == string_view("points")       ? 6ull
+                            : skip_name == string_view("record")       ? 7ull
+                            : skip_name == string_view("walk")         ? 8ull
+                                                                       : 0ull;
+    if (skip_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_SKIP_PROBES\n"));
+    if (skip_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_SKIP_TRANSMISSION\n"));
+    if (skip_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_SKIP_DIRECT\n"));
+    if (skip_tag == 4ull) head.append(string_view("#define VELK_LIGHTING_SKIP_MAPS\n"));
+    if (skip_tag == 5ull) head.append(string_view("#define VELK_LIGHTING_SKIP_ENV\n"));
+    if (skip_tag == 6ull) head.append(string_view("#define VELK_LIGHTING_SKIP_POINTS\n"));
+    if (skip_tag == 7ull) head.append(string_view("#define VELK_LIGHTING_SKIP_RECORD\n"));
+    if (skip_tag == 8ull) head.append(string_view("#define VELK_LIGHTING_SKIP_WALK\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
     const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull)
-                       ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40);
+                       ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40) ^ (skip_tag << 44);
     return compose_deferred_compute_pipeline(ctx, string_view(head), tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 

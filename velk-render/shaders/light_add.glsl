@@ -209,7 +209,18 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         uint root = velk_light.data[velk_light_root_word(pool, first, r.slot)];
         float tri_px = tri_size * px_per_world;
         VelkPieceWay way = velk_piece_way(pool, root, b, tri_px, r, r.size * px_per_world, VELK_LIGHT_PIXELS);
-        if (velk_way_cell(pool, first, corners, way, true) == 1u) velk_way_stop_at_coarse(way);
+        uint cell = velk_way_cell(pool, first, corners, way, true);
+#ifdef VELK_LIGHTING_SKIP_WALK
+        // VELK_LIGHTING_SKIP=walk (debug, the lighting's own build): the way down only, not the
+        // points it reads; the scene's first lights in the slots, the piece reached kept in what
+        // gets through by a part in ten million, so that the walk stays.
+        for (uint s = 0u; s < VELK_LIGHT_SLOTS && s < pc.light_count; ++s) {
+            lights[s] = s;
+            sums[s] = vec2(1.0, 1.0 - float((way.piece ^ cell) & 1u) * 1e-7);
+        }
+        return true;
+#endif
+        if (cell == 1u) velk_way_stop_at_coarse(way);
         uint coarse = velk_light.data[first + VELK_PAGE_COARSE];
         bool coarse_known = coarse >= VELK_LIGHT_ONE_VALUE && coarse < VELK_LIGHT_PENDING && (coarse & VELK_LIGHT_ONE_TRACED) != 0u;
         float base[VELK_LIGHT_SLOTS];
