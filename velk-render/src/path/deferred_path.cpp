@@ -1680,6 +1680,10 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
 {
     const LightPool& pool = vs.light_pool;
     const vector<uint32_t>& cuts = vs.instance_cull.ray_top_cuts;
+    // What moved comes a frame at a time (render_view.bvh.changed): frames this view was left out
+    // of went by unseen, so after any, everything is taken as changed.
+    const bool missed = vs.light_changes_frame != 0 && vs.light_changes_frame + 1u < ctx.present_counter;
+    vs.light_changes_frame = ctx.present_counter;
     vs.lights_moved = false;
     vs.light_changes_all = false;
     vs.light_changes_sun = false;
@@ -1696,7 +1700,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
 
     vector<uint32_t> words(kLightChangeHeaderWords, 0u);
     uint32_t count = 0;
-    bool all = render_view.bvh.changed_all;
+    bool all = render_view.bvh.changed_all || missed;
     const auto add = [&](const float lo[3], const float hi[3], uint32_t light, uint32_t wakes) {
         uint32_t change[kLightChangeWords] = {};
         std::memcpy(change + kChangeMin, lo, sizeof(float) * 3);
