@@ -459,8 +459,10 @@ int main(int argc, char* argv[])
 
     size_t built_index = static_cast<size_t>(-1);
     inspect::BuiltScene built;
-    const auto show_scene = [&](size_t index) {
-        if (built_index == index) return;
+    // With @p eager, the scene as its reference builder makes it (ViewSpec::eager), built anew, and
+    // made again by the next call without.
+    const auto show_scene = [&](size_t index, bool eager_build = false) {
+        if (built_index == index && !eager_build) return;
         auto next_scene = velk::create_scene();
         next_scene.set_geometry(velk::aabb::from_size({static_cast<float>(wc.width), static_cast<float>(wc.height)}));
         auto next_root = velk::create_element();
@@ -469,7 +471,7 @@ int main(int argc, char* argv[])
         // VELK_INSPECT_EAGER=1 (debug): the scene as its reference is built (SceneSpec::build_reference),
         // drawn as usual: what a scene giving its data later should look like once it has.
         const char* eager = std::getenv("VELK_INSPECT_EAGER");
-        const bool as_reference = mode == Mode::Reference || (eager && eager[0] == '1');
+        const bool as_reference = mode == Mode::Reference || eager_build || (eager && eager[0] == '1');
         built = inspect::build_scene(specs[index], next_scene, next_root, ctx, next_camera.camera, as_reference);
         // A run without a window captures the view= asked for.
         if (!interactive) next_camera.camera.set_debug_view(kViews[start_view].view);
@@ -479,7 +481,7 @@ int main(int argc, char* argv[])
         scene = next_scene;
         root = next_root;
         main_camera = next_camera;
-        built_index = index;
+        built_index = eager_build ? static_cast<size_t>(-2) : index;
     };
 
     if (!interactive) {
@@ -1032,6 +1034,32 @@ int main(int argc, char* argv[])
                         line(buf);
                         count(verdict);
                     }
+                }
+                // Against the scene its reference builder makes, drawn the same way, from the same
+                // place and over as many frames (ViewSpec::eager): the same picture once its data
+                // has come, without the gap to the traced reference.
+                if (view.eager && view.move_frames == 0 && view.glide_frames == 0) {
+                    show_scene(job.scene, true);
+                    place_camera(main_camera, view.place);
+                    for (long f = 0; f < settle_from + settle_frames + kMeasureFrames; ++f) {
+                        inspect::place_movers(built, f);
+                        if (!frame()) return 1;
+                    }
+                    inspect::Image eager_last;
+                    if (!grab(eager_last)) return 1;
+                    inspect::save_png(*writer, eager_last, run_path(spec, view, "_eager.png"));
+                    const inspect::Image eager_still = inspect::downscale(eager_last, kCompareScale);
+                    const inspect::Difference d = inspect::compare(still, eager_still, tile);
+                    inspect::save_png(*writer, inspect::difference_map(still, eager_still), run_path(spec, view, "_eager_diff.png"));
+                    char eager_name[64];
+                    std::snprintf(eager_name, sizeof(eager_name), "%s eager", name);
+                    char verdict[160];
+                    verdict_of(d, "", verdict, sizeof(verdict));
+                    std::snprintf(buf, sizeof(buf), "%-24s %7.4f %7.4f %7.4f  against the scene with its data from the start  %s",
+                                  eager_name, static_cast<double>(d.mean), static_cast<double>(d.p95),
+                                  static_cast<double>(d.worst_tile), verdict);
+                    line(buf);
+                    count(verdict);
                 }
                 if (view.move_frames <= 0) {
                     run_times.push_back(std::move(times));

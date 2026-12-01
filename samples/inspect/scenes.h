@@ -42,6 +42,10 @@ struct ViewSpec
     /// `move_to`, eased in and out, a small step every frame, as an application moves its camera;
     /// what the scene moves moves over the same frames. 0 for none.
     int glide_frames = 0;
+    /// Whether verify also judges the view against the scene its reference builder makes, drawn
+    /// the same way and from the same frames: for a scene that gives its data later, what it
+    /// should look like once it has, without the gap to the traced reference. A still view.
+    bool eager = false;
 };
 
 /// Where the camera is at step @p k of @p view's motion, 0 its start.

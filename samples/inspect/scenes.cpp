@@ -1489,7 +1489,7 @@ const velk::vector<SceneSpec>& scenes()
           {"close", {{-78.2f, -31.3f, 49.8f}, -10.4f, -35.4f}}},
          build_cube},
         {"late_bytes", "two boxes as an importer builds them, the right one's bytes given a few frames after it is in the scene: drawn, shadowed and casting its shadow once they arrive",
-         {{"front", {{0.f, -110.f, 300.f}, 0.f, -15.f}}},
+         {{"front", {{0.f, -110.f, 300.f}, 0.f, -15.f}, {}, 0, false, nullptr, 0, 0, true}},
          build_late_bytes, build_late_bytes_reference},
         {"cubes","boxes of several sizes, a sun and a point light: soft, double and contact shadows",
          {{"front", {{0.f, -130.f, 360.f}, 0.f, -18.f}, {{30.f, -120.f, 300.f}, 8.f, -19.f}, 10},
