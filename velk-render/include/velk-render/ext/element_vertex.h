@@ -42,6 +42,8 @@ void main()
     v_uv1          = velk_uv1(root);
     v_world_tangent = s.world_tangent;
     v_instance      = uint(gl_InstanceIndex);
+    // Drawn by cluster, without indices: three corners a triangle.
+    v_triangle      = uint(gl_VertexIndex) / 3u;
 }
 )"
 

@@ -910,7 +910,7 @@ bool VkBackend::create_sync_objects()
     if (pass_markers_supported_) {
         VkBufferCreateInfo bci{};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bci.size = 2 * sizeof(uint32_t);
+        bci.size = 4 * sizeof(uint32_t);
         bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         VmaAllocationCreateInfo aci{};
         aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
@@ -919,8 +919,7 @@ bool VkBackend::create_sync_objects()
         VmaAllocationInfo info{};
         if (vmaCreateBuffer(allocator_, &bci, &aci, &pass_marker_buffer_, &pass_marker_allocation_, &info) == VK_SUCCESS) {
             pass_markers_ = static_cast<volatile uint32_t*>(info.pMappedData);
-            pass_markers_[0] = 0;
-            pass_markers_[1] = 0;
+            for (int w = 0; w < 4; ++w) pass_markers_[w] = 0;
         } else {
             pass_markers_supported_ = false;
         }
@@ -2737,6 +2736,44 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
 {
     RENDER_LOG("vk.record_draw_loop cb=%p calls=%zu",
                (void*)cb, calls.size());
+    // VELK_DRAW_MARKERS=1: this recording's number, and what its draws are (see MarkedDraw).
+    const char* draw_markers = std::getenv("VELK_DRAW_MARKERS");
+    uint32_t marked = 0;
+    if (pass_markers_supported_ && draw_markers && draw_markers[0] == '1') {
+        std::lock_guard<std::mutex> lock(marked_draws_mutex_);
+        if (marked_draws_.size() < 0xFFFFu) {
+            marked_draws_.emplace_back();
+            marked = static_cast<uint32_t>(marked_draws_.size());
+            for (const auto& call : calls) {
+                MarkedDraw d;
+                std::memcpy(&d.draw_base, call.root_constants, sizeof(uint32_t));
+                d.max_draw_count = call.max_draw_count;
+                d.args_stride = call.args_stride;
+                d.indexed = call.indexed;
+                d.args_offset = call.args_buffer_offset;
+                d.count_offset = call.count_buffer_offset;
+                d.index_offset = call.index_buffer_offset;
+                d.pipeline = call.pipeline;
+                if (call.args_buffer) {
+                    d.args_mapped = static_cast<const uint8_t*>(call.args_buffer->map());
+                    d.args_size = call.args_buffer->size_bytes();
+                }
+                if (call.count_buffer) {
+                    d.count_mapped = static_cast<const uint8_t*>(call.count_buffer->map());
+                    d.count_size = call.count_buffer->size_bytes();
+                }
+                marked_draws_.back().push_back(d);
+            }
+        }
+    }
+    // VELK_NO_INDIRECT_COUNT=1: every command slot is drawn without a count (the slots past the
+    // count hold no instances), to tell a fault of count-indirect draws from others.
+    const char* no_count_env = std::getenv("VELK_NO_INDIRECT_COUNT");
+    const bool no_indirect_count = no_count_env && no_count_env[0] == '1';
+    // What this loop has bound in @p cb; nothing is assumed of what was bound before it.
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkBuffer bound_index_buffer = VK_NULL_HANDLE;
+    uint64_t bound_index_offset = 0;
     for (size_t i = 0; i < calls.size(); ++i) {
         const auto& call = calls[i];
 
@@ -2746,6 +2783,10 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
                        i, (void*)call.pipeline);
             continue;
         }
+        const uint32_t mark = (marked << 16) | (static_cast<uint32_t>(i + 1) & 0xFFFFu);
+        if (marked != 0) {
+            vkCmdWriteBufferMarkerAMD(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pass_marker_buffer_, 2 * sizeof(uint32_t), mark);
+        }
 
         RENDER_LOG("vk.record_draw_loop[%zu] vkpipe=%p indexed=%d args=%p+%llu count=%p+%llu rc_size=%u",
                    i, (void*)pipe->vk_pipeline(),
@@ -2754,7 +2795,11 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
                    (void*)call.count_buffer, (unsigned long long)call.count_buffer_offset,
                    call.root_constants_size);
 
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->vk_pipeline());
+        // Bound only when it changes: most draws in a row share it.
+        if (pipe->vk_pipeline() != bound_pipeline) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->vk_pipeline());
+            bound_pipeline = pipe->vk_pipeline();
+        }
 
         if (call.root_constants_size > 0) {
             // Per-draw push at offset 0: the 8-byte DrawData address
@@ -2779,17 +2824,30 @@ void VkBackend::record_draw_loop(::VkCommandBuffer cb,
             auto* ibo_gb = interface_cast<IVkGpuBuffer>(call.index_buffer);
             if (!ibo_gb) continue;
             VkBuffer ibo_vk = ibo_gb->vk_buffer();
-            vkCmdBindIndexBuffer(cb, ibo_vk,
-                                 call.index_buffer_offset, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexedIndirectCount(cb,
-                                          args_vk, call.args_buffer_offset,
-                                          count_vk, call.count_buffer_offset,
-                                          call.max_draw_count, call.args_stride);
+            if (ibo_vk != bound_index_buffer || call.index_buffer_offset != bound_index_offset) {
+                vkCmdBindIndexBuffer(cb, ibo_vk,
+                                     call.index_buffer_offset, VK_INDEX_TYPE_UINT32);
+                bound_index_buffer = ibo_vk;
+                bound_index_offset = call.index_buffer_offset;
+            }
+            if (no_indirect_count) {
+                vkCmdDrawIndexedIndirect(cb, args_vk, call.args_buffer_offset, call.max_draw_count, call.args_stride);
+            } else {
+                vkCmdDrawIndexedIndirectCount(cb,
+                                              args_vk, call.args_buffer_offset,
+                                              count_vk, call.count_buffer_offset,
+                                              call.max_draw_count, call.args_stride);
+            }
+        } else if (no_indirect_count) {
+            vkCmdDrawIndirect(cb, args_vk, call.args_buffer_offset, call.max_draw_count, call.args_stride);
         } else {
             vkCmdDrawIndirectCount(cb,
                                    args_vk, call.args_buffer_offset,
                                    count_vk, call.count_buffer_offset,
                                    call.max_draw_count, call.args_stride);
+        }
+        if (marked != 0) {
+            vkCmdWriteBufferMarkerAMD(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pass_marker_buffer_, 3 * sizeof(uint32_t), mark);
         }
     }
 }
@@ -3717,6 +3775,52 @@ void VkBackend::report_failure(const char* call, VkResult result)
         };
         VELK_LOG(E, "VkBackend:   GPU last started pass %s (frame %u), last finished pass %s (frame %u)",
                  started ? name(started) : "none", started >> 16, finished ? name(finished) : "none", finished >> 16);
+        // VELK_DRAW_MARKERS=1: the draw the GPU last started and the one it last finished.
+        std::lock_guard<std::mutex> lock(marked_draws_mutex_);
+        const auto draw = [this](const char* what, uint32_t mark) {
+            const uint32_t recording = mark >> 16;
+            const uint32_t index = mark & 0xFFFFu;
+            if (recording == 0 || recording > marked_draws_.size() || index == 0
+                || index > marked_draws_[recording - 1].size()) {
+                VELK_LOG(E, "VkBackend:   GPU last %s draw: none (mark 0x%08x)", what, mark);
+                return;
+            }
+            const MarkedDraw& d = marked_draws_[recording - 1][index - 1];
+            VELK_LOG(E,
+                     "VkBackend:   GPU last %s draw %u of %u in recording %u: draw record %u, pipeline %p, %s, "
+                     "args at byte %llu (word %llu) stride %u, count at byte %llu (word %llu), up to %u draws, "
+                     "indices at byte %llu",
+                     what, index, static_cast<unsigned>(marked_draws_[recording - 1].size()), recording, d.draw_base,
+                     d.pipeline, d.indexed ? "indexed" : "not indexed", static_cast<unsigned long long>(d.args_offset),
+                     static_cast<unsigned long long>(d.args_offset / 4u), d.args_stride,
+                     static_cast<unsigned long long>(d.count_offset), static_cast<unsigned long long>(d.count_offset / 4u),
+                     d.max_draw_count, static_cast<unsigned long long>(d.index_offset));
+            // What it was drawing, from its arguments as they are in memory now.
+            if (d.count_mapped && d.count_offset + sizeof(uint32_t) <= d.count_size) {
+                uint32_t count = 0;
+                std::memcpy(&count, d.count_mapped + d.count_offset, sizeof(count));
+                VELK_LOG(E, "VkBackend:     its count word: %u", count);
+                const uint32_t words = d.args_stride / sizeof(uint32_t);
+                const uint32_t shown = std::min(std::min(count, d.max_draw_count), 512u);
+                for (uint32_t k = 0; d.args_mapped && words >= 4u && words <= 5u && k < shown; ++k) {
+                    const uint64_t at = d.args_offset + uint64_t(k) * d.args_stride;
+                    if (at + d.args_stride > d.args_size) break;
+                    uint32_t a[5] = {};
+                    std::memcpy(a, d.args_mapped + at, d.args_stride);
+                    VELK_LOG(E, "VkBackend:     command %u: %u %u %u %u %u", k, a[0], a[1], a[2], a[3], words == 5u ? a[4] : 0u);
+                }
+            }
+        };
+        if (!marked_draws_.empty()) {
+            const uint32_t started_draw = pass_markers_[2];
+            const uint32_t finished_draw = pass_markers_[3];
+            draw("started", started_draw);
+            draw("finished", finished_draw);
+            // The oldest one not finished, where the started one is later in the same recording.
+            if ((started_draw >> 16) == (finished_draw >> 16) && (finished_draw & 0xFFFFu) + 1u < (started_draw & 0xFFFFu)) {
+                draw("unfinished (oldest)", finished_draw + 1u);
+            }
+        }
     }
 
     if (!device_fault_supported_) {

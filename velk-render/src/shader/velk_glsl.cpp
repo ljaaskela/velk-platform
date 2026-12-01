@@ -389,30 +389,38 @@ VelkVertex3D velk_unpack_vertex3d(uint base)
 // this reads vertex 0.
 //
 // A draw by cluster reads the vertices and second uvs of the cluster this instance of the
-// command draws, which its indices count from: see velk_cluster_vertex_word.
+// command draws, which its indices count from: see velk_cluster_vertex_word. It draws without
+// indices, three corners a triangle, and takes each corner's index from the cluster's indices
+// itself (velk_vertex_id), so that its triangle is its corner over three (v_triangle).
 //
 // With VELK_VERTEX_CHECK defined (the GPU check, VELK_GPU_CHECK=1), each read is checked first
 // (velk_vertex_check below).
 R"(
+#define velk_vertex_id(root)                                                                       \
+    (velk_cluster(root) == VELK_NO_CLUSTER                                                         \
+         ? uint(gl_VertexIndex)                                                                    \
+         : velk_mesh_words.data[velk_culling.data[velk_cluster(root) + VELK_LOD_CLUSTER_INDEX]    \
+                                + uint(gl_VertexIndex)])
+
 #ifdef VELK_VERTEX_CHECK
 #define velk_vertex3d(root) \
-    velk_unpack_vertex3d(velk_checked_vertex_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+    velk_unpack_vertex3d(velk_checked_vertex_word((root).draw_base, uint(gl_InstanceIndex), velk_vertex_id(root)))
 
 #define velk_uv1(root) \
-    velk_read_uv1(velk_checked_uv1_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+    velk_read_uv1(velk_checked_uv1_word((root).draw_base, uint(gl_InstanceIndex), velk_vertex_id(root)))
 
 #define velk_vertex_color(root) \
-    velk_read_color(velk_checked_color_word((root).draw_base, uint(gl_InstanceIndex), uint(gl_VertexIndex)))
+    velk_read_color(velk_checked_color_word((root).draw_base, uint(gl_InstanceIndex), velk_vertex_id(root)))
 #else
 #define velk_vertex3d(root) \
     velk_unpack_vertex3d(velk_cluster_vertex_word(velk_draw(root), velk_cluster(root)) \
-                         + uint(gl_VertexIndex) * VELK_VERTEX3D_WORDS)
+                         + velk_vertex_id(root) * VELK_VERTEX3D_WORDS)
 
 #define velk_uv1(root) \
-    velk_read_uv1(velk_cluster_uv1_word(velk_draw(root), velk_cluster(root), uint(gl_VertexIndex)))
+    velk_read_uv1(velk_cluster_uv1_word(velk_draw(root), velk_cluster(root), velk_vertex_id(root)))
 
 #define velk_vertex_color(root) \
-    velk_read_color(velk_cluster_color_word(velk_draw(root), velk_cluster(root), uint(gl_VertexIndex)))
+    velk_read_color(velk_cluster_color_word(velk_draw(root), velk_cluster(root), velk_vertex_id(root)))
 #endif
 
 )"
@@ -893,7 +901,8 @@ R"(
     layout(location = 5) flat out uint v_shape_param; \
     layout(location = 6) out vec2 v_uv1;              \
     layout(location = 7) out vec4 v_world_tangent;    \
-    layout(location = 8) flat out uint v_instance;
+    layout(location = 8) flat out uint v_instance;    \
+    layout(location = 9) flat out uint v_triangle;
 
 #define VELK_VARYINGS_IN                             \
     layout(location = 0) in vec4 v_color;            \
@@ -904,7 +913,8 @@ R"(
     layout(location = 5) flat in uint v_shape_param; \
     layout(location = 6) in vec2 v_uv1;              \
     layout(location = 7) in vec4 v_world_tangent;    \
-    layout(location = 8) flat in uint v_instance;
+    layout(location = 8) flat in uint v_instance;    \
+    layout(location = 9) flat in uint v_triangle;
 
 )"
 // VELK_FRAG_OUT is the single-target colour output, for forward and any full
@@ -923,8 +933,21 @@ R"(
     layout(location = 0) out uvec2 g_visibility; \
     layout(location = 1) out float g_depth;
 
+// The triangle a visibility fragment is of. A cluster draw (VELK_CLUSTER_TRIANGLE) draws without
+// indices, three corners a triangle, and its vertices pass their triangle on (v_triangle), so
+// that the fragment needs no gl_PrimitiveID. VELK_NO_PRIMITIVE_ID
+// (VELK_VISIBILITY_NO_PRIMITIVE_ID=1) writes 0 instead, which draws wrong, to tell a fault that
+// needs gl_PrimitiveID from others.
+#if defined(VELK_CLUSTER_TRIANGLE)
+#define VELK_VISIBILITY_PRIMITIVE v_triangle
+#elif defined(VELK_NO_PRIMITIVE_ID)
+#define VELK_VISIBILITY_PRIMITIVE 0u
+#else
+#define VELK_VISIBILITY_PRIMITIVE uint(gl_PrimitiveID)
+#endif
+
 #define VELK_WRITE_VISIBILITY(root)                                                                              \
-    g_visibility = uvec2((root).draw_base + 1u, (v_instance << velk_draw(root).triangle_bits) | uint(gl_PrimitiveID)); \
+    g_visibility = uvec2((root).draw_base + 1u, (v_instance << velk_draw(root).triangle_bits) | VELK_VISIBILITY_PRIMITIVE); \
     g_depth = gl_FragCoord.z
 )";
 

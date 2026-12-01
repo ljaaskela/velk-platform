@@ -87,12 +87,17 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
                                 ? mat->get_discard_threshold()
                                 : 0.f;
 
+    // Drawn by cluster: without indices, its triangle from its vertices (VELK_CLUSTER_TRIANGLE).
+    InstanceCullInfo cull_info{};
+    const bool by_cluster = batch.get_instance_cull(cull_info) && cull_info.cluster_count != 0;
+
     PipelineOptions po = batch.pipeline_options();
     po.blend_mode = BlendMode::Opaque;
     PipelineContentHasher hasher(kVisibilityContentTag);
     hasher.str(vsrc);
     hasher.str(discard_src);
     hasher.f32(threshold);
+    hasher.byte(by_cluster ? 1u : 0u);
     if (threshold > 0.f) {
         hasher.str(eval_src);
         hasher.str(eval_fn);
@@ -117,6 +122,23 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
     } else {
         composed.append(discard_src);
     }
+    // Where its triangle comes from (VELK_VISIBILITY_PRIMITIVE): its vertices, drawn by cluster;
+    // or nowhere, with VELK_VISIBILITY_NO_PRIMITIVE_ID=1.
+    const char* no_id = std::getenv("VELK_VISIBILITY_NO_PRIMITIVE_ID");
+    const string_view triangle_define = by_cluster ? string_view("#define VELK_CLUSTER_TRIANGLE 1\n")
+                                      : (no_id && no_id[0] == '1') ? string_view("#define VELK_NO_PRIMITIVE_ID 1\n")
+                                                                   : string_view{};
+    if (!triangle_define.empty()) {
+        const size_t version = composed.find(string_view("#version"));
+        const size_t line_end = version != string::npos ? composed.find('\n', version) : string::npos;
+        if (line_end != string::npos) {
+            string with;
+            with.append(string_view(composed.data(), line_end + 1));
+            with.append(triangle_define);
+            with.append(string_view(composed.data() + line_end + 1, composed.size() - line_end - 1));
+            composed = std::move(with);
+        }
+    }
     // The culling's trace notes fragments where fragment shaders can write buffers
     // (VELK_TRACE_FRAGMENT_GLSL), and the GPU check what they read (VELK_FRAGMENT_CHECK): said
     // after the #version line.
@@ -134,7 +156,13 @@ IGpuPipeline::Ptr resolve_or_compile_visibility(IRenderContext& ctx, const IBatc
             composed = std::move(with);
         }
     }
-    return ctx.pipelines().compile_dynamic(string_view(composed), vsrc, key, formats, DepthFormat::Default, po);
+    auto compiled = ctx.pipelines().compile_dynamic(string_view(composed), vsrc, key, formats, DepthFormat::Default, po);
+    // VELK_DRAW_MARKERS=1: which kind of visibility pipeline each is, for the draw a lost device names.
+    if (const char* marks = std::getenv("VELK_DRAW_MARKERS"); marks && marks[0] == '1') {
+        VELK_LOG(I, "draw markers: visibility pipeline %p: %s", static_cast<const void*>(compiled.get()),
+                 threshold > 0.f ? "masked" : (discard_src.empty() ? "plain" : "discard"));
+    }
+    return compiled;
 }
 
 /// The pipeline the claim's pass over blended surfaces (light_claim_blended_src) draws a blended

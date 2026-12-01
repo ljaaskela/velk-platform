@@ -422,6 +422,28 @@ private:
     /// The marker for timed pass `index` of the frame being recorded: the frame's low 16 bits,
     /// the frame slot, the index.
     uint32_t pass_marker(uint32_t index) const;
+    /// VELK_DRAW_MARKERS=1: each recorded draw is marked as the GPU starts (word 2) and finishes
+    /// (word 3) it, with its recording's number in the high 16 bits and its index plus one in the
+    /// low; what each draw was is kept here, by recording, for the report of a lost device.
+    struct MarkedDraw
+    {
+        uint32_t draw_base = 0;  ///< The draw record, the first root constant.
+        uint32_t max_draw_count = 0;
+        uint32_t args_stride = 0;
+        bool indexed = false;
+        uint64_t args_offset = 0;
+        uint64_t count_offset = 0;
+        uint64_t index_offset = 0;
+        const void* pipeline = nullptr;
+        /// The argument and count buffers' mapped memory and sizes, or null: read on a lost
+        /// device for what the draw last drew, which assumes they still live.
+        const uint8_t* args_mapped = nullptr;
+        size_t args_size = 0;
+        const uint8_t* count_mapped = nullptr;
+        size_t count_size = 0;
+    };
+    std::mutex marked_draws_mutex_;
+    vector<vector<MarkedDraw>> marked_draws_;
     bool primitive_id_supported_ = false; ///< The device's geometryShader feature is enabled.
     bool buffer_int64_atomics_supported_ = false; ///< shaderBufferInt64Atomics is enabled.
     bool fragment_stores_supported_ = false; ///< fragmentStoresAndAtomics is enabled.

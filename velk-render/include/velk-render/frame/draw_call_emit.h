@@ -4,6 +4,7 @@
 #include "velk-render/gpu_data.h"
 
 #include <velk/api/perf.h>
+#include <velk/api/velk.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -525,14 +526,14 @@ inline void emit_draw_calls(
 
         // Drawn by cluster: its commands and their count come from the culling pass.
         if (cull_info.cluster_count != 0) {
-            IGpuBuffer* index_buffer = resources.shared_buffer(IRenderBackend::kGlobalMeshWords);
             IGpuBuffer* commands = resources.shared_buffer(IRenderBackend::kGlobalCulling);
-            if (!index_buffer || !commands) continue;
-            call.indexed = true;
-            call.index_buffer = index_buffer;
-            // A command's first index is its cluster's, counted from the start of the arena.
+            if (!commands) continue;
+            // Without indices: its vertices take theirs from the cluster's (velk_vertex_id), so
+            // that they can pass their triangle on. Commands are VkDrawIndirectCommand, five words apart.
+            call.indexed = false;
+            call.index_buffer = nullptr;
             call.index_buffer_offset = 0;
-            call.args_stride = sizeof(uint32_t) * 5; // VkDrawIndexedIndirectCommand
+            call.args_stride = sizeof(uint32_t) * 5;
             call.args_buffer = commands;
             call.args_buffer_offset =
                 size_t(second_phase ? cull_info.cluster_second_commands_word : cull_info.cluster_commands_word) * sizeof(uint32_t);
@@ -560,6 +561,20 @@ inline void emit_draw_calls(
 
         call.root_constants_size = sizeof(uint32_t);
         std::memcpy(call.root_constants, &written.draw_base, sizeof(uint32_t));
+
+        // VELK_DRAW_MARKERS=1: what each draw record is, for the draw a lost device names.
+        if (const char* marks = std::getenv("VELK_DRAW_MARKERS"); marks && marks[0] == '1') {
+            VELK_LOG(I,
+                     "draw markers: draw record %u (%s phase): pipeline %p, primitive %p, %u indices, %u vertices, "
+                     "%u clusters, commands at word %u, count at word %u, %s",
+                     written.draw_base, second_phase ? "second" : "first", static_cast<const void*>(pipeline),
+                     static_cast<const void*>(primitive),
+                     primitive ? primitive->get_index_count() : 0u, primitive ? primitive->get_vertex_count() : 0u,
+                     cull_info.cluster_count,
+                     static_cast<unsigned>(call.args_buffer_offset / sizeof(uint32_t)),
+                     static_cast<unsigned>(call.count_buffer_offset / sizeof(uint32_t)),
+                     batch.draws_quads() ? "quads" : "mesh");
+        }
 
         out_calls.push_back(call);
     }

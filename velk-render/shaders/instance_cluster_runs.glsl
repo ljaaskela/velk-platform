@@ -64,14 +64,26 @@ void main()
                              velk_check_limit(uint(velk_mesh_words.data.length()),
                                               velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u),
                              entry, c)) {
+            // Drawn without indices (VkDrawIndirectCommand, five words apart): its corners, each
+            // taking its index from the cluster's indices in the vertex shader.
             velk_culling.data[command + 0u] = velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES] * 3u;
             velk_culling.data[command + 1u] = count;
-            velk_culling.data[command + 2u] = velk_culling.data[cluster + VELK_LOD_CLUSTER_INDEX];
-            velk_culling.data[command + 3u] = 0u;
-            velk_culling.data[command + 4u] = first;
+            velk_culling.data[command + 2u] = 0u;
+            velk_culling.data[command + 3u] = first;
+            velk_culling.data[command + 4u] = 0u;
             ++draws;
         }
         first += count;
+    }
+    // The slots past the commands written draw nothing, for a draw of every slot without a count.
+    uint slots = velk_culling.data[entry + VELK_CLUSTER_ENTRY_CLUSTERS];
+    for (uint k = draws; k < slots; ++k) {
+        uint command = commands + k * 5u;
+        velk_culling.data[command + 0u] = 0u;
+        velk_culling.data[command + 1u] = 0u;
+        velk_culling.data[command + 2u] = 0u;
+        velk_culling.data[command + 3u] = 0u;
+        velk_culling.data[command + 4u] = 0u;
     }
     if (pc.second_phase != 0u) {
         velk_culling.data[entry + VELK_CLUSTER_ENTRY_SECOND_DRAWS] = draws;
