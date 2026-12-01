@@ -184,8 +184,13 @@ inline bool write_draw_header(const IBatch& batch, IGpuResourceManager& resource
     // backing buffer and the offset is this mesh's region plus the IBO
     // half's position within it. The arena handle is re-asked rather than
     // cached because growth replaces the backing buffer.
+    // Indexed by the primitive's own indices, as its batch's arguments count them
+    // (batch_builder.cpp): one whose indices are not all there yet is not drawn.
     uint32_t index_base = kNoVisibleList;
-    if (buffer->get_ibo_size() > 0) {
+    if (primitive->get_index_count() > 0) {
+        if (buffer->get_ibo_size() < size_t(primitive->get_index_offset()) + size_t(primitive->get_index_count()) * sizeof(uint32_t)) {
+            return false;
+        }
         const GpuRef geometry = get_gpu_ref(buffer);
         if (geometry.kind != GpuRef::Kind::Index) return false;
         out.index_buffer = resources.shared_buffer(geometry.get_slot());
@@ -243,6 +248,18 @@ inline bool write_draw_header(const IBatch& batch, IGpuResourceManager& resource
     // Vertex streams are word bases into the mesh-word arena, the same
     // bytes and the same model RT reads.
     const GpuRef vbo_ref = get_gpu_ref(buffer);
+    // VELK_MESH_TRACE=1 (debug): each draw as it is recorded, by its primitive: where its
+    // vertices and indices are, how many, and whether it is drawn by cluster.
+    const char* mesh_trace = std::getenv("VELK_MESH_TRACE");
+    if (mesh_trace && mesh_trace[0] == '1') {
+        VELK_LOG(I, "mesh trace: draw recorded for primitive %p: vertices %u, indices %u, vbo %zu bytes, ibo %zu bytes, "
+                    "vbo base %d (%s), index base %u, clusters %u, triangle bits %u",
+                 static_cast<const void*>(primitive), primitive->get_vertex_count(), primitive->get_index_count(),
+                 buffer->get_vbo_size(), buffer->get_ibo_size(),
+                 vbo_ref.kind == GpuRef::Kind::Index ? static_cast<int>(vbo_ref.get_base()) : -1,
+                 vbo_ref.kind == GpuRef::Kind::Index ? "in the arena" : "not in the arena", index_base, cull_info.cluster_count,
+                 header.triangle_bits);
+    }
     if (vbo_ref.kind != GpuRef::Kind::Index) return false;
     header.vbo_base = vbo_ref.get_base();
 

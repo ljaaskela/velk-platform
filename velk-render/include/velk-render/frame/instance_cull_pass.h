@@ -57,8 +57,24 @@ struct InstanceCullPass
         IMeshPrimitive::Ptr primitive;
         uint32_t first_item = 0;
         uint32_t count = 0;
+        aabb bounds{};  ///< Its batch's world box.
     };
     vector<PendingMesh> pending_meshes;
+    /// The world boxes of meshes whose ray data came this frame, after items were made without
+    /// it: what rays found there before is out of date, and the light lists them as changes.
+    vector<aabb> ray_data_arrived;
+    /// Meshes that waited for their ray data and were last taken by rays as a whole (their
+    /// items name no table), by primitive: when their items are made again with a table, rays
+    /// take them by their clusters, and ray_data_arrived lists them once more. Only these are
+    /// watched, so the lists are as long as the meshes that came late.
+    vector<const void*> watched_forms;
+    /// With VELK_MESH_ARRIVED_FRAMES: arrivals listed again, and on how many frames more.
+    struct RepeatedArrival
+    {
+        aabb bounds{};
+        int frames = 0;
+    };
+    vector<RepeatedArrival> repeated_arrivals;
     /// The instanced visuals' items, the last of the items: where they start and how many, and
     /// their descriptors (kItemDescriptorHeaderWords then kItemMeshWords a mesh each), as last
     /// written, in their region, which instance_items_src reads. And each visual's slots when its
@@ -733,6 +749,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
 {
     VELK_PERF_SCOPE("instance_cull.reserve");
     state.reserved = false;
+    state.ray_data_arrived.clear();
     {
         const char* build = std::getenv("VELK_TREE_BUILD");
         state.tree_by_clustering = !(build && std::strcmp(build, "lbvh") == 0);
@@ -779,7 +796,18 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
         state.dirty = false;
         record = true;
         state.count_words.clear();
+        // Meshes still waiting for their ray data: one that has it now that its items are made
+        // again has come this frame too.
+        vector<IMeshPrimitive::Ptr> was_pending;
+        for (const auto& pending : state.pending_meshes) {
+            was_pending.push_back(pending.primitive);
+        }
         state.pending_meshes.clear();
+        // The late meshes rays took as a whole: one taken by its clusters now has come in
+        // another form. Those reported are watched no more, whatever another batch of theirs is.
+        const vector<const void*> old_watched = std::move(state.watched_forms);
+        state.watched_forms.clear();
+        vector<const void*> reported_forms;
         state.own_items.clear();
         state.own_clusters.clear();
         old_tables = std::move(state.batch_tables);
@@ -828,7 +856,29 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             uint32_t mesh;
             batch_ray_words(batch, ctx, draw, kind, mesh);
             if (kind == kRayShapeMesh && mesh == kInvalidMeshStaticBase && slot_count != 0) {
-                state.pending_meshes.push_back({batch.primitive(), static_cast<uint32_t>(items.size() / kPlainItemWords), slot_count});
+                state.pending_meshes.push_back(
+                    {batch.primitive(), static_cast<uint32_t>(items.size() / kPlainItemWords), slot_count, batch.world_aabb()});
+            } else if (kind == kRayShapeMesh && !was_pending.empty()
+                       && std::find(was_pending.begin(), was_pending.end(), batch.primitive()) != was_pending.end()) {
+                state.ray_data_arrived.push_back(batch.world_aabb());
+            }
+            // A late mesh's form for rays: watched while it is taken as a whole, reported once
+            // when it is taken by its clusters.
+            if (kind == kRayShapeMesh) {
+                const void* primitive = batch.primitive().get();
+                const bool late = mesh == kInvalidMeshStaticBase
+                    || std::find(old_watched.begin(), old_watched.end(), primitive) != old_watched.end();
+                const bool reported = std::find(reported_forms.begin(), reported_forms.end(), primitive) != reported_forms.end();
+                if ((late || reported) && mesh != kInvalidMeshStaticBase && table_word != kCullNoSlot) {
+                    // Every batch of it taken by its clusters now, wherever it is.
+                    state.ray_data_arrived.push_back(batch.world_aabb());
+                    if (!reported) reported_forms.push_back(primitive);
+                    const auto watched = std::find(state.watched_forms.begin(), state.watched_forms.end(), primitive);
+                    if (watched != state.watched_forms.end()) state.watched_forms.erase(watched);
+                } else if (late && !reported
+                           && std::find(state.watched_forms.begin(), state.watched_forms.end(), primitive) == state.watched_forms.end()) {
+                    state.watched_forms.push_back(primitive);
+                }
             }
             for (uint32_t slot = 0; slot < slot_count; ++slot) {
                 const size_t at = items.size();
@@ -1149,7 +1199,24 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 arena->update_at(items_byte + (uint64_t(pending.first_item + k) * kPlainItemWords + kPlainItemMesh) * sizeof(uint32_t),
                                  &mesh, sizeof(mesh));
             }
+            state.ray_data_arrived.push_back(pending.bounds);
             state.pending_meshes.erase(state.pending_meshes.begin() + static_cast<ptrdiff_t>(i));
+        }
+    }
+    // VELK_MESH_ARRIVED_FRAMES=N (debug): each arrival's box is listed again on the N frames after
+    // it, to tell when what rays walk has the mesh.
+    if (const char* repeat = std::getenv("VELK_MESH_ARRIVED_FRAMES")) {
+        const long frames = std::strtol(repeat, nullptr, 10);
+        // This frame's own arrivals, before the earlier ones listed again join them.
+        const size_t fresh = state.ray_data_arrived.size();
+        vector<InstanceCullPass::RepeatedArrival> still;
+        for (auto& again : state.repeated_arrivals) {
+            state.ray_data_arrived.push_back(again.bounds);
+            if (--again.frames > 0) still.push_back(again);
+        }
+        state.repeated_arrivals = std::move(still);
+        for (size_t k = 0; frames > 0 && k < fresh; ++k) {
+            state.repeated_arrivals.push_back({state.ray_data_arrived[k], static_cast<int>(frames)});
         }
     }
     // The instanced visuals' descriptors, which instance_items_src reads to write their items:

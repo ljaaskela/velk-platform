@@ -873,22 +873,44 @@ uint32_t MeshPrimitive::ensure_rt_data(IGpuResourceManager& resources)
 void MeshPrimitive::ensure_blas() const
 {
     if (!rt_blas_.nodes.empty() || blas_build_tried_) return;
-    blas_build_tried_ = true;
-    if (topology_ != MeshTopology::TriangleList || !buffer_ || index_count_ == 0 || vertex_stride_ == 0) return;
-
-    // The BLAS builder reads positions from the start of each vertex.
+    // VELK_MESH_TRACE=1 (debug): each ray tree a primitive builds from its buffer, or why not.
+    const char* trace = std::getenv("VELK_MESH_TRACE");
+    const bool tracing = trace && trace[0] == '1';
+    // A primitive that cannot have one is not asked again.
     bool positions_first = false;
     for (const auto& attribute : attributes_) {
         positions_first = positions_first
             || (attribute.semantic == VertexAttributeSemantic::Position && attribute.format == VertexAttributeFormat::Float3 && attribute.offset == 0);
     }
     auto* buffer = interface_cast<IMeshBufferInternal>(buffer_.get());
+    if (topology_ != MeshTopology::TriangleList || !buffer || index_count_ == 0 || vertex_stride_ == 0 || !positions_first) {
+        blas_build_tried_ = true;
+        if (tracing) {
+            VELK_LOG(I, "mesh trace: primitive %p can have no ray tree", static_cast<const void*>(this));
+        }
+        return;
+    }
+    // One whose bytes are not all there yet, its vertices or its indices, is asked again when they
+    // are: an importer may give a buffer its bytes after the mesh is in a scene.
     vector<uint8_t> bytes;
-    if (!positions_first || !buffer || !buffer->read_geometry(bytes)) return;
+    const size_t indices_end = buffer_->get_ibo_offset() + index_offset_ + size_t(index_count_) * sizeof(uint32_t);
+    if (buffer_->get_vbo_size() < vertex_stride_ || buffer_->get_ibo_offset() + buffer_->get_ibo_size() < indices_end
+        || !buffer->read_geometry(bytes) || bytes.size() < indices_end) {
+        if (tracing) {
+            VELK_LOG(I, "mesh trace: primitive %p built no ray tree yet: its buffer does not have its bytes",
+                     static_cast<const void*>(this));
+        }
+        return;
+    }
+    blas_build_tried_ = true;
 
     const auto* vertices = reinterpret_cast<const float*>(bytes.data());
     const auto* indices = reinterpret_cast<const uint32_t*>(bytes.data() + buffer_->get_ibo_offset() + index_offset_);
     rt_blas_ = build_mesh_blas(vertices, vertex_stride_, static_cast<uint32_t>(buffer_->get_vbo_size() / vertex_stride_), indices, index_count_ / 3);
+    if (tracing) {
+        VELK_LOG(I, "mesh trace: primitive %p built its ray tree from its buffer: %zu nodes, %zu clusters",
+                 static_cast<const void*>(this), rt_blas_.nodes.size(), rt_blas_.clusters.size());
+    }
 }
 
 vector<uint32_t> MeshPrimitive::surface_table(const uint8_t* vertices) const

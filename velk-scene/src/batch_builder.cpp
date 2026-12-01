@@ -503,8 +503,9 @@ void BatchBuilder::rebuild_batches(const SceneState& state,
 
             auto primitive = batch->primitive();
             if (!primitive) continue;
-            auto buffer = primitive->get_buffer();
-            const bool indexed = buffer && buffer->get_ibo_size() > 0;
+            // Indexed by the primitive's own indices, whether or not its buffer has them yet:
+            // the arguments are written once, and the draw waits for them (draw_call_emit.h).
+            const bool indexed = primitive->get_index_count() > 0;
             uint32_t prim_count = indexed ? primitive->get_index_count()
                                           : primitive->get_vertex_count();
             batch->finalize_storage(prim_count, indexed);

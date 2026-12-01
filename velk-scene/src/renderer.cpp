@@ -704,6 +704,8 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
         if (has_changes || uploads_pending_ || woken) {
             ++resources_log_sweeps_;
             bool still_pending = false;
+            // Mesh buffers whose bytes reached the GPU for the first time in this sweep.
+            vector<IBuffer*> arrived;
             backend_->begin_upload_batch();
             // Those heard of that are gone.
             for (auto it = heard_resources_.begin(); it != heard_resources_.end();) {
@@ -783,6 +785,7 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                         // size but no bytes yet is waiting for them.
                         if (bsize == 0) {
                             buf->clear_dirty();
+                            if (auto heard = heard_resources_.find(buf); heard != heard_resources_.end()) heard->second.empty = true;
                             continue;
                         }
                         if (!bytes) {
@@ -833,6 +836,15 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
                                     || before.index.slot != after.index.slot) {
                                     ++resources_resident;
                                 }
+                                // Its first bytes on the GPU after the sweep saw it empty: what was
+                                // made of its mesh without them (its ray tree, its clusters, its place
+                                // in the scene's tree) is made again, below.
+                                auto heard = heard_resources_.find(buf);
+                                if (heard != heard_resources_.end() && heard->second.empty
+                                    && after.kind == GpuRef::Kind::Index) {
+                                    heard->second.empty = false;
+                                    arrived.push_back(buf);
+                                }
                             } else {
                                 // Still dirty, so tried again in the next sweep.
                                 still_pending = true;
@@ -862,6 +874,19 @@ std::unordered_map<IScene*, SceneState> Renderer::consume_scenes(const FrameDesc
             }
             backend_->end_upload_batch();
             uploads_pending_ = still_pending;
+            // Every element drawing a mesh whose bytes just arrived changes, in whichever scene it
+            // is: its scene lists it the next frame, as for any change to it.
+            if (!arrived.empty()) {
+                for (auto& [elem, cache] : batch_builder_.element_cache()) {
+                    for (auto& weak : cache.gpu_resources) {
+                        auto res = weak.lock();
+                        if (res && std::find(arrived.begin(), arrived.end(), res.get()) != arrived.end()) {
+                            elem->mark_dirty(DirtyFlags::Visual);
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         if (has_visual_changes || resources_uploaded) {

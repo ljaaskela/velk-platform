@@ -48,8 +48,7 @@ constexpr velk::VertexAttribute kAttributes[] = {
     {velk::VertexAttributeSemantic::Tangent, velk::VertexAttributeFormat::Float4, 32},
 };
 
-velk::IMesh::Ptr build(velk::IRenderContext& ctx, const velk::vector<Vertex>& vertices, const velk::vector<uint32_t>& indices,
-                       const velk::IMaterial::Ptr& material)
+velk::aabb bounds_of(const velk::vector<Vertex>& vertices)
 {
     velk::vec3 lo{1e30f, 1e30f, 1e30f};
     velk::vec3 hi{-1e30f, -1e30f, -1e30f};
@@ -60,6 +59,13 @@ velk::IMesh::Ptr build(velk::IRenderContext& ctx, const velk::vector<Vertex>& ve
     velk::aabb bounds{};
     bounds.position = lo;
     bounds.extent = {hi.x - lo.x, hi.y - lo.y, hi.z - lo.z};
+    return bounds;
+}
+
+velk::IMesh::Ptr build(velk::IRenderContext& ctx, const velk::vector<Vertex>& vertices, const velk::vector<uint32_t>& indices,
+                       const velk::IMaterial::Ptr& material)
+{
+    const velk::aabb bounds = bounds_of(vertices);
     const auto vertex_count = static_cast<uint32_t>(vertices.size());
     const auto index_count = static_cast<uint32_t>(indices.size());
     auto& builder = ctx.get_mesh_builder();
@@ -143,11 +149,10 @@ velk::IMesh::Ptr build_fan(velk::IRenderContext& ctx, const velk::vec3& center, 
     return build(ctx, vertices, indices, material);
 }
 
-/// A box standing on y = 0, centered on x and z, each face a grid of cells by cells.
-velk::IMesh::Ptr build_box(velk::IRenderContext& ctx, const velk::vec3& size, uint32_t cells, const velk::IMaterial::Ptr& material)
+/// A box standing on y = 0, centered on x and z, each face a grid of cells by cells, into
+/// @p vertices and @p indices.
+void box_geometry(const velk::vec3& size, uint32_t cells, velk::vector<Vertex>& vertices, velk::vector<uint32_t>& indices)
 {
-    velk::vector<Vertex> vertices;
-    velk::vector<uint32_t> indices;
     const float x0 = -size.x * 0.5f;
     const float z0 = -size.z * 0.5f;
     const float y0 = -size.y;
@@ -160,6 +165,14 @@ velk::IMesh::Ptr build_box(velk::IRenderContext& ctx, const velk::vec3& size, ui
     add_grid(vertices, indices, {x0, y0, -z0}, ex, ey, {0.f, 0.f, 1.f}, cells);
     add_grid(vertices, indices, {x0, y0, z0}, ez, ey, {-1.f, 0.f, 0.f}, cells);
     add_grid(vertices, indices, {-x0, y0, z0}, ez, ey, {1.f, 0.f, 0.f}, cells);
+}
+
+/// A box standing on y = 0, centered on x and z, each face a grid of cells by cells.
+velk::IMesh::Ptr build_box(velk::IRenderContext& ctx, const velk::vec3& size, uint32_t cells, const velk::IMaterial::Ptr& material)
+{
+    velk::vector<Vertex> vertices;
+    velk::vector<uint32_t> indices;
+    box_geometry(size, cells, vertices, indices);
     return build(ctx, vertices, indices, material);
 }
 
@@ -471,6 +484,38 @@ velk::IRenderContext& raw(SceneBuilder& b)
     return *static_cast<velk::IRenderContext::Ptr>(b.ctx);
 }
 
+/// A box as an importer builds one: a buffer of its own and a primitive in it with its counts,
+/// layout and bounds, without a ray tree. Its bytes go with the buffer, or with @p late above 0
+/// to an empty buffer at that frame (BuiltScene::late).
+velk::IMesh::Ptr build_box_in_buffer(SceneBuilder& b, const velk::vec3& size, uint32_t cells, const velk::IMaterial::Ptr& material,
+                                     long late)
+{
+    velk::vector<Vertex> vertices;
+    velk::vector<uint32_t> indices;
+    box_geometry(size, cells, vertices, indices);
+    const size_t vbo_size = vertices.size() * sizeof(Vertex);
+    const size_t ibo_size = indices.size() * sizeof(uint32_t);
+    auto& builder = raw(b).get_mesh_builder();
+    auto buffer = late > 0 ? builder.build_buffer(nullptr, 0, nullptr, 0)
+                           : builder.build_buffer(vertices.data(), vbo_size, indices.data(), ibo_size);
+    auto primitive = builder.build_primitive_in_buffer(buffer, 0, static_cast<uint32_t>(vertices.size()), 0,
+                                                       static_cast<uint32_t>(indices.size()), {kAttributes, 4}, sizeof(Vertex),
+                                                       velk::MeshTopology::TriangleList, bounds_of(vertices));
+    velk::MeshPrimitive(primitive).set_material(material);
+    if (late > 0) {
+        LateBytes bytes;
+        bytes.buffer = buffer;
+        bytes.vbo.resize(vbo_size);
+        std::memcpy(bytes.vbo.data(), vertices.data(), vbo_size);
+        bytes.ibo.resize(ibo_size);
+        std::memcpy(bytes.ibo.data(), indices.data(), ibo_size);
+        bytes.frame = late;
+        b.out.late.push_back(std::move(bytes));
+    }
+    velk::IMeshPrimitive::Ptr primitives[] = {primitive};
+    return builder.build({primitives, 1});
+}
+
 // The scenes, simplest first.
 
 /// One box on a plane under a sun: one hard shadow edge.
@@ -480,6 +525,32 @@ void build_cube(SceneBuilder& b)
     add_sun(b, {50.f, 30.f, 0.f}, 0.8f);
     add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
     add_mesh(b, build_box(raw(b), {80.f, 80.f, 80.f}, 8, standard(0.75f, 0.75f, 0.75f)), {});
+}
+
+/// The frame the late box of late_bytes gets its bytes: before the first frame verify judges.
+constexpr long kLateBytesFrame = 5;
+
+/// Two boxes as an importer builds them under a sun, the right one's bytes given only at
+/// kLateBytesFrame, or with @p reference from the start: drawn, shadowed and casting its shadow
+/// once they arrive.
+void build_late_bytes_with(SceneBuilder& b, bool reference)
+{
+    set_sky(b, "late_bytes", 0.2f, 0.25f, 0.33f);
+    add_sun(b, {50.f, 30.f, 0.f}, 0.8f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    add_mesh(b, build_box_in_buffer(b, {60.f, 60.f, 60.f}, 8, standard(0.75f, 0.75f, 0.75f), 0), {-70.f, 0.f, 0.f});
+    add_mesh(b, build_box_in_buffer(b, {60.f, 60.f, 60.f}, 8, standard(0.75f, 0.75f, 0.75f), reference ? 0 : kLateBytesFrame),
+             {70.f, 0.f, 0.f});
+}
+
+void build_late_bytes(SceneBuilder& b)
+{
+    build_late_bytes_with(b, false);
+}
+
+void build_late_bytes_reference(SceneBuilder& b)
+{
+    build_late_bytes_with(b, true);
 }
 
 /// Boxes of several sizes, some close together, under a sun and a point light: soft shadows,
@@ -1417,7 +1488,10 @@ const velk::vector<SceneSpec>& scenes()
          {{"front", {{0.f, -110.f, 300.f}, 0.f, -15.f}}, {"above", {{180.f, -380.f, 220.f}, 35.f, -50.f}},
           {"close", {{-78.2f, -31.3f, 49.8f}, -10.4f, -35.4f}}},
          build_cube},
-        {"cubes", "boxes of several sizes, a sun and a point light: soft, double and contact shadows",
+        {"late_bytes", "two boxes as an importer builds them, the right one's bytes given a few frames after it is in the scene: drawn, shadowed and casting its shadow once they arrive",
+         {{"front", {{0.f, -110.f, 300.f}, 0.f, -15.f}}},
+         build_late_bytes, build_late_bytes_reference},
+        {"cubes","boxes of several sizes, a sun and a point light: soft, double and contact shadows",
          {{"front", {{0.f, -130.f, 360.f}, 0.f, -18.f}, {{30.f, -120.f, 300.f}, 8.f, -19.f}, 10},
           {"low", {{260.f, -60.f, 260.f}, 45.f, -8.f}}},
          build_cubes},
@@ -1601,6 +1675,18 @@ void place_movers_along(BuiltScene& built, float t)
 }
 
 } // namespace
+
+void deliver_late(BuiltScene& built)
+{
+    ++built.rendered;
+    for (LateBytes& bytes : built.late) {
+        if (bytes.given || built.rendered < bytes.frame || !bytes.buffer) continue;
+        bytes.buffer->set_data(bytes.vbo.data(), bytes.vbo.size(), bytes.ibo.data(), bytes.ibo.size());
+        bytes.given = true;
+        VELK_LOG(I, "inspect: gave a mesh buffer its bytes at frame %ld (%zu vertex bytes, %zu index bytes)", built.rendered,
+                 bytes.vbo.size(), bytes.ibo.size());
+    }
+}
 
 void place_movers(BuiltScene& built, long frame)
 {

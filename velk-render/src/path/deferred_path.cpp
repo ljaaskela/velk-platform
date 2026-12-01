@@ -1434,6 +1434,13 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
             };
             vector<DrawCall> draw_calls;
             const FrameResolveContext resolve_ctx = ctx.make_resolve_context();
+            // VELK_MESH_TRACE=1 (debug): each frame the pass is recorded again, its draws traced
+            // as they are (draw_call_emit.h).
+            const char* mesh_trace = std::getenv("VELK_MESH_TRACE");
+            if (mesh_trace && mesh_trace[0] == '1') {
+                VELK_LOG(I, "mesh trace: %s recorded at frame %llu", second_phase ? "deferred.visibility2" : "deferred.visibility",
+                         static_cast<unsigned long long>(ctx.present_counter));
+            }
             emit_draw_calls(draw_calls, *render_view.batches, *ctx.frame_buffer, *ctx.resources, default_stream_buffers,
                             render_view.view_globals_base, resolve,
                             render_view.has_frustum ? &render_view.frustum : nullptr, ctx.snippets, &resolve_ctx, second_phase,
@@ -1739,6 +1746,23 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             }
             if (extent < pixel * std::sqrt(distance)) continue;
             boxes.push_back(box);
+        }
+        // Meshes whose ray data came this frame, after their place was listed without it: rays
+        // through them found nothing before.
+        const char* mesh_trace = std::getenv("VELK_MESH_TRACE");
+        for (const aabb& b : vs.instance_cull.ray_data_arrived) {
+            WorldBox box;
+            box.min[0] = b.position.x;
+            box.min[1] = b.position.y;
+            box.min[2] = b.position.z;
+            box.max[0] = b.position.x + b.extent.width;
+            box.max[1] = b.position.y + b.extent.height;
+            box.max[2] = b.position.z + b.extent.depth;
+            boxes.push_back(box);
+            if (mesh_trace && mesh_trace[0] == '1') {
+                VELK_LOG(I, "mesh trace: frame %llu a mesh's ray data came, its box listed as a light change",
+                         static_cast<unsigned long long>(ctx.present_counter));
+            }
         }
     }
     // Lights, compared with how each was when last listed, so that one drifting a little each

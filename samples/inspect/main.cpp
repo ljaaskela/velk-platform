@@ -466,7 +466,11 @@ int main(int argc, char* argv[])
         auto next_root = velk::create_element();
         next_scene.set_root(next_root);
         FlyCamera next_camera = add_camera(next_scene, next_root, mode == Mode::Reference);
-        built = inspect::build_scene(specs[index], next_scene, next_root, ctx, next_camera.camera, mode == Mode::Reference);
+        // VELK_INSPECT_EAGER=1 (debug): the scene as its reference is built (SceneSpec::build_reference),
+        // drawn as usual: what a scene giving its data later should look like once it has.
+        const char* eager = std::getenv("VELK_INSPECT_EAGER");
+        const bool as_reference = mode == Mode::Reference || (eager && eager[0] == '1');
+        built = inspect::build_scene(specs[index], next_scene, next_root, ctx, next_camera.camera, as_reference);
         // A run without a window captures the view= asked for.
         if (!interactive) next_camera.camera.set_debug_view(kViews[start_view].view);
         // The new view before the old one goes, so that the window's surface stays.
@@ -594,6 +598,7 @@ int main(int argc, char* argv[])
                     VELK_LOG(E, "inspect: window closed during the run");
                     return false;
                 }
+                inspect::deliver_late(built);
                 app.update();
                 app.present();
                 return true;
@@ -1479,6 +1484,7 @@ int main(int argc, char* argv[])
                 text_stale = false;
             }
         }
+        inspect::deliver_late(built);
         app.update();
         app.present();
         check_slow(frame);

@@ -3,6 +3,7 @@
 
 #include <velk/vector.h>
 #include <velk-render/api/render_context.h>
+#include <velk-render/interface/intf_mesh.h>
 #include <velk-scene/api/camera.h>
 #include <velk-scene/api/element.h>
 #include <velk-scene/api/scene.h>
@@ -80,10 +81,22 @@ struct LookLight
     float night = 0.f;
 };
 
+/// Bytes a scene gives a mesh buffer after the mesh is in the scene: at the `frame`-th frame
+/// rendered since the scene was built, once.
+struct LateBytes
+{
+    velk::IMeshBuffer::Ptr buffer;
+    velk::vector<uint8_t> vbo;
+    velk::vector<uint8_t> ibo;
+    long frame = 0;
+    bool given = false;
+};
+
 /// What a scene built: its elements, each a child of the scene's root (shapes take their place
 /// from layout, so they stay at the top), and what it moves over its first `frames` frames. A
 /// scene with a look switch: its lights, and the frames from `night_from` to `night_to` it is
-/// night in a run, day before and after.
+/// night in a run, day before and after. The bytes it gives later, and the frames rendered since
+/// it was built.
 struct BuiltScene
 {
     velk::vector<velk::Element> elements;
@@ -93,7 +106,12 @@ struct BuiltScene
     long night_from = 0;
     long night_to = 0;
     int night = -1;  ///< The look its lights have: 1 night, 0 day, -1 not set yet.
+    velk::vector<LateBytes> late;
+    long rendered = 0;
 };
+
+/// Counts a frame of @p built about to be rendered and gives the bytes due by then.
+void deliver_late(BuiltScene& built);
 
 /// Places each of @p built's movers where it is at frame @p frame: on its way, then at its end.
 void place_movers(BuiltScene& built, long frame);

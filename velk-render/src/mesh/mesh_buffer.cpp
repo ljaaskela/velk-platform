@@ -2,7 +2,9 @@
 
 #include <velk-render/interface/intf_gpu_resource_manager.h>
 #include <velk-render/interface/intf_render_backend.h>
+#include <velk/api/velk.h>
 
+#include <cstdlib>
 #include <cstring>
 
 namespace velk::impl {
@@ -57,6 +59,13 @@ bool MeshBuffer::ensure_geometry(IGpuResourceManager& resources)
     if (fresh) {
         region_ = arena->alloc(need, kMeshRegionAlign);
         if (!region_.valid()) return false;
+        // VELK_MESH_TRACE=1 (debug): each region a buffer's bytes take.
+        const char* trace = std::getenv("VELK_MESH_TRACE");
+        if (trace && trace[0] == '1') {
+            VELK_LOG(I, "mesh trace: buffer %p takes a region of %llu bytes at word %llu (vbo %zu, ibo %zu)",
+                     static_cast<const void*>(this), static_cast<unsigned long long>(need),
+                     static_cast<unsigned long long>(region_.offset() / kMeshWordSize), vbo_size_, ibo_size_);
+        }
     }
 
     const uint8_t* bytes = get_data();

@@ -240,11 +240,13 @@ private:
     /// delivery still queued when the renderer goes touches only the flag.
     ::velk::shared_ptr<std::atomic<bool>> uploads_woken_ = ::velk::make_shared<std::atomic<bool>>(false);
     /// The resources the sweep has seen, each heard once: the subscription ends with the entry,
-    /// which goes when its resource does or with the renderer.
+    /// which goes when its resource does or with the renderer. `empty` while the sweep has seen
+    /// it without bytes and they have not reached the GPU since: what draws it was made without them.
     struct HeardResource
     {
         IBuffer::WeakPtr resource;
         ScopedHandler changed;
+        bool empty = false;
     };
     std::unordered_map<const IBuffer*, HeardResource> heard_resources_;
     /// While VELK_HOLD_MESH is set (hold_mesh_switch): the mesh buffer the upload sweep keeps
