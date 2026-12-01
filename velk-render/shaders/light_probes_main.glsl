@@ -216,6 +216,11 @@ shared float s_uncapped[VELK_RT_GROUP_THREADS];
 #define VELK_PROBE_YOUNG_ROUNDS 4u
 // The most frames of rays the last frame's probe counts for in an unsettled cell's light as shown.
 #define VELK_PROBE_PRIOR 16.0
+// For each probe of the group, from its first thread before the rays: the last frame's probe at
+// its place (VELK_LIGHT_NONE for none), that probe's normal, and whether a change came since.
+shared uint s_prior[VELK_RT_GROUP_THREADS];
+shared vec3 s_prior_n[VELK_RT_GROUP_THREADS];
+shared uint s_prior_stale[VELK_RT_GROUP_THREADS];
 // The deepest any thread's walk stack got, for one write to the log's word a group.
 shared uint s_deepest;
 // What the group's walks did, for the log (VELK_POOL_SUM_WALK_PROBES, VELK_POOL_SUM_WALK_REFLECT):
@@ -674,11 +679,33 @@ void velk_probes_trace(uint lane)
     vec3 n = vec3(0.0, 1.0, 0.0);
     if (live) live = velk_probe_place(square, width, height, pos, n);
 
+    // The last frame's probe at this place, looked up once a probe by its first thread, for the
+    // rounds below and the light it shows.
+    if (ray == 0u) {
+        uint found = 0xFFFFFFFFu;
+        vec3 found_n = n;
+        bool stale = false;
+        if (live && add && had < VELK_CELL_SETTLED) {
+            found = velk_probe_reproject(pos, n, width, height, across, found_n);
+            if (found != 0xFFFFFFFFu) {
+                uint key;
+                uint check;
+                int level;
+                velk_cell_key(pos, n, key, check, level);
+                stale = pc.more.y >= g.present_counter || velk_cell_changed(pc.more.z, pos, level);
+            }
+        }
+        s_prior[local] = found;
+        s_prior_n[local] = found_n;
+        s_prior_stale[local] = stale ? 1u : 0u;
+    }
     if (lane == 0u) s_deepest = 0u;
     velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
 
+    uint before = s_prior[local];
+    bool prior_stale = s_prior_stale[local] != 0u;
     vec3 light = vec3(0.0);
     vec3 dir = n;
     uint read_block = live ? velk_probe_trace_block(square, cell, add) : 0xFFFFFFFFu;
@@ -694,9 +721,13 @@ void velk_probes_trace(uint lane)
     g_probe_top = 0.0;
     g_probe_top_map = 0u;
     // A young cell's probe casts several rounds, each with another of the four direction patterns
-    // and a jitter that moves each frame (velk_probe_ray_dir); the sums keep each ray's light with
-    // the direction it came from.
-    uint rounds = add && had < VELK_PROBE_YOUNG ? VELK_PROBE_YOUNG_ROUNDS : 1u;
+    // and a jitter that moves each frame (velk_probe_ray_dir), unless the last frame's probe at its
+    // place carries what it shows; the sums keep each ray's light with the direction it came from.
+    bool carried = before != 0xFFFFFFFFu && !prior_stale;
+#ifdef VELK_NO_PROBE_PRIOR
+    carried = false;
+#endif
+    uint rounds = add && had < VELK_PROBE_YOUNG && !carried ? VELK_PROBE_YOUNG_ROUNDS : 1u;
     vec3 light_sum = vec3(0.0);
     vec3 moment_r = vec3(0.0);
     vec3 moment_g = vec3(0.0);
@@ -822,8 +853,8 @@ void velk_probes_trace(uint lane)
         velk_light.data[t + 1u] = add ? 1u : 0u;
         velk_light.data[t + 2u] = had;
         velk_light.data[t + 3u] = cell;
-        vec3 before = add && had > 0u ? velk_probe_read(cell + VELK_CELL_LIGHT).e : vec3(0.0);
-        for (uint c = 0u; c < 3u; ++c) velk_light.data[t + 4u + c] = floatBitsToUint(before[c]);
+        vec3 held = add && had > 0u ? velk_probe_read(cell + VELK_CELL_LIGHT).e : vec3(0.0);
+        for (uint c = 0u; c < 3u; ++c) velk_light.data[t + 4u + c] = floatBitsToUint(held[c]);
         velk_light.data[t + 10u] = probe;
         velk_light.data[t + 11u] = floatBitsToUint(ceiling);
     }
@@ -863,19 +894,9 @@ void velk_probes_trace(uint lane)
         // rays. The probe holds the frames its light stands for, the cell its own rays alone. Not
         // where a change came since that probe, whose light may have gone.
         bool fresh = had == 0u;
-        uint before = 0xFFFFFFFFu;
-        vec3 then_n = cn;
-        if (samples < VELK_CELL_SETTLED) before = velk_probe_reproject(pos, n, width, height, across, then_n);
-        bool stale = false;
-        int level = 0;
-        if (before != 0xFFFFFFFFu || fresh) {
-            uint key;
-            uint check;
-            velk_cell_key(pos, n, key, check, level);
-            stale = pc.more.y >= g.present_counter || velk_cell_changed(pc.more.z, pos, level);
-        }
+        vec3 then_n = s_prior_n[local];
         float seed = 0.0;
-        if (before != 0xFFFFFFFFu && !stale) {
+        if (before != 0xFFFFFFFFu && !prior_stale) {
             float left = 1.0 - float(samples) / float(VELK_CELL_SETTLED);
             seed = min(uintBitsToFloat(velk_light.data[before + VELK_PROBE_FRAMES]), VELK_PROBE_PRIOR) * left;
         }
@@ -883,13 +904,17 @@ void velk_probes_trace(uint lane)
         if (pc.shapes_base != 0xFFFFFFFFu) {
             uint sum = pc.shapes_base + VELK_POOL_SUM_PROBE_PRIOR;
             if (fresh) {
+                uint key;
+                uint check;
+                int level;
+                velk_cell_key(pos, n, key, check, level);
                 uint up_key;
                 uint up_check;
                 velk_cell_key_at(pos, n, level + 1, up_key, up_check);
                 uint up = velk_cell_lookup(pc.more.x, up_key, up_check);
                 atomicAdd(velk_light.data[sum], 1u);
                 if (before != 0xFFFFFFFFu) atomicAdd(velk_light.data[sum + 1u], 1u);
-                if (before != 0xFFFFFFFFu && !stale) atomicAdd(velk_light.data[sum + 2u], 1u);
+                if (before != 0xFFFFFFFFu && !prior_stale) atomicAdd(velk_light.data[sum + 2u], 1u);
                 if (up != 0xFFFFFFFFu) {
                     atomicAdd(velk_light.data[sum + 3u], 1u);
                     atomicAdd(velk_light.data[sum + 4u], velk_light.data[up + VELK_CELL_SAMPLES]);
