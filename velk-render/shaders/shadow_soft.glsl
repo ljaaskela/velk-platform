@@ -24,18 +24,6 @@ ivec2 velk_sun_tap(ivec2 c, uint k, float radius, float turn)
     return c + ivec2(round(vec2(cos(a), sin(a)) * r));
 }
 
-// Where in the screen, in pixels, the point `u` off `p` perpendicular to the light `L` lands when
-// carried along the light onto the plane through `p` facing `n` (`lean` its N.L, away from zero):
-// false behind the camera.
-bool velk_sun_land(vec3 p, vec3 n, vec3 L, float lean, vec3 u, mat4 vp, out vec2 px)
-{
-    vec4 clip = vp * vec4(p + u - L * (dot(n, u) / lean), 1.0);
-    px = vec2(0.0);
-    if (!(clip.w > 1e-6)) return false;
-    px = (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(pc.width), float(pc.height));
-    return true;
-}
-
 // The soft shadows' words in the light arena (DeferredPath::emit_shadow_soft_passes), from their
 // first word: a header; then for each pixel, row by row, VELK_SHADOW_PIXEL_WORDS words: the
 // VELK_SHADOW_LIGHTS lights the softening takes of it (velk_shadow_pack), VELK_LIGHT_NONE for

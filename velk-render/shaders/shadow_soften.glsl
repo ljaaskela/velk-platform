@@ -79,7 +79,8 @@ void main()
         vec3 n3 = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], coord, 0).xyz;
         vec3 p = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], coord, 0).xyz;
         mat4 vp = VELK_GLOBALS.view_projection;
-        float clip_w = (vp * vec4(p, 1.0)).w;
+        vec4 clip_p = vp * vec4(p, 1.0);
+        float clip_w = clip_p.w;
         if (dot(n3, n3) < 1e-6 || !(clip_w > 1e-6)) continue;
         vec3 nrm = normalize(n3);
         // Pixels a world unit spans at this depth.
@@ -160,17 +161,22 @@ void main()
             vec2 offsets[kSunTaps];
             uint landed = 0u;
             float wide = 0.0;
+            // A tap `u` = x ua + y ub off `p`, carried along the light onto the plane through `p`
+            // facing `nrm`, is p + u - L (nrm.u) / lean, linear in u: in clip space it lands at
+            // clip_p + x clip_a + y clip_b, and in the screen where that divides, if in front.
+            vec4 clip_a = on_screen ? vec4(0.0) : vp * vec4(ua - L * (dot(nrm, ua) / lean), 0.0);
+            vec4 clip_b = on_screen ? vec4(0.0) : vp * vec4(ub - L * (dot(nrm, ub) / lean), 0.0);
+            vec2 screen = vec2(float(pc.width), float(pc.height));
             for (uint k = 0u; k < kSunTaps; ++k) {
                 float a = float(k) * 2.39996323 + turn + 1.3;
                 float r = sqrt((float(k) + 0.5) / float(kSunTaps));
-                vec3 u = (ua * cos(a) + ub * sin(a)) * r;
                 offsets[k] = vec2(0.0);
                 if (on_screen) {
                     offsets[k] = vec2(cos(a), sin(a)) * r * max(length(ua), length(ub)) * per_unit;
                 } else {
-                    vec2 px;
-                    if (!velk_sun_land(p, nrm, L, lean, u, vp, px)) continue;
-                    offsets[k] = px - centre;
+                    vec4 clip = clip_p + clip_a * (cos(a) * r) + clip_b * (sin(a) * r);
+                    if (!(clip.w > 1e-6)) continue;
+                    offsets[k] = (clip.xy / clip.w * 0.5 + 0.5) * screen - centre;
                 }
                 landed |= 1u << k;
                 wide = max(wide, length(offsets[k]));
