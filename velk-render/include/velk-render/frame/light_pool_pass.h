@@ -181,6 +181,15 @@ inline void reserve_light_pool(LightPool& pool, const InstanceCullPass& culling,
                             "%.3f %.3f, light %.4f %.4f %.4f",
                          packed & 0xFFFFu, packed >> 16u, flags >> 8u, place[0], place[1], place[2], place[3], place[4], place[5],
                          place[6], place[7], place[8], place[9], place[10], place[11], place[12], place[13], place[14]);
+                {
+                    // Its record, the record's entry, its cluster's width on screen as the claim
+                    // measures it, and the search list's records this frame (VELK_LIGHT_READ_RECORD).
+                    const uint32_t* w = r + kLightReadPixels + k * kLightReadWords + 80u;
+                    float across = 0.f;
+                    std::memcpy(&across, w + 2, sizeof(across));
+                    VELK_LOG(I, "light read %u,%u frame %u record %08x entry %08x across %.1f px; searched %u of %u", packed & 0xFFFFu,
+                             packed >> 16u, flags >> 8u, w[0], w[1], across, w[3], kLightSearchCapacity);
+                }
                 // Its probes (VELK_PROBE_READ_WORDS): the 3 by 3 it reads, index:weight:luminance;
                 // then the one under it, as the decide and the trace left it, and its rays.
                 uint32_t p[kLightProbeReadWords] = {};

@@ -453,6 +453,31 @@ void main()
                 velk_light.data[at + VELK_LIGHT_READ_FIRST_LIGHT + 3u] = velk_pixel_ids(pc.spare4, pc.spare2, coord).x;
                 for (uint c = 0u; c < 3u; ++c) velk_light.data[at + VELK_LIGHT_READ_HIGHLIGHTS + c] = floatBitsToUint(highlights[c]);
                 for (uint c = 0u; c < 3u; ++c) velk_light.data[at + VELK_LIGHT_READ_NORMAL + c] = floatBitsToUint(N[c]);
+                uvec2 read_ids = velk_pixel_ids(pc.spare4, pc.spare2, coord);
+                VelkDrawData read_draw = velk_draw_data.data[velk_ids_draw(read_ids)];
+                uint read_record = velk_ids_record(read_draw, read_ids);
+                uint read_entry = read_record == VELK_NO_RECORD ? VELK_LIGHT_NONE : velk_culling.data[read_record + VELK_RECORD_ENTRY];
+                float read_across = -1.0;
+                if (read_entry != VELK_LIGHT_NONE && read_entry != VELK_CUT_QUAD) {
+                    // As the light claim measures it (velk_light_claim).
+                    uint cluster = velk_culling.data[read_entry + VELK_CLUSTER_ENTRY_TABLE]
+                                 + velk_culling.data[read_record + VELK_RECORD_CLUSTER] * VELK_LOD_CLUSTER_WORDS;
+                    ElementInstance read_inst = velk_instances.data[read_draw.instances_base + velk_ids_slot(read_draw, read_ids)];
+                    mat4 world = velk_sized_world(read_inst.world_matrix, read_inst.offset.xyz, read_inst.size.xyz);
+                    float scale = max(max(length(world[0].xyz), length(world[1].xyz)), length(world[2].xyz));
+                    vec3 own = vec3(uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE]),
+                                    uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 1u]),
+                                    uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 2u]));
+                    float radius = uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * scale;
+                    mat4 rvp = VELK_GLOBALS.view_projection;
+                    float pixels_per_unit = length(vec3(rvp[0][1], rvp[1][1], rvp[2][1])) * VELK_GLOBALS.viewport.y * 0.5;
+                    float away = length(mat3(world) * own + (world[3].xyz - VELK_GLOBALS.cam_pos.xyz));
+                    read_across = 2.0 * radius * pixels_per_unit / max(away, 1e-3);
+                }
+                velk_light.data[at + VELK_LIGHT_READ_RECORD] = read_record;
+                velk_light.data[at + VELK_LIGHT_READ_RECORD + 1u] = read_entry;
+                velk_light.data[at + VELK_LIGHT_READ_RECORD + 2u] = floatBitsToUint(read_across);
+                velk_light.data[at + VELK_LIGHT_READ_RECORD + 3u] = velk_light.data[pc.spare3 + VELK_POOL_SEARCHED];
             }
         }
     }

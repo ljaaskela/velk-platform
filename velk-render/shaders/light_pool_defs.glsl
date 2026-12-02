@@ -87,7 +87,7 @@ bool velk_light_inherits(uint value)
 // light and the colour before tonemapping, three words each; then its metallic, whether its points
 // of light were traced and probes covered it (bits 0 and 1) with the frame that wrote them (the
 // bits from 8 on, its present counter), and how well the probes matched.
-#define VELK_LIGHT_READ_WORDS 80u
+#define VELK_LIGHT_READ_WORDS 84u
 // A read pixel's probes (VELK_DEBUG_PROBE_READS), floats as their bits. From the lighting: the
 // frame (present counter), then for each of the 3 by 3 probes it reads, its index (VELK_LIGHT_NONE
 // for none), its weight and the luminance of its light seen from the pixel's normal, 9 words each
@@ -118,6 +118,11 @@ bool velk_light_inherits(uint value)
 #define VELK_LIGHT_READ_FIRST_LIGHT 70u
 #define VELK_LIGHT_READ_HIGHLIGHTS 74u
 #define VELK_LIGHT_READ_NORMAL 77u
+// Then its record (VELK_NO_RECORD for none) and that record's entry; how wide its cluster is on
+// screen as the light claim measures it, a float as its bits (-1 for none); and the records the
+// light claim had put on the search list by then this frame (VELK_POOL_SEARCHED), which passes
+// VELK_LIGHT_SEARCH_CAPACITY when the list turned one away.
+#define VELK_LIGHT_READ_RECORD 80u
 // Then what it reads of its triangle's pieces (velk_light_explain), from word 24: its record's
 // light word, its triangle, its record's triangles in pieces, its record's coarse light, its
 // triangle's root word, the level it reads (a page, or VELK_PIECE_VERTICES), that level's depth

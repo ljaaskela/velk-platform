@@ -230,7 +230,7 @@ inline constexpr uint32_t kLightMaxSegments = 64;
 /// Pixels VELK_LIGHT_READ can name for the lighting to write its terms at (VELK_DEBUG_READ_TERMS),
 /// and the words of each one's terms (VELK_LIGHT_READ_WORDS).
 inline constexpr uint32_t kLightReadPixels = 4;
-inline constexpr uint32_t kLightReadWords = 80;
+inline constexpr uint32_t kLightReadWords = 84;
 /// The words of each read pixel's probes (VELK_PROBE_READ_WORDS, VELK_DEBUG_PROBE_READS).
 inline constexpr uint32_t kLightProbeReadWords = 128;
 inline constexpr uint32_t kLightPoolAheadFrames = 40;
@@ -385,9 +385,9 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
                                                     kLightReadPixels words */                                        \
     X(ReadTerms, READ_TERMS, 11)                 /* the lighting's terms at them, kLightReadWords each \
                                                     (VELK_LIGHT_READ_*) */                                           \
-    X(ProbeReads, PROBE_READS, 331)              /* the probes they read and the rays of the one under \
+    X(ProbeReads, PROBE_READS, 347)              /* the probes they read and the rays of the one under \
                                                     them, kLightProbeReadWords each (VELK_PROBE_READ_*) */           \
-    X(End, END, 843)
+    X(End, END, 859)
 
 #define VELK_LIGHT_POOL_CPP_WORD(cpp, glsl, word) inline constexpr uint32_t kLightPool##cpp = word;
 VELK_LIGHT_POOL_HEADER(VELK_LIGHT_POOL_CPP_WORD)
