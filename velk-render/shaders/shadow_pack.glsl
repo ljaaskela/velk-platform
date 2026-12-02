@@ -127,6 +127,11 @@ void main()
         }
         uint at = velk_shadow_pack_word(base, pixel);
         for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) velk_light.data[at + j] = packed[j];
+#ifdef VELK_SHADOW_KEY
+        // The softening asks a pixel whether it is alike only if the pixel took a light.
+        velk_light.data[velk_shadow_key_word(base, pixel)] =
+            packed[0] != VELK_LIGHT_NONE ? velk_shadow_key(coord, uvec2(width, height)) : VELK_SHADOW_KEY_NONE;
+#endif
         velk_light.data[velk_shadow_soft_word(base, pixels, pixel)] = 0xFFFFFFFFu;
     }
     if (flags != 0u) atomicOr(s_tile_flags, flags);

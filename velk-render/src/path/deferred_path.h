@@ -345,6 +345,11 @@ public:
         bool transparent_dirty = true;
         TransparentLitPushC transparent_lit_recorded{};
 
+        /// With VELK_SHADOW_KEY_COUNTS, how the softening decided its taps, in the debug arena
+        /// (velk_shadow_key_alike), the frame they were last logged and what they were then.
+        ArenaRegion shadow_key_counts;
+        uint64_t shadow_key_logged = 0;
+        uint32_t shadow_key_last[4] = {};
         /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;

@@ -1,5 +1,8 @@
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_SHADOW_SOFT_GLSL
+#ifdef VELK_SHADOW_KEY_COUNTS
+#velk_include VELK_ARENA_DEBUG_GLSL
+#endif
 // The soft shadows' third pass, a group a listed tile, a thread a pixel: each light the first pass
 // took of the pixel spread over the penumbra its size gives, from what the points of light say,
 // with no rays. First how far
@@ -55,6 +58,7 @@ void main()
     uint width = velk_light.data[base + VELK_SHADOW_WIDTH];
     uint height = velk_light.data[base + VELK_SHADOW_HEIGHT];
     uint pixels = width * height;
+    uvec2 size = uvec2(width, height);
     uint tiles_x = (width + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     uint tiles = tiles_x * ((height + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE);
     uint listed = min(velk_light.data[base + VELK_SHADOW_LISTED], tiles);
@@ -114,7 +118,9 @@ void main()
                 known = known || (theirs[i] != VELK_LIGHT_NONE && velk_shadow_code(theirs[i]) != 0u);
             }
             if (!known) continue;
-#ifndef VELK_SHADOW_SKIP_ALIKE
+#if defined(VELK_SHADOW_KEY) && !defined(VELK_SHADOW_SKIP_ALIKE)
+            if (!velk_shadow_key_alike(velk_light.data[qat + VELK_SHADOW_LIGHTS], q, size, p, nrm)) continue;
+#elif !defined(VELK_SHADOW_SKIP_ALIKE)
             vec3 pq;
             if (!velk_sun_alike(q, p, nrm, pq)) continue;
 #endif
@@ -183,9 +189,12 @@ void main()
                 if ((landed & (1u << k)) == 0u) continue;
                 ivec2 q = ivec2(floor(centre + offsets[k] * scale));
                 if (q.x < 0 || q.y < 0 || uint(q.x) >= width || uint(q.y) >= height) continue;
-                uint theirs = velk_shadow_find(base, uint(q.y) * width + uint(q.x), light);
+                uint qpixel = uint(q.y) * width + uint(q.x);
+                uint theirs = velk_shadow_find(base, qpixel, light);
                 if (theirs == VELK_LIGHT_NONE) continue;
-#ifndef VELK_SHADOW_SKIP_ALIKE
+#if defined(VELK_SHADOW_KEY) && !defined(VELK_SHADOW_SKIP_ALIKE)
+                if (!velk_shadow_key_alike(velk_light.data[velk_shadow_key_word(base, qpixel)], q, size, p, nrm)) continue;
+#elif !defined(VELK_SHADOW_SKIP_ALIKE)
                 vec3 pq;
                 if (!velk_sun_alike(q, p, nrm, pq)) continue;
 #endif
@@ -197,4 +206,10 @@ void main()
         }
         velk_light.data[velk_shadow_soft_word(base, pixels, pixel)] = result;
     }
+#ifdef VELK_SHADOW_KEY_COUNTS
+    // pc.spare1: the counts' first word in the debug arena.
+    for (uint i = 0u; i < 4u; ++i) {
+        if (g_key_counts[i] != 0u) atomicAdd(velk_debug.data[pc.spare1 + i], g_key_counts[i]);
+    }
+#endif
 }

@@ -334,12 +334,38 @@ constexpr uint32_t kNodeSnapWords = 2u + kNodeSnapSlots * kNodeSnapSlotWords;
 
 // The soft shadows' words (VELK_SHADOW_SOFT_GLSL): a header of kShadowHeaderWords, whose words are
 // the pixels a row, the rows, the softening's dispatch (three words from kShadowArgs) and the
-// tiles listed; kShadowLights words and one more a pixel; and two words a tile of kShadowTile by
+// tiles listed; kShadowLights words (and with VELK_SHADOW_KEY the surface key) and one more a
+// pixel; and two words a tile of kShadowTile by
 // kShadowTile pixels, its edge flags and the list of tiles.
 constexpr uint32_t kShadowHeaderWords = 8;
 constexpr uint32_t kShadowArgs = 2;
 constexpr uint32_t kShadowLights = 4;
 constexpr uint32_t kShadowTile = 8;
+// VELK_SHADOW_KEY=1 (debug, opt in): the soft shadows keep a surface key a pixel, which the
+// softening tests its taps with in place of their two fetches (velk_shadow_key_alike), so a pixel
+// has kShadowLights + 1 words. counts: also how the softening decided its taps' tests, added up
+// in the debug arena and logged every kShadowKeyLogFrames frames: by the key, for a FETCH key, for
+// a normal in the band, for a position in the band. 0 off, 1 the key, 2 the key and the counts.
+constexpr uint32_t kShadowKeyCounts = 4;
+constexpr uint64_t kShadowKeyLogFrames = 60;
+uint32_t shadow_key_mode()
+{
+    const char* mode = std::getenv("VELK_SHADOW_KEY");
+    if (!mode) return 0u;
+    if (std::strcmp(mode, "1") == 0) return 1u;
+    if (std::strcmp(mode, "counts") == 0) return 2u;
+    return 0u;
+}
+// The define the passes that include VELK_SHADOW_SOFT_GLSL take with the key (`on`), and the bit
+// their pipeline tags take for it.
+const char* shadow_key_defines(uint32_t on)
+{
+    return on != 0u ? "#define VELK_SHADOW_KEY\n" : "";
+}
+uint64_t shadow_key_tag(uint32_t on)
+{
+    return on != 0u ? 1ull << 52 : 0ull;
+}
 
 // Composes a deferred-family compute pipeline: the shared prelude
 // (deferred_compute_prelude_src) + the given main() + the intersect_shape
@@ -476,6 +502,9 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     if (reads) head.append(string_view("#define VELK_LIGHT_CODES\n"));
     if (maps) head.append(string_view("#define VELK_LIGHT_MAPS\n"));
     if (no_stand_in) head.append(string_view("#define VELK_NO_INDIRECT_STAND_IN\n"));
+    // The soft shadows' layout with VELK_SHADOW_KEY, which the lighting reads (velk_shadow_apply).
+    const uint32_t key_mode = shadow_key_mode() != 0u ? 1u : 0u;
+    if (key_mode) head.append(string_view(shadow_key_defines(key_mode), std::strlen(shadow_key_defines(key_mode))));
     // VELK_LIGHTING_TERM=direct, indirect or reflect: that term of the lighting alone.
     const char* term = std::getenv("VELK_LIGHTING_TERM");
     const uint64_t term_tag = !term ? 0ull : term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : 0ull;
@@ -507,7 +536,8 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     if (skip_tag == 8ull) head.append(string_view("#define VELK_LIGHTING_SKIP_WALK\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
     const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull)
-                       ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40) ^ (skip_tag << 44);
+                       ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40) ^ (skip_tag << 44)
+                       ^ shadow_key_tag(key_mode);
     return compose_deferred_compute_pipeline(ctx, string_view(head), tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 
@@ -682,7 +712,8 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
     const uint32_t tiles_y = (size.y + kShadowTile - 1u) / kShadowTile;
     const uint64_t pixels = uint64_t(size.x) * size.y;
     const uint64_t tiles = uint64_t(tiles_x) * tiles_y;
-    vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (kShadowLights + 1u) + 2u * tiles) * sizeof(uint32_t));
+    const uint32_t pixel_words = kShadowLights + (shadow_key_mode() != 0u ? 1u : 0u);
+    vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (pixel_words + 1u) + 2u * tiles) * sizeof(uint32_t));
     vs.shadow_soft_size = size;
     if (vs.shadow_soft.valid()) {
         const uint32_t header[kShadowHeaderWords] = {size.x, size.y, 0u, 1u, 1u, 0u, 0u, 0u};
@@ -695,6 +726,15 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
     if (test_diagnostics_enabled() && !vs.test_words.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.test_words = debug->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
+        }
+    }
+    if (shadow_key_mode() == 2u && !vs.shadow_key_counts.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.shadow_key_counts = debug->alloc(kShadowKeyCounts * sizeof(uint32_t));
+            if (vs.shadow_key_counts.valid()) {
+                const uint32_t zero[kShadowKeyCounts] = {};
+                debug->write_at(vs.shadow_key_counts.offset(), zero, sizeof(zero));
+            }
         }
     }
     if (quad_rebuild_switch().on && !vs.node_snapshot.valid()) {
@@ -2994,12 +3034,24 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     // recorded before this one naming the old buffer.
     if (!vs.shadow_soft.valid() || vs.shadow_soft_size != vs.gbuffer_size) return;
 
+    // With VELK_SHADOW_KEY, the layout with the surface key in every pass (shadow_key_defines); the
+    // counts only in the softening, and only with their words.
+    const uint32_t key_mode = shadow_key_mode() != 0u ? 1u : 0u;
+    const bool key_counts = key_mode != 0u && vs.shadow_key_counts.valid();
+    const string_view key_head(shadow_key_defines(key_mode), std::strlen(shadow_key_defines(key_mode)));
+    const uint64_t key_tag = shadow_key_tag(key_mode);
     // With a moving light's shadow map this frame, the packing that reads it (VELK_LIGHT_MAPS).
-    auto pack_pipeline = vs.light_map_count != 0
-        ? compose_deferred_compute_pipeline(ctx, "#define VELK_LIGHT_MAPS\n", 0x5348'4450'4143'4b01ULL ^ kLightMapsVariant, false, 5u,
-                                            shadow_pack_main_src)
-        : compose_deferred_compute_pipeline(ctx, shadow_pack_main_src, 0x5348'4450'4143'4b01ULL, false, 5u);
-    auto tiles_pipeline = compose_deferred_compute_pipeline(ctx, shadow_tiles_main_src, 0x5348'4454'494c'4501ULL, false, 5u);
+    string pack_defines;
+    if (vs.light_map_count != 0) pack_defines.append(string_view("#define VELK_LIGHT_MAPS\n"));
+    pack_defines.append(key_head);
+    const uint64_t pack_tag = 0x5348'4450'4143'4b01ULL ^ (vs.light_map_count != 0 ? kLightMapsVariant : 0ull) ^ key_tag;
+    auto pack_pipeline = !pack_defines.empty()
+        ? compose_deferred_compute_pipeline(ctx, string_view(pack_defines), pack_tag, false, 5u, shadow_pack_main_src)
+        : compose_deferred_compute_pipeline(ctx, shadow_pack_main_src, pack_tag, false, 5u);
+    const uint64_t tiles_tag = 0x5348'4454'494c'4501ULL ^ key_tag;
+    auto tiles_pipeline = key_mode != 0u
+        ? compose_deferred_compute_pipeline(ctx, key_head, tiles_tag, false, 5u, shadow_tiles_main_src)
+        : compose_deferred_compute_pipeline(ctx, shadow_tiles_main_src, tiles_tag, false, 5u);
     // VELK_SHADOW_SKIP=alike, search or kernel (debug): that part of the softening left out, to
     // tell what it costs. alike: every tap taken as on a surface like the pixel's, with no fetches;
     // search: the pixel's own reach only; kernel: the pixel's own value only.
@@ -3013,10 +3065,13 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
                             : soften_skip_tag == 2ull ? "#define VELK_SHADOW_SKIP_SEARCH\n"
                             : soften_skip_tag == 3ull ? "#define VELK_SHADOW_SKIP_KERNEL\n"
                                                       : nullptr;
-    const uint64_t soften_tag = 0x5348'4453'4f46'5401ULL ^ (soften_skip_tag << 40);
-    auto soften_pipeline = soften_head
-        ? compose_deferred_compute_pipeline(ctx, string_view(soften_head, std::strlen(soften_head)), soften_tag, false, 5u,
-                                            shadow_soften_main_src)
+    string soften_defines;
+    if (soften_head) soften_defines.append(string_view(soften_head, std::strlen(soften_head)));
+    soften_defines.append(key_head);
+    if (key_counts) soften_defines.append(string_view("#define VELK_SHADOW_KEY_COUNTS\n"));
+    const uint64_t soften_tag = 0x5348'4453'4f46'5401ULL ^ (soften_skip_tag << 40) ^ key_tag ^ (key_counts ? 1ull << 44 : 0ull);
+    auto soften_pipeline = !soften_defines.empty()
+        ? compose_deferred_compute_pipeline(ctx, string_view(soften_defines), soften_tag, false, 5u, shadow_soften_main_src)
         : compose_deferred_compute_pipeline(ctx, shadow_soften_main_src, soften_tag, false, 5u);
     if (!pack_pipeline || !tiles_pipeline || !soften_pipeline) return;
 
@@ -3041,6 +3096,25 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     pc.spare4 = pixel_ids_word(vs);
     pc.spare2 = vs.visibility_size.x;
     std::memcpy(&pc.spare5, &kLightPixels, sizeof(float));
+    if (key_counts) {
+        pc.spare1 = static_cast<uint32_t>(vs.shadow_key_counts.offset() / sizeof(uint32_t));
+        // What was added since the last log, as the frames in flight have added it; the shares
+        // are what matters, not which frames they are of. The words wrap; a difference does not
+        // while fewer than 2^32 taps come between two logs.
+        if (ctx.present_counter >= vs.shadow_key_logged + kShadowKeyLogFrames) {
+            vs.shadow_key_logged = ctx.present_counter;
+            if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+                uint32_t now[kShadowKeyCounts] = {};
+                debug->read_at(vs.shadow_key_counts.offset(), now, sizeof(now));
+                uint32_t c[kShadowKeyCounts];
+                for (uint32_t i = 0; i < kShadowKeyCounts; ++i) {
+                    c[i] = now[i] - vs.shadow_key_last[i];
+                    vs.shadow_key_last[i] = now[i];
+                }
+                VELK_LOG(I, "shadow key: taps by key %u, fetch key %u, normal band %u, plane band %u", c[0], c[1], c[2], c[3]);
+            }
+        }
+    }
 
     const auto dispatch = [&](IGpuCommandBuffer& cmd, const IGpuPipeline::Ptr& pipeline, uint32_t groups_x, uint32_t groups_y) {
         DispatchCall dc{};
