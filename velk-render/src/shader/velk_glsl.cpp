@@ -608,6 +608,7 @@ R"(
 // A command whose arguments fail a check at sites 24, 25, 28 or 29 is not drawn, so that the
 // frame lives to report it.
 #define VELK_CLUSTER_MAX_TRIANGLES 256u  // kClusterMaxTriangles in blas.h
+#define VELK_CLUSTER_MAX_VERTICES 256u   // kClusterMaxVertices in blas.h
 #define VELK_CHECK_SITE_COUNTS 8u
 #define VELK_CHECK_SITES 32u
 #define VELK_CHECK_LIVE 40u

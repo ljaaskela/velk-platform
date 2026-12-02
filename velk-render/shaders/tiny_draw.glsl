@@ -37,6 +37,19 @@ float tiny_edge(vec2 a, vec2 b, vec2 p)
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
+// A vertex of the cluster on screen: x and y in pixels, z the depth, w 1 when it is behind the
+// camera.
+vec4 tiny_corner(uint at, TinyInstance inst, GlobalData g, vec2 size)
+{
+    vec3 local = vec3(uintBitsToFloat(velk_mesh_words.data[at]), uintBitsToFloat(velk_mesh_words.data[at + 1u]),
+                      uintBitsToFloat(velk_mesh_words.data[at + 2u]));
+    vec4 clip = g.view_projection * vec4(velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, g), 1.0);
+    return vec4((clip.xy / clip.w * 0.5 + 0.5) * size, clip.z / clip.w, clip.w <= 0.0 ? 1.0 : 0.0);
+}
+
+// The cluster's vertices on screen, each once for all its triangles.
+shared vec4 s_corners[VELK_CLUSTER_MAX_VERTICES];
+
 void main()
 {
     uint index = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
@@ -54,18 +67,21 @@ void main()
     uint count = min(velk_culling.data[cluster + VELK_LOD_CLUSTER_TRIANGLES], VELK_CLUSTER_MAX_TRIANGLES);
     vec2 size = vec2(float(pc.width), float(pc.height));
     uint plane = pc.width * pc.height;
+    uint shared_vertices = min(velk_culling.data[cluster + VELK_LOD_CLUSTER_VERTICES], VELK_CLUSTER_MAX_VERTICES);
+    for (uint v = gl_LocalInvocationID.x; v < shared_vertices; v += 128u) {
+        s_corners[v] = tiny_corner(vertices + v * VELK_VERTEX3D_WORDS, inst, g, size);
+    }
+    barrier();
 
     for (uint t = gl_LocalInvocationID.x; t < count; t += 128u) {
         vec3 s[3];
         bool behind = false;
         for (uint k = 0u; k < 3u; ++k) {
-            uint at = vertices + velk_mesh_words.data[first + t * 3u + k] * VELK_VERTEX3D_WORDS;
-            vec3 local = vec3(uintBitsToFloat(velk_mesh_words.data[at]), uintBitsToFloat(velk_mesh_words.data[at + 1u]),
-                              uintBitsToFloat(velk_mesh_words.data[at + 2u]));
-            vec4 clip = g.view_projection
-                * vec4(velk_rel_position(inst.world_matrix, inst.offset.xyz + local * inst.size.xyz, g), 1.0);
-            behind = behind || clip.w <= 0.0;
-            s[k] = vec3((clip.xy / clip.w * 0.5 + 0.5) * size, clip.z / clip.w);
+            uint index = velk_mesh_words.data[first + t * 3u + k];
+            // An index past the vertices the cluster says it has is transformed here.
+            vec4 c = index < shared_vertices ? s_corners[index] : tiny_corner(vertices + index * VELK_VERTEX3D_WORDS, inst, g, size);
+            behind = behind || c.w != 0.0;
+            s[k] = c.xyz;
         }
         float area = tiny_edge(s[0].xy, s[1].xy, s[2].xy);
         if (behind || area == 0.0) continue;
