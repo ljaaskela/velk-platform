@@ -38,7 +38,8 @@ ivec2 velk_sun_tap(ivec2 c, uint k, float radius, float turn)
 #define VELK_SHADOW_HEIGHT 1u      // the rows
 #define VELK_SHADOW_ARGS 2u        // the softening's dispatch: its groups, at most 65535, 1 and 1
 #define VELK_SHADOW_LISTED 5u      // the tiles listed
-#define VELK_SHADOW_RAY_LISTED 6u  // the tiles listed to ray, emptied before the packing
+#define VELK_SHADOW_RAY_LISTED 6u  // the tiles listed to ray, emptied by the tiles after the rays
+#define VELK_SHADOW_RAY_LOGGED 7u  // what VELK_SHADOW_RAY_LISTED was when the tiles emptied it
 #define VELK_SHADOW_RAY_ARGS 8u    // the rays' dispatch, as VELK_SHADOW_ARGS, its first word emptied too
 #define VELK_SHADOW_HEADER_WORDS 12u
 #define VELK_SHADOW_LIGHTS 4u

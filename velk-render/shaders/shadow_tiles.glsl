@@ -15,6 +15,13 @@ void main()
     int tiles_x = int((width + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE);
     int tiles_y = int((height + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE);
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    // The rays have read their list and their dispatch: emptied for the next frame's packing, the
+    // count kept for VELK_SHADOW_RAY_LOG.
+    if (t.x == 0 && t.y == 0) {
+        velk_light.data[base + VELK_SHADOW_RAY_LOGGED] = velk_light.data[base + VELK_SHADOW_RAY_LISTED];
+        velk_light.data[base + VELK_SHADOW_RAY_LISTED] = 0u;
+        velk_light.data[base + VELK_SHADOW_RAY_ARGS] = 0u;
+    }
     if (t.x >= tiles_x || t.y >= tiles_y) return;
     uint flags = 0u;
     bool rayed = (velk_light.data[velk_shadow_tile_word(base, pixels, uint(t.y * tiles_x + t.x))] & VELK_SHADOW_TILE_RAY) != 0u;

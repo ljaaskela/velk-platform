@@ -148,7 +148,7 @@ void main()
     if (gl_LocalInvocationIndex == 0u && gl_WorkGroupID.x < tiles_x && gl_WorkGroupID.y < tiles_y) {
         uint tile = gl_WorkGroupID.y * tiles_x + gl_WorkGroupID.x;
         velk_light.data[velk_shadow_tile_word(base, pixels, tile)] = s_tile_flags;
-        // A tile with a light to ray, listed once for the rays (emptied before this pass).
+        // A tile with a light to ray, listed once for the rays (emptied by the last frame's tiles).
         if ((s_tile_flags & VELK_SHADOW_TILE_RAY) != 0u) {
             uint tiles = tiles_x * tiles_y;
             uint n = atomicAdd(velk_light.data[base + VELK_SHADOW_RAY_LISTED], 1u);
