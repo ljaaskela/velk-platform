@@ -20,17 +20,15 @@ bool velk_pieces_marked(uint pool, uint page)
 // light. It shortens a step at a time as the pool fills, so that a burst of new pieces while the
 // camera turns does not let every piece out of view go at once. The room is what the last frame
 // left free: this runs before the sweep refills the stack. A pool asked for pages it did not have
-// keeps them VELK_PIECE_KEEP_FRAMES, so that what out-of-view pieces were let keep goes to what is
-// in view before the pool grows; one that cannot grow, half as long for each such frame in a row,
-// down to an eighth, so that the pieces read longest ago make room for those in view.
+// keeps them half as long for each such frame in a row, from VELK_PIECE_KEEP_FRAMES down to an
+// eighth, so that the pieces read longest ago make room for those in view, whether or not the
+// pool can still grow: its growth comes frames later, after a camera jump has needed the pages.
 uint velk_pieces_keep_frames(uint pool)
 {
     uint free_pages = velk_light.data[pool + VELK_POOL_LAST_FREE_PAGES];
     uint pages = velk_light.data[pool + VELK_POOL_PAGES];
     uint demand = velk_light.data[pool + VELK_POOL_DEMAND_FRAMES];
-    // The free stack has room for the most pages the pool may have: all of them are there.
-    bool at_most = pages == velk_light.data[pool + VELK_POOL_MARKS_WORD] - velk_light.data[pool + VELK_POOL_STACK_WORD];
-    if (demand > 0u) return at_most ? VELK_PIECE_KEEP_FRAMES >> min(demand, 3u) : VELK_PIECE_KEEP_FRAMES;
+    if (demand > 0u) return VELK_PIECE_KEEP_FRAMES >> min(demand, 3u);
     if (free_pages * 2u > pages) return 32u * VELK_PIECE_KEEP_FRAMES;
     if (free_pages * 4u > pages) return 8u * VELK_PIECE_KEEP_FRAMES;
     if (free_pages * 8u > pages) return 4u * VELK_PIECE_KEEP_FRAMES;
