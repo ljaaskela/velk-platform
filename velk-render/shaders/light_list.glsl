@@ -31,33 +31,43 @@ bool velk_light_take_rays(uint pool, uint rays, bool first)
 
 // Puts a first trace of `rays` rays of a light of kind `kind` (VELK_LIGHT_TRACE_*) on the trace
 // list (kLightTraceWords); nothing when the list or the frame's budget of rays is full, and it is
-// listed again on a later frame.
-void velk_light_list_entry(uint pool, uint kind, uint at, uint instance, uint table, uint rays)
+// listed again on a later frame. Whether it is on the list.
+bool velk_light_list_entry(uint pool, uint kind, uint at, uint instance, uint table, uint rays)
 {
-    if (!velk_light_take_rays(pool, rays, true)) return;
+    if (!velk_light_take_rays(pool, rays, true)) return false;
     uint i = atomicAdd(velk_light.data[pool + VELK_POOL_TRACES], 1u);
-    if (i >= VELK_LIGHT_TRACE_CAPACITY) return;
+    if (i >= VELK_LIGHT_TRACE_CAPACITY) return false;
     uint w = velk_light.data[pool + VELK_POOL_TRACE_WORD] + i * VELK_LIGHT_TRACE_WORDS;
     velk_light.data[w + VELK_TRACE_ENTRY_HOW] = kind;
     velk_light.data[w + VELK_TRACE_ENTRY_AT] = at;
     velk_light.data[w + VELK_TRACE_ENTRY_INSTANCE] = instance;
     velk_light.data[w + VELK_TRACE_ENTRY_TABLE] = table;
+    return true;
 }
 
 // Lists the coarse light of the own points whose first page is `page`, once a frame, when it is
 // due: eight rays for each of `lights`, as a first trace, so that it comes before the points' later
-// traces. The frame's low bits go into it, so another pixel finds it listed.
-void velk_light_list_coarse(uint pool, uint page, uint instance, uint frame, uint lights)
+// traces. The frame's low bits go into it, so another pixel finds it listed. With `own`, its own
+// points just laid out go with it (VELK_LIGHT_TRACE_WITH_OWN), a ray each of their lights, when the
+// budget has room for them too; whether they did.
+bool velk_light_list_coarse(uint pool, uint page, uint instance, uint frame, uint lights, bool own)
 {
     uint first = velk_light_page(pool, page);
     uint at = first + VELK_PAGE_COARSE;
     uint value = velk_light.data[at];
-    if (value < VELK_LIGHT_ONE_VALUE || value >= VELK_LIGHT_PENDING || !velk_light_one_due(value)) return;
+    if (value < VELK_LIGHT_ONE_VALUE || value >= VELK_LIGHT_PENDING || !velk_light_one_due(value)) return false;
     uint listed = (value & ~(31u << VELK_LIGHT_ONE_QUEUED_SHIFT)) | ((frame & 31u) << VELK_LIGHT_ONE_QUEUED_SHIFT);
-    if (listed == value || atomicCompSwap(velk_light.data[at], value, listed) != value) return;
+    if (listed == value || atomicCompSwap(velk_light.data[at], value, listed) != value) return false;
     // Seeded, its trace casts no rays.
-    velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE, page, instance, velk_light.data[first + VELK_PAGE_CLUSTER],
-                          velk_light_seeded(value) ? 1u : max(lights, 1u));
+    uint table = velk_light.data[first + VELK_PAGE_CLUSTER];
+    uint rays = velk_light_seeded(value) ? 1u : max(lights, 1u);
+    uint own_rays = velk_light_own_points(first) * clamp(lights, 1u, VELK_LIGHT_SLOTS);
+    if (own && velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE | VELK_LIGHT_TRACE_WITH_OWN, page, instance, table,
+                                     rays + own_rays)) {
+        return true;
+    }
+    velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE, page, instance, table, rays);
+    return false;
 }
 
 // Puts the point of light whose words start at `word` on a point list, as `entry_first` and

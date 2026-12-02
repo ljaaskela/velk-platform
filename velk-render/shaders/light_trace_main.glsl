@@ -200,10 +200,11 @@ void velk_points_store(uint pw, uint bw, uint value, uint blockers, uint state)
 // place among its due lights is its lane modulo `lanes`, and adds what they found into the group's
 // s_slot arrays for its place among the group's points, `point_in_group`, which
 // velk_points_store_spread puts together.
+void velk_points_trace_at(uint pool, uint first, uint piece, uint piece_slot, uint q, uint instance, uint frame, uint lane,
+                          uint lanes, uint point_in_group);
 void velk_points_trace_point(uint pool, uint i, uint frame, uint counts[VELK_LIGHT_LISTS], uint takes[VELK_LIGHT_LISTS], uint lane,
                              uint lanes, uint point_in_group)
 {
-    GlobalData g = VELK_GLOBALS;
     uint list = VELK_LIGHT_NONE;
     uint listed_points = 0u;
     uint place = i;
@@ -238,6 +239,16 @@ void velk_points_trace_point(uint pool, uint i, uint frame, uint counts[VELK_LIG
         piece_slot = owner >> 24u;
         if (piece_slot >= velk_light_pieced(first)) return;
     }
+    velk_points_trace_at(pool, first, piece, piece_slot, q, instance, frame, lane, lanes, point_in_group);
+}
+
+// Traces the point of light `q` of the record whose first page starts at `first` (instance
+// `instance`), or with `piece` not VELK_LIGHT_NONE, point `q` of that piece of its triangle
+// `piece_slot`, on lane `lane` of `lanes` (velk_points_trace_point).
+void velk_points_trace_at(uint pool, uint first, uint piece, uint piece_slot, uint q, uint instance, uint frame, uint lane,
+                          uint lanes, uint point_in_group)
+{
+    GlobalData g = VELK_GLOBALS;
     uint kind = velk_light.data[first + VELK_PAGE_KIND];
     if (piece == VELK_LIGHT_NONE && q >= velk_light_own_points(first)) return;
     uint cluster = velk_light.data[first + VELK_PAGE_CLUSTER];
@@ -355,8 +366,9 @@ void velk_points_trace_point(uint pool, uint i, uint frame, uint counts[VELK_LIG
     if (lane == 0u) {
         atomicAdd(velk_light.data[pool + (!from_none ? VELK_POOL_SUM_LATER_TRACES
                                                            : restart ? VELK_POOL_SUM_RETRACES : VELK_POOL_SUM_FIRST_TRACES)], 1u);
-        // What the budget charged it: its due lights (velk_light_list_at counted them so).
-        g_rays_charged = r;
+        // What the budget charged it: its due lights (velk_light_list_at counted them so); added up
+        // over the points a lane traces.
+        g_rays_charged += r;
     }
     // Traced: every light it is due now has its ray.
     uint traced = velk_points_traced_state(state, frame);
@@ -527,10 +539,23 @@ void main()
             }
         }
     }
+    // The page's lights, which its own points read, written before any lane traces them.
+    memoryBarrierBuffer();
     barrier();
+    // Its own points just laid out (VELK_LIGHT_TRACE_WITH_OWN), a lane each, by the lights chosen
+    // above. Their rays were charged with this entry's, not on a point list.
+    if (kind == VELK_LIGHT_TRACE_COARSE && (how & VELK_LIGHT_TRACE_WITH_OWN) != 0u) {
+        uint first = velk_light_page(pool, at);
+        uint points = min(velk_light_own_points(first), 256u);
+        for (uint p = lane; p < points; p += VELK_LIGHT_TRACE_THREADS) {
+            velk_points_trace_at(pool, first, VELK_LIGHT_NONE, 0u, p, instance, frame, 0u, 1u, 0u);
+        }
+        g_rays_charged = 0u;
+    }
     // Seeded from its record's one value (velk_light_seeded), whose lights these are: traced.
     if (kind == VELK_LIGHT_TRACE_COARSE && velk_light_seeded(old)) {
         if (lane == 0u) velk_light.data[word] = old | VELK_LIGHT_ONE_TRACED;
+        velk_points_count(pool);
         return;
     }
     // Out of its own sphere toward each light, facing it, a ray a light: the first lane of each

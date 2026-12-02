@@ -44,7 +44,7 @@ void velk_light_list_record(uint page, uint instance, uint frame)
     if (page >= velk_light.data[pc.pool_word + VELK_POOL_PAGES]) return;
     uint first = velk_light_page(pc.pool_word, page);
     velk_light_mark_read(first);
-    velk_light_list_coarse(pc.pool_word, page, instance, frame, pc.lights);
+    velk_light_list_coarse(pc.pool_word, page, instance, frame, pc.lights, false);
 }
 
 // Puts an ask for pieces on the split list: for the children of the piece at page `page`, or with

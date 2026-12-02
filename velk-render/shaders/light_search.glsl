@@ -85,12 +85,18 @@ bool velk_light_lay_out(uint vertices, uint cluster, uint kind, uint table, uint
     return true;
 }
 
-// Puts the coarse light of the own points just laid out at `page` on the trace list, so that it
-// is traced in the frame they are laid out; their points are listed as pixels read them.
+// Puts the coarse light of the own points just laid out at `page` on the trace list, with those
+// points, so that they are traced in the frame they are laid out. Taken there, the points are
+// listed this frame, so that no pixel puts them on a point list too; else pixels list them as
+// they read them.
 void velk_light_trace_now(uint page, uint instance)
 {
+    uint pool = pc.pool_word;
     uint frame = velk_globals.data[pc.globals_base].present_counter;
-    velk_light_list_coarse(pc.pool_word, page, instance, frame, pc.lights);
+    if (!velk_light_list_coarse(pool, page, instance, frame, pc.lights, true)) return;
+    uint first = velk_light_page(pool, page);
+    uint points = velk_light_own_points(first);
+    for (uint p = 0u; p < points; ++p) velk_light.data[velk_light_own_word(pool, first, p) + 1u] = frame & 0x0FFFFFFFu;
 }
 
 

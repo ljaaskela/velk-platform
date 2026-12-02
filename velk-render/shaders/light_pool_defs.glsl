@@ -83,6 +83,9 @@ bool velk_light_inherits(uint value)
 #define VELK_LIGHT_TRACE_NODE 3u
 // A record's coarse light (VELK_PAGE_COARSE of the first page the entry names).
 #define VELK_LIGHT_TRACE_COARSE 4u
+// With this in a VELK_LIGHT_TRACE_COARSE entry's first word, the record's own points were just laid
+// out and are traced with its coarse light, in the same frame (velk_light_list_coarse).
+#define VELK_LIGHT_TRACE_WITH_OWN 16u
 // kLightPixels.
 #define VELK_LIGHT_PIXELS 4.0
 
