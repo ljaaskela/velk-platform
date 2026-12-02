@@ -231,10 +231,36 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         if (!velk_piece_light(pool, way.piece, first, corners, way.at, known, under)) {
             for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) under[s] = base[s];
             known = coarse_known;
-            if (way.coarse != way.piece && way.coarse != way.parent) {
+            // Under levels just made, whose points are not traced yet: the deepest level above the
+            // one it reads whose points around it are all traced and fresh, the vertex points
+            // counting as the shallowest, so that it shows what that place showed before they
+            // were made. Depth -1 is the vertex points, -2 none.
+            int fresh_depth = -2;
+            uint fresh_page = VELK_PIECE_VERTICES;
+            vec3 fresh_at = b;
+            if (way.piece != VELK_PIECE_VERTICES) {
+                if (velk_way_fresh(pool, first, corners, VELK_PIECE_VERTICES, b)) fresh_depth = -1;
+                uint pages = velk_light.data[pool + VELK_POOL_PAGES];
+                uint page = root;
+                vec3 l = r.at;
+                for (uint depth = 0u; depth < way.depth && page < pages; ++depth) {
+                    if (velk_way_fresh(pool, first, corners, page, l)) {
+                        fresh_depth = int(depth);
+                        fresh_page = page;
+                        fresh_at = l;
+                    }
+                    uint k = velk_piece_step(l);
+                    page = velk_light.data[velk_light_page(pool, page) + VELK_PIECE_CHILDREN + k];
+                }
+            }
+            if (fresh_depth > -2) velk_piece_light(pool, fresh_page, first, corners, fresh_at, known, under);
+            // Then each level finer than that, once, coarsest first.
+            int coarse_depth = way.coarse == VELK_PIECE_VERTICES ? -1 : int(way.coarse_depth);
+            int parent_depth = way.parent == VELK_PIECE_VERTICES ? -1 : int(way.depth) - 1;
+            if (way.coarse != way.piece && way.coarse != way.parent && coarse_depth > fresh_depth) {
                 velk_piece_light(pool, way.coarse, first, corners, way.coarse_at, known, under);
             }
-            if (way.parent != VELK_LIGHT_NONE) {
+            if (way.parent != VELK_LIGHT_NONE && parent_depth > fresh_depth) {
                 velk_piece_light(pool, way.parent, first, corners, way.parent_at, known, under);
             }
             velk_piece_light(pool, way.piece, first, corners, way.at, known, under);
