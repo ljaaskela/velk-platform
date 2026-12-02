@@ -100,6 +100,9 @@ void main()
             sum[j] = velk_light_blocker_reach(velk_shadow_code(own[j]), directional[j]);
             count[j] = 1.0;
         }
+        // VELK_SHADOW_SKIP=search (debug): the pixel's own reach only, so a light whose own code
+        // knows none gets no kernel.
+#ifndef VELK_SHADOW_SKIP_SEARCH
         for (uint k = 0u; k < kSunTaps; ++k) {
             ivec2 q = velk_sun_tap(coord, k, kSunSearchPixels, turn);
             if (q.x < 0 || q.y < 0 || uint(q.x) >= width || uint(q.y) >= height) continue;
@@ -111,8 +114,10 @@ void main()
                 known = known || (theirs[i] != VELK_LIGHT_NONE && velk_shadow_code(theirs[i]) != 0u);
             }
             if (!known) continue;
+#ifndef VELK_SHADOW_SKIP_ALIKE
             vec3 pq;
             if (!velk_sun_alike(q, p, nrm, pq)) continue;
+#endif
             for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {
                 if (own[j] == VELK_LIGHT_NONE) continue;
                 for (uint i = 0u; i < VELK_SHADOW_LIGHTS; ++i) {
@@ -124,6 +129,7 @@ void main()
                 }
             }
         }
+#endif
 
         // Each light over its penumbra on the receiver: the kernel carried along the light onto
         // the pixel's plane and projected to the screen, a disc in the screen for a stand-in or a
@@ -170,17 +176,23 @@ void main()
             }
             float seen = velk_shadow_through(own[j]);
             float weight = 1.0;
+            // VELK_SHADOW_SKIP=kernel (debug): the pixel's own value only. The search and the
+            // landing above still decide between it and VELK_SHADOW_KEEP, so they stay in.
+#ifndef VELK_SHADOW_SKIP_KERNEL
             for (uint k = 0u; k < kSunTaps; ++k) {
                 if ((landed & (1u << k)) == 0u) continue;
                 ivec2 q = ivec2(floor(centre + offsets[k] * scale));
                 if (q.x < 0 || q.y < 0 || uint(q.x) >= width || uint(q.y) >= height) continue;
                 uint theirs = velk_shadow_find(base, uint(q.y) * width + uint(q.x), light);
                 if (theirs == VELK_LIGHT_NONE) continue;
+#ifndef VELK_SHADOW_SKIP_ALIKE
                 vec3 pq;
                 if (!velk_sun_alike(q, p, nrm, pq)) continue;
+#endif
                 seen += velk_shadow_through(theirs);
                 weight += 1.0;
             }
+#endif
             result |= min(uint(seen / weight * 254.0 + 0.5), 254u) << (8u * j);
         }
         velk_light.data[velk_shadow_soft_word(base, pixels, pixel)] = result;

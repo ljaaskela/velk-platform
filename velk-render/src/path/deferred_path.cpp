@@ -3000,7 +3000,24 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
                                             shadow_pack_main_src)
         : compose_deferred_compute_pipeline(ctx, shadow_pack_main_src, 0x5348'4450'4143'4b01ULL, false, 5u);
     auto tiles_pipeline = compose_deferred_compute_pipeline(ctx, shadow_tiles_main_src, 0x5348'4454'494c'4501ULL, false, 5u);
-    auto soften_pipeline = compose_deferred_compute_pipeline(ctx, shadow_soften_main_src, 0x5348'4453'4f46'5401ULL, false, 5u);
+    // VELK_SHADOW_SKIP=alike, search or kernel (debug): that part of the softening left out, to
+    // tell what it costs. alike: every tap taken as on a surface like the pixel's, with no fetches;
+    // search: the pixel's own reach only; kernel: the pixel's own value only.
+    const char* soften_skip = std::getenv("VELK_SHADOW_SKIP");
+    const string_view soften_skip_name = soften_skip ? string_view(soften_skip, std::strlen(soften_skip)) : string_view{};
+    const uint64_t soften_skip_tag = soften_skip_name == string_view("alike")    ? 1ull
+                                   : soften_skip_name == string_view("search") ? 2ull
+                                   : soften_skip_name == string_view("kernel") ? 3ull
+                                                                               : 0ull;
+    const char* soften_head = soften_skip_tag == 1ull   ? "#define VELK_SHADOW_SKIP_ALIKE\n"
+                            : soften_skip_tag == 2ull ? "#define VELK_SHADOW_SKIP_SEARCH\n"
+                            : soften_skip_tag == 3ull ? "#define VELK_SHADOW_SKIP_KERNEL\n"
+                                                      : nullptr;
+    const uint64_t soften_tag = 0x5348'4453'4f46'5401ULL ^ (soften_skip_tag << 40);
+    auto soften_pipeline = soften_head
+        ? compose_deferred_compute_pipeline(ctx, string_view(soften_head, std::strlen(soften_head)), soften_tag, false, 5u,
+                                            shadow_soften_main_src)
+        : compose_deferred_compute_pipeline(ctx, shadow_soften_main_src, soften_tag, false, 5u);
     if (!pack_pipeline || !tiles_pipeline || !soften_pipeline) return;
 
     const auto base = static_cast<uint32_t>(vs.shadow_soft.offset() / sizeof(uint32_t));
