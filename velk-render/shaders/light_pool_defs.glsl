@@ -53,6 +53,10 @@ bool velk_light_inherits(uint value)
 // kLightSearchCapacity, kLightSplitCapacity, kLightTraceCapacity, kLightTraceWords.
 #define VELK_LIGHT_SEARCH_CAPACITY 1024u
 #define VELK_LIGHT_SPLIT_CAPACITY 2048u
+// Free pages no piece takes, so that a record coming into view gets its own points even when
+// pieces have filled the pool: room for about 68 layouts of VELK_LIGHT_DIRECT_PAGES. A piece
+// that would go into it is refused and asked for, as when the pool is full.
+#define VELK_LIGHT_LAYOUT_RESERVE 1024u
 #define VELK_LIGHT_TRACE_CAPACITY 8192u
 #define VELK_LIGHT_TRACE_WORDS VELK_TRACE_ENTRY_WORDS
 // kLightReplayCapacity, kLightReplayBlendedCapacity, kLightReplayBlendedWords: a fragment's ids

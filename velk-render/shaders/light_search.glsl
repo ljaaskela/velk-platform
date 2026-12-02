@@ -22,17 +22,18 @@ shared uint s_first;        // and that page's word
 shared uint s_table;        // its triangles' root words, 0 for none
 shared uint s_points;
 
-// Takes `count` pages off the free stack; the kth is velk_light_taken(pool, base, k). False when
-// there are not that many. The count of pages taken only ever moves forward, past a take that
-// fits: a take that does not leaves it as it is, so that no two takes get the same pages. A
-// swap that fails means another take moved it, so there are at most as many tries as takes.
-bool velk_light_take(uint pool, uint count, out uint base)
+// Takes `count` pages off the free stack, leaving at least `reserve` on it; the kth is
+// velk_light_taken(pool, base, k). False when there are not that many. The count of pages taken
+// only ever moves forward, past a take that fits: a take that does not leaves it as it is, so that
+// no two takes get the same pages. A swap that fails means another take moved it, so there are at
+// most as many tries as takes.
+bool velk_light_take(uint pool, uint count, uint reserve, out uint base)
 {
     uint free_pages = velk_light.data[pool + VELK_POOL_FREE_PAGES];
     uint taken = velk_light.data[pool + VELK_POOL_PAGES_TAKEN];
     base = 0u;
     for (uint tries = 0u; tries < 4096u; ++tries) {
-        if (taken + count > free_pages) return false;
+        if (taken + count + reserve > free_pages) return false;
         uint seen = atomicCompSwap(velk_light.data[pool + VELK_POOL_PAGES_TAKEN], taken, taken + count);
         if (seen == taken) {
             base = taken;
@@ -59,7 +60,7 @@ bool velk_light_lay_out(uint vertices, uint cluster, uint kind, uint table, uint
     first_page = VELK_LIGHT_NONE;
     if (count > VELK_LIGHT_DIRECT_PAGES) return false;
     uint base;
-    if (!velk_light_take(pool, count, base)) {
+    if (!velk_light_take(pool, count, 0u, base)) {
         atomicAdd(velk_light.data[pool + VELK_POOL_PAGES_WANTED], count);
         return false;
     }
@@ -256,7 +257,8 @@ void velk_split(uint index)
         if (s_split != 0u) {
             uint count = velk_split_count();
             uint base;
-            if (velk_light_take(pool, count, base)) {
+            // Pieces leave the layout reserve to records' own points (VELK_LIGHT_LAYOUT_RESERVE).
+            if (velk_light_take(pool, count, VELK_LIGHT_LAYOUT_RESERVE, base)) {
                 s_base = base;
                 if (s_split == 1u) s_top = velk_light_taken(pool, base, 0u);
                 atomicAdd(velk_light.data[pool + VELK_POOL_SUM_PIECES_MADE], count);
