@@ -231,6 +231,10 @@ void main()
             if (i == VELK_LIGHT_NONE || i >= pc.light_count) continue;
             uint map = velk_light_map_of(i);
             if (map == VELK_LIGHT_NONE) continue;
+            // A slot the soft shadows set needs nothing more, unless its map is being given back,
+            // which counts the pixels still pending below.
+            bool releasing = (map & VELK_LIGHT_MAP_STATE_MASK) == VELK_LIGHT_MAP_RELEASING;
+            if ((softened & (1u << k)) != 0u && !releasing) continue;
             // Out of its reach (range, cone), what gets through counts for nothing: no map read.
             if (velk_light_strength(velk_light_at(pc.lights_base + i), world_pos) <= 0.0) continue;
             uint s = velk_light_codes_slot(i);
@@ -285,7 +289,8 @@ void main()
 #if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS)
         // A moving light the pixel's record does not keep (it came into reach as it moved, or its
         // slots are full): by its map alone.
-        for (uint m = 0u; m < velk_light_map_lights() && points; ++m) {
+        uint map_lights = points ? velk_light_map_lights() : 0u;
+        for (uint m = 0u; m < map_lights; ++m) {
             uint i = velk_light_map_light(m);
             if (i >= pc.light_count) continue;
             bool kept = false;
