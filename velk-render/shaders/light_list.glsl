@@ -36,7 +36,11 @@ bool velk_light_list_entry(uint pool, uint kind, uint at, uint instance, uint ta
 {
     if (!velk_light_take_rays(pool, rays, true)) return false;
     uint i = atomicAdd(velk_light.data[pool + VELK_POOL_TRACES], 1u);
-    if (i >= VELK_LIGHT_TRACE_CAPACITY) return false;
+    if (i >= VELK_LIGHT_TRACE_CAPACITY) {
+        // Not listed: its rays given back; what was asked stays asked.
+        atomicAdd(velk_light.data[pool + VELK_POOL_RAYS_LISTED], 0u - rays);
+        return false;
+    }
     uint w = velk_light.data[pool + VELK_POOL_TRACE_WORD] + i * VELK_LIGHT_TRACE_WORDS;
     velk_light.data[w + VELK_TRACE_ENTRY_HOW] = kind;
     velk_light.data[w + VELK_TRACE_ENTRY_AT] = at;
@@ -66,6 +70,8 @@ bool velk_light_list_coarse(uint pool, uint page, uint instance, uint frame, uin
                                      rays + own_rays)) {
         return true;
     }
+    // The coarse light's rays counted as asked once, not again when it is listed alone.
+    if (own) atomicAdd(velk_light.data[pool + VELK_POOL_FIRST_RAYS_ASKED], 0u - rays);
     velk_light_list_entry(pool, VELK_LIGHT_TRACE_COARSE, page, instance, table, rays);
     return false;
 }

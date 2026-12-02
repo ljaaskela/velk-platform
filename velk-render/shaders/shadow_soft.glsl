@@ -31,13 +31,16 @@ ivec2 velk_sun_tap(ivec2 c, uint k, float radius, float turn)
 // of each of them the softening found gets through, 8 bits each from the lowest, 0 to 254 its
 // 254ths, VELK_SHADOW_KEEP for as the points of light say; then a word for each tile of
 // VELK_SHADOW_TILE by VELK_SHADOW_TILE pixels, row by row, whether a light it took is kept from
-// some of it (VELK_SHADOW_TILE_SHADOW) and reaches some (VELK_SHADOW_TILE_LIT); then the list of
-// tiles to soften.
+// some of it (VELK_SHADOW_TILE_SHADOW) and reaches some (VELK_SHADOW_TILE_LIT), and whether a
+// pixel of it has a light to ray (VELK_SHADOW_TILE_RAY); then the list of tiles to soften; then
+// the list of tiles whose pixels have lights to ray (shadow_rays_main_src).
 #define VELK_SHADOW_WIDTH 0u       // the pixels a row
 #define VELK_SHADOW_HEIGHT 1u      // the rows
 #define VELK_SHADOW_ARGS 2u        // the softening's dispatch: its groups, at most 65535, 1 and 1
 #define VELK_SHADOW_LISTED 5u      // the tiles listed
-#define VELK_SHADOW_HEADER_WORDS 8u
+#define VELK_SHADOW_RAY_LISTED 6u  // the tiles listed to ray, emptied before the packing
+#define VELK_SHADOW_RAY_ARGS 8u    // the rays' dispatch, as VELK_SHADOW_ARGS, its first word emptied too
+#define VELK_SHADOW_HEADER_WORDS 12u
 #define VELK_SHADOW_LIGHTS 4u
 #ifdef VELK_SHADOW_KEY
 #define VELK_SHADOW_PIXEL_WORDS 5u // the lights and the surface key
@@ -48,6 +51,7 @@ ivec2 velk_sun_tap(ivec2 c, uint k, float radius, float turn)
 #define VELK_SHADOW_KEEP 255u
 #define VELK_SHADOW_TILE_SHADOW 1u
 #define VELK_SHADOW_TILE_LIT 2u
+#define VELK_SHADOW_TILE_RAY 4u
 // The tiles around a tile a penumbra or the blocker search reaches into: kSunPenumbraPixels.
 #define VELK_SHADOW_HALO 8
 
@@ -71,9 +75,17 @@ uint velk_shadow_list_word(uint base, uint pixels, uint tiles)
     return velk_shadow_tile_word(base, pixels, tiles);
 }
 
+uint velk_shadow_ray_list_word(uint base, uint pixels, uint tiles)
+{
+    return velk_shadow_tile_word(base, pixels, tiles) + tiles;
+}
+
 // A light the softening takes of a pixel: light `light`, `through` of it getting through as the
 // points of light say, and its blocker code (velk_light_blocker_code), 0 where none is known. The
-// light in the low 16 bits, what gets through in 255ths in the next 8, the code above.
+// light in the low 16 bits, what gets through in 255ths in the next 8, the code above; with
+// VELK_SHADOW_RAY, the points cannot place its edge at the pixel (g_light_unresolved_slots), so a
+// ray from the pixel says what gets through and the code (shadow_rays_main_src).
+#define VELK_SHADOW_RAY 0x10000000u
 uint velk_shadow_pack(uint light, float through, uint code)
 {
     return (light & 0xFFFFu) | (uint(clamp(through, 0.0, 1.0) * 255.0 + 0.5) << 16u) | ((code & 15u) << 24u);
@@ -82,6 +94,7 @@ uint velk_shadow_pack(uint light, float through, uint code)
 uint velk_shadow_light(uint packed) { return packed & 0xFFFFu; }
 float velk_shadow_through(uint packed) { return float((packed >> 16u) & 255u) / 255.0; }
 uint velk_shadow_code(uint packed) { return (packed >> 24u) & 15u; }
+bool velk_shadow_rayed(uint packed) { return packed != 0xFFFFFFFFu && (packed & VELK_SHADOW_RAY) != 0u; }
 
 #ifdef VELK_SHADOW_KEY
 // VELK_SHADOW_KEY=1 (debug, opt in): the softening tells whether a tap is on a surface like the

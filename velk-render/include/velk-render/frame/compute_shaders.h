@@ -184,6 +184,8 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 // those (shadow_soften.glsl), which the lighting then takes (velk_shadow_apply).
 #include <velk-render/glsl/shadow_pack.inc>
 [[maybe_unused]] constexpr string_view shadow_pack_main_src = VELK_SHADOW_PACK_GLSL;
+#include <velk-render/glsl/shadow_rays.inc>
+[[maybe_unused]] constexpr string_view shadow_rays_main_src = VELK_SHADOW_RAYS_GLSL;
 #include <velk-render/glsl/shadow_tiles.inc>
 [[maybe_unused]] constexpr string_view shadow_tiles_main_src = VELK_SHADOW_TILES_GLSL;
 #include <velk-render/glsl/shadow_soften.inc>

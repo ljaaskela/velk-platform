@@ -258,6 +258,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/light_pool_points.glsl
     shaders/light_probes_filter.glsl
     shaders/light_probes_main.glsl
+    shaders/light_ray.glsl
     shaders/light_read_body.glsl
     shaders/light_search.glsl
     shaders/light_slots.glsl
@@ -285,6 +286,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/rt_reference_main.glsl
     shaders/shadow_apply.glsl
     shaders/shadow_pack.glsl
+    shaders/shadow_rays.glsl
     shaders/shadow_soft.glsl
     shaders/shadow_soften.glsl
     shaders/shadow_tiles.glsl

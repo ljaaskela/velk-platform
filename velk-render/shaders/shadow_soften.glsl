@@ -10,7 +10,8 @@
 // kSunSearchPixels that took the same light and know it; then what of it gets through at the
 // pixels within the penumbra that took the same light. Both take only pixels on a surface like
 // the pixel's. A light whose search finds nothing, or whose penumbra is under half a pixel, keeps
-// what the points say (VELK_SHADOW_KEEP). pc.spare0 is the soft shadows' first word.
+// what the points say (VELK_SHADOW_KEEP), or what its ray found where one decided it
+// (VELK_SHADOW_RAY). pc.spare0 is the soft shadows' first word.
 
 // The penumbra's half axes `ua` and `ub` in the world, for light `l` seen from `p` along `L`, with
 // what keeps it `reach` away (velk_light_blocker_reach): a directional light's disc, as wide as
@@ -144,7 +145,10 @@ void main()
         // it gets through at the pixels within that took the same light, on a surface like this.
         uint result = 0u;
         for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {
-            uint keep = VELK_SHADOW_KEEP << (8u * j);
+            // A light a ray decided keeps what the ray found (shadow_rays_main_src), not what the
+            // points say.
+            uint keep = (velk_shadow_rayed(own[j]) ? min(uint(velk_shadow_through(own[j]) * 254.0 + 0.5), 254u)
+                                                   : VELK_SHADOW_KEEP) << (8u * j);
             if (own[j] == VELK_LIGHT_NONE || count[j] == 0.0) {
                 result |= keep;
                 continue;

@@ -11,8 +11,10 @@
 // The soft shadows' first pass, a thread a pixel, a tile a group: of the lights the points of
 // light give the pixel (velk_light_direct), up to VELK_SHADOW_LIGHTS that have a size, those that
 // bring it the most first, each with what of it gets through and how far away what keeps it is
-// (the nearest blocker code of the points the pixel reads); and for the tile, whether one is kept
-// from some of it and reaches some. The softened word starts as none. The first thread also
+// (the nearest blocker code of the points the pixel reads), marked VELK_SHADOW_RAY where the
+// points cannot place its edge at the pixel and no map stands in for them; and for the tile,
+// whether one is kept from some of it and reaches some, and whether one is marked, a marked tile
+// listed for the rays. The softened word starts as none. The first thread also
 // empties the list of tiles to soften. pc.spare0 is the soft shadows' first word, pc.spare3 the
 // pool, pc.spare4 and pc.spare2 the pixel ids' word and width, pc.spare5 kLightPixels.
 
@@ -75,6 +77,7 @@ void main()
             uint radiance_dir;
             g_light_codes_first = VELK_LIGHT_NONE;
             g_light_slot_codes = 0xFFFFFFFFu;
+            g_light_unresolved_slots = 0u;
             bool points = velk_light_direct(pc.spare3, velk_pixel_ids(pc.spare4, pc.spare2, coord),
                                             velk_pixel_weights(pc.spare4, pc.spare2, coord), position.xyz, position.w,
                                             uintBitsToFloat(pc.spare5), lights, through, radiance, radiance_dir);
@@ -92,6 +95,8 @@ void main()
                     uint c = (g_light_slot_codes >> (4u * s)) & 15u;
                     if (velk_light_code_blocked(c)) code = c;
                 }
+                // Where the points cannot place its edge here, a ray from the pixel decides.
+                bool ray = s < VELK_LIGHT_SLOTS && (g_light_unresolved_slots & (1u << s)) != 0u;
 #ifdef VELK_LIGHT_MAPS
                 // A moving light's shadow map in place of its points, as the lighting takes it.
                 uint map = velk_light_map_of(i);
@@ -102,10 +107,11 @@ void main()
                     if (mapped >= 0.0) {
                         through[k] = mapped;
                         code = velk_light_code_blocked(c) ? c : 0u;
+                        ray = false;
                     }
                 }
 #endif
-                uint p = velk_shadow_pack(i, through[k], code);
+                uint p = velk_shadow_pack(i, through[k], code) | (ray ? VELK_SHADOW_RAY : 0u);
                 // In order, those bringing the most first; of two alike, the lower light first.
                 for (uint j = 0u; j < VELK_SHADOW_LIGHTS; ++j) {
                     if (w > most[j] || (w == most[j] && packed[j] != VELK_LIGHT_NONE && velk_shadow_light(p) < velk_shadow_light(packed[j]))) {
@@ -123,6 +129,7 @@ void main()
                 float t = velk_shadow_through(packed[j]);
                 if (t < 1.0) flags |= VELK_SHADOW_TILE_SHADOW;
                 if (t > 0.0) flags |= VELK_SHADOW_TILE_LIT;
+                if (velk_shadow_rayed(packed[j])) flags |= VELK_SHADOW_TILE_RAY;
             }
         }
         uint at = velk_shadow_pack_word(base, pixel);
@@ -139,6 +146,16 @@ void main()
     uint tiles_x = (width + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     uint tiles_y = (height + VELK_SHADOW_TILE - 1u) / VELK_SHADOW_TILE;
     if (gl_LocalInvocationIndex == 0u && gl_WorkGroupID.x < tiles_x && gl_WorkGroupID.y < tiles_y) {
-        velk_light.data[velk_shadow_tile_word(base, pixels, gl_WorkGroupID.y * tiles_x + gl_WorkGroupID.x)] = s_tile_flags;
+        uint tile = gl_WorkGroupID.y * tiles_x + gl_WorkGroupID.x;
+        velk_light.data[velk_shadow_tile_word(base, pixels, tile)] = s_tile_flags;
+        // A tile with a light to ray, listed once for the rays (emptied before this pass).
+        if ((s_tile_flags & VELK_SHADOW_TILE_RAY) != 0u) {
+            uint tiles = tiles_x * tiles_y;
+            uint n = atomicAdd(velk_light.data[base + VELK_SHADOW_RAY_LISTED], 1u);
+            if (n < tiles) {
+                velk_light.data[velk_shadow_ray_list_word(base, pixels, tiles) + n] = tile;
+                atomicMax(velk_light.data[base + VELK_SHADOW_RAY_ARGS], min(n + 1u, 65535u));
+            }
+        }
     }
 }

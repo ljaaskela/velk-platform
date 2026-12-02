@@ -66,6 +66,10 @@ namespace velk {
 // point spreads its rays over: what the trace and its sizing agree on.
 #include <velk-render/glsl/light_trace_common.inc>
 
+// A ray toward a light from a point of light or a pixel (velk_points_blocked), for shaders on the
+// deferred prelude: the light trace and the soft shadows' rays.
+#include <velk-render/glsl/light_ray.inc>
+
 /**
  * The light trace's sizing, a group that sizes the trace's two dispatches from what the claims
  * listed: their indirect args in the pool's header, and the points each list traces this frame

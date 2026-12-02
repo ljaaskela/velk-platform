@@ -333,12 +333,15 @@ constexpr uint32_t kNodeSnapSlotWords = 2u + 3u * kNodeSnapRoom;
 constexpr uint32_t kNodeSnapWords = 2u + kNodeSnapSlots * kNodeSnapSlotWords;
 
 // The soft shadows' words (VELK_SHADOW_SOFT_GLSL): a header of kShadowHeaderWords, whose words are
-// the pixels a row, the rows, the softening's dispatch (three words from kShadowArgs) and the
-// tiles listed; kShadowLights words (and with VELK_SHADOW_KEY the surface key) and one more a
-// pixel; and two words a tile of kShadowTile by
-// kShadowTile pixels, its edge flags and the list of tiles.
-constexpr uint32_t kShadowHeaderWords = 8;
+// the pixels a row, the rows, the softening's dispatch (three words from kShadowArgs), the tiles
+// listed, the tiles listed to ray (kShadowRayListed) and the rays' dispatch (three words from
+// kShadowRayArgs); kShadowLights words (and with VELK_SHADOW_KEY the surface key) and one more a
+// pixel; and three words a tile of kShadowTile by kShadowTile pixels, its edge flags, the list of
+// tiles to soften and the list of tiles to ray.
+constexpr uint32_t kShadowHeaderWords = 12;
 constexpr uint32_t kShadowArgs = 2;
+constexpr uint32_t kShadowRayListed = 6;
+constexpr uint32_t kShadowRayArgs = 8;
 constexpr uint32_t kShadowLights = 4;
 constexpr uint32_t kShadowTile = 8;
 // VELK_SHADOW_KEY=1 (debug, opt in): the soft shadows keep a surface key a pixel, which the
@@ -713,10 +716,10 @@ void DeferredPath::ensure_shadow_soft(ViewState& vs, const RenderView& render_vi
     const uint64_t pixels = uint64_t(size.x) * size.y;
     const uint64_t tiles = uint64_t(tiles_x) * tiles_y;
     const uint32_t pixel_words = kShadowLights + (shadow_key_mode() != 0u ? 1u : 0u);
-    vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (pixel_words + 1u) + 2u * tiles) * sizeof(uint32_t));
+    vs.shadow_soft = arena->alloc((kShadowHeaderWords + pixels * (pixel_words + 1u) + 3u * tiles) * sizeof(uint32_t));
     vs.shadow_soft_size = size;
     if (vs.shadow_soft.valid()) {
-        const uint32_t header[kShadowHeaderWords] = {size.x, size.y, 0u, 1u, 1u, 0u, 0u, 0u};
+        const uint32_t header[kShadowHeaderWords] = {size.x, size.y, 0u, 1u, 1u, 0u, 0u, 0u, 0u, 1u, 1u, 0u};
         arena->write_at(vs.shadow_soft.offset(), header, sizeof(header));
     }
 }
@@ -3052,6 +3055,10 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     auto tiles_pipeline = key_mode != 0u
         ? compose_deferred_compute_pipeline(ctx, key_head, tiles_tag, false, 5u, shadow_tiles_main_src)
         : compose_deferred_compute_pipeline(ctx, shadow_tiles_main_src, tiles_tag, false, 5u);
+    const uint64_t rays_tag = 0x5348'4452'4159'5301ULL ^ key_tag;
+    auto rays_pipeline = key_mode != 0u
+        ? compose_deferred_compute_pipeline(ctx, key_head, rays_tag, false, 5u, shadow_rays_main_src)
+        : compose_deferred_compute_pipeline(ctx, shadow_rays_main_src, rays_tag, false, 5u);
     // VELK_SHADOW_SKIP=alike, search or kernel (debug): that part of the softening left out, to
     // tell what it costs. alike: every tap taken as on a surface like the pixel's, with no fetches;
     // search: the pixel's own reach only; kernel: the pixel's own value only.
@@ -3073,9 +3080,19 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     auto soften_pipeline = !soften_defines.empty()
         ? compose_deferred_compute_pipeline(ctx, string_view(soften_defines), soften_tag, false, 5u, shadow_soften_main_src)
         : compose_deferred_compute_pipeline(ctx, shadow_soften_main_src, soften_tag, false, 5u);
-    if (!pack_pipeline || !tiles_pipeline || !soften_pipeline) return;
+    if (!pack_pipeline || !tiles_pipeline || !rays_pipeline || !soften_pipeline) return;
 
     const auto base = static_cast<uint32_t>(vs.shadow_soft.offset() / sizeof(uint32_t));
+    // VELK_SHADOW_RAY_LOG=1 (debug): the tiles listed to ray in a recent frame, logged every frame.
+    const char* ray_log = std::getenv("VELK_SHADOW_RAY_LOG");
+    if (ray_log && ray_log[0] == '1') {
+        if (auto arena = light_arena(ctx)) {
+            uint32_t listed = 0;
+            arena->read_at(vs.shadow_soft.offset() + uint64_t(kShadowRayListed) * sizeof(uint32_t), &listed, sizeof(listed));
+            VELK_LOG(I, "shadow rays: frame %llu, tiles %u of %u", static_cast<unsigned long long>(ctx.present_counter), listed,
+                     tiles_x * tiles_y);
+        }
+    }
     DeferredComputePushC pc{};
     pc.globals_base = render_view.view_globals_base;
     pc.spare0 = base;
@@ -3138,13 +3155,29 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         if (!cmd) return;
         cmd->begin_recording();
         cmd->push_label("DeferredPath: soft shadows");
+        // The tiles listed to ray and the first word of the rays' dispatch, emptied for the
+        // packing to count them, after the last frame's rays read them.
+        cmd->record_barrier(GpuWork::Compute | GpuWork::Indirect, GpuWork::Transfer);
+        cmd->record_clear_buffer(arena_buffer, uint64_t(base + kShadowRayListed) * sizeof(uint32_t),
+                                 uint64_t(kShadowRayArgs + 1u - kShadowRayListed) * sizeof(uint32_t));
+        cmd->record_barrier(GpuWork::Transfer, GpuWork::Compute);
         dispatch(*cmd, pack_pipeline, tiles_x, tiles_y);
-        // The tiles read the lights the packing wrote.
+        // The rays take their size and their tiles from what the packing wrote.
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
+        {
+            DispatchCall dc{};
+            dc.pipeline = rays_pipeline.get();
+            dc.root_constants_size = sizeof(pc);
+            std::memcpy(dc.root_constants, &pc, sizeof(pc));
+            cmd->record_dispatch_indirect(dc, arena_buffer, uint64_t(base + kShadowRayArgs) * sizeof(uint32_t));
+        }
+        // The tiles read the lights the packing and the rays wrote.
         cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
+        cmd->record_timestamp("lights and rays");
         dispatch(*cmd, tiles_pipeline, (tiles_x + 7u) / 8u, (tiles_y + 7u) / 8u);
         // The softening takes its size and its tiles from what the tiles wrote.
         cmd->record_barrier(GpuWork::Compute, GpuWork::Compute | GpuWork::Indirect);
-        cmd->record_timestamp("lights and tiles");
+        cmd->record_timestamp("tiles");
         DispatchCall dc{};
         dc.pipeline = soften_pipeline.get();
         dc.root_constants_size = sizeof(pc);
@@ -3157,6 +3190,7 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         rec.held.push_back(pack_pipeline);
         rec.held.push_back(tiles_pipeline);
+        rec.held.push_back(rays_pipeline);
         rec.held.push_back(soften_pipeline);
         // What the culling, the resolve and the light trace wrote.
         rec.declare(GpuWork::Compute | GpuWork::Indirect, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});

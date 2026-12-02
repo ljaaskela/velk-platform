@@ -9,6 +9,9 @@
 uint g_light_codes_first = 0xFFFFFFFFu;
 uint g_light_pending_slots = 0u;
 uint g_light_slot_codes = 0xFFFFFFFFu;
+// And a bit a slot whose light the points cannot place an edge of at the pixel: pending, or
+// differing among the points around it while they are farther apart than the light spacing.
+uint g_light_unresolved_slots = 0u;
 
 // The slot of the record velk_light_add_points read (g_light_codes_first) that holds light `i`,
 // VELK_LIGHT_SLOTS for none.
@@ -272,12 +275,20 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         g_light_codes_first = first;
         g_light_pending_slots = 0u;
         g_light_slot_codes = 0xFFFFFFFFu;
+        g_light_unresolved_slots = 0u;
         {
             uint read_words[3];
             vec3 read_w;
             velk_way_around(pool, first, corners, way.piece, way.at, read_words, read_w);
+            uint seen = VELK_LIGHT_NONE;
+            uint differ = 0u;
             for (uint k = 0u; k < 3u; ++k) {
                 if (read_w[k] <= 0.0) continue;
+                uint value = velk_light.data[read_words[k]];
+                if (value != VELK_LIGHT_NONE) {
+                    if (seen != VELK_LIGHT_NONE) differ |= seen ^ value;
+                    seen = value;
+                }
                 if (velk_light.data[read_words[k]] == VELK_LIGHT_NONE) {
                     g_light_pending_slots = (1u << VELK_LIGHT_SLOTS) - 1u;
                     continue;
@@ -296,6 +307,12 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
                     if (velk_light_code_blocked(c) && c < had) {
                         g_light_slot_codes = (g_light_slot_codes & ~(15u << (4u * s))) | (c << (4u * s));
                     }
+                }
+            }
+            g_light_unresolved_slots = g_light_pending_slots;
+            if (way.spacing > VELK_LIGHT_PIXELS) {
+                for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
+                    if (((differ >> (4u * s)) & 15u) != 0u) g_light_unresolved_slots |= 1u << s;
                 }
             }
         }
