@@ -35,10 +35,13 @@ struct TransparentLitPushC
     float env_params[2];
     uint32_t ltc_matrix_id;
     uint32_t ltc_magnitude_id;
+    /// VELK_DIRECT_RAYS=1: the first word of the direct rays' counts in the debug arena, whose
+    /// frame slots' words 12 and 13 take the transparent rays and lit fragments; 0xFFFFFFFF for none.
+    uint32_t ray_counts;
     uint32_t area;  ///< Not pushed: with the area lights' code.
     uint32_t lit;   ///< Not pushed: lit at all.
 };
-inline constexpr uint32_t kTransparentLitPushBytes = 10 * sizeof(uint32_t);
+inline constexpr uint32_t kTransparentLitPushBytes = 11 * sizeof(uint32_t);
 
 /// ViewState::light_changes_frame of a view that has made no change list yet.
 inline constexpr uint64_t kNoLightChangesFrame = ~0ull;
@@ -345,6 +348,9 @@ public:
         IRenderPass::Ptr cached_transparent_pass;
         bool transparent_dirty = true;
         TransparentLitPushC transparent_lit_recorded{};
+        /// VELK_DIRECT_RAYS=1: the transparent pipelines' tag for the walk and the frame's
+        /// intersects they were built with, 0 without.
+        uint64_t transparent_traced_tag = 0;
 
         /// With VELK_SHADOW_KEY_COUNTS, how the softening decided its taps, in the debug arena
         /// (velk_shadow_key_alike), the frame they were last logged and what they were then.

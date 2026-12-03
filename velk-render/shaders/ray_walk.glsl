@@ -83,10 +83,18 @@ float velk_ray_blocker_t = 0.0;
 // VELK_RT_GROUP_THREADS (64 unless the shader says), in shared memory, since as an array of its
 // own it would be in scratch memory. Entry `i` of every thread is in one row, the threads side by
 // side, so that threads at the same depth read neighbouring words.
+// With VELK_WALK_PRIVATE_STACK, for a shader that has no work group (a fragment shader), each
+// walk keeps its own stack in an array of its own instead. VELK_WALK_STACK(i) is entry `i` of
+// this thread's stack either way (velk_walk's walk_stack or stack_lane).
+#ifdef VELK_WALK_PRIVATE_STACK
+#define VELK_WALK_STACK(i) walk_stack[(i)]
+#else
 #ifndef VELK_RT_GROUP_THREADS
 #define VELK_RT_GROUP_THREADS 64
 #endif
 shared uint s_walk_stack[uint(VELK_RT_GROUP_THREADS) * uint(VELK_TRACE_STACK_SIZE)];
+#define VELK_WALK_STACK(i) s_walk_stack[uint(i) * uint(VELK_RT_GROUP_THREADS) + stack_lane]
+#endif
 
 // Which of its object's six axis directions a surface facing `n`, in the object's own space,
 // faces: 0 and 1 for +x and -x, then y, then z, as the G-buffer's surface attachment has it.
@@ -140,12 +148,13 @@ vec4 velk_ray_vec4(uint at)
                                  velk_culling.data[at + 3u]));
 }
 
-// Pushes `v` on the walk's stack (velk_walk's sp, kStack, kStackRow and stack_lane), or counts it
+// Pushes `v` on the walk's stack (velk_walk's sp and kStack, VELK_WALK_STACK), or counts it
 // dropped when the stack is full.
 #define VELK_WALK_PUSH(v)                                                     \
     {                                                                         \
         if (sp < kStack) {                                                    \
-            s_walk_stack[uint(sp++) * kStackRow + stack_lane] = (v);          \
+            VELK_WALK_STACK(sp) = (v);                                        \
+            ++sp;                                                             \
         } else {                                                              \
             ++velk_ray_dropped;                                               \
         }                                                                     \
@@ -238,12 +247,15 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
     const uint kPartition = 1u;
     const uint kMesh = 2u;
     const int kStack = VELK_TRACE_STACK_SIZE;
-    // This thread's column of the work group's stack (s_walk_stack): entry `i` at
-    // i * kStackRow + stack_lane.
-    const uint kStackRow = uint(VELK_RT_GROUP_THREADS);
+#ifdef VELK_WALK_PRIVATE_STACK
+    uint walk_stack[VELK_TRACE_STACK_SIZE];
+#else
+    // This thread's column of the work group's stack (s_walk_stack).
     uint stack_lane = gl_LocalInvocationIndex;
+#endif
     int sp = 0;
-    s_walk_stack[uint(sp++) * kStackRow + stack_lane] = velk_culling.data[top + VELK_RAY_TOP_ROOT];
+    VELK_WALK_STACK(sp) = velk_culling.data[top + VELK_RAY_TOP_ROOT];
+    ++sp;
     uint level = kTop;
     int partition_scope = 0;
     int mesh_scope = 0;
@@ -406,7 +418,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                 level = kPartition;
                 continue;
             }
-            uint ref = s_walk_stack[uint(--sp) * kStackRow + stack_lane];
+            uint ref = VELK_WALK_STACK(--sp);
             if ((ref & VELK_BLAS_LEAF) != 0u) {
                 uint leaf = word_base + (ref & ~VELK_BLAS_LEAF);
                 triangle_at = word_base + velk_cluster_words.data[leaf];
@@ -619,7 +631,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
                 level = kTop;
                 continue;
             }
-            uint ref = s_walk_stack[uint(--sp) * kStackRow + stack_lane];
+            uint ref = VELK_WALK_STACK(--sp);
             if ((ref & VELK_RAY_LEAF) != 0u) {
                 uint first = (ref & ~VELK_RAY_LEAF) >> 2u;
                 record_at = ray_list + first * VELK_CUT_RAY_WORDS;
@@ -666,7 +678,7 @@ float velk_walk(Ray ray, float t_max, bool closest, out RayHit hit)
             if (r0 != VELK_RAY_NONE) VELK_WALK_PUSH(r0)
         } else {
             if (sp == 0) break;
-            uint ref = s_walk_stack[uint(--sp) * kStackRow + stack_lane];
+            uint ref = VELK_WALK_STACK(--sp);
             if ((ref & VELK_RAY_LEAF) != 0u) {
                 ++velk_ray_partitions;
                 // A partition: its tree, whose root's box its leaf here already has.

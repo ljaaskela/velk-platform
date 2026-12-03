@@ -9,6 +9,7 @@ layout(push_constant, scalar) uniform VelkPC {
     vec2 env_params;         // x = intensity, y = rotation_rad
     uint ltc_matrix_id;
     uint ltc_magnitude_id;
+    uint ray_counts;         // VELK_TRANSPARENT_DIRECT_RAYS: the direct rays' counts in the debug arena, VELK_LIGHT_NONE for none
 } pc;
 
 #define VELK_GLOBALS velk_globals.data[velk_draw_data.data[pc.draw_base].globals_base]

@@ -740,6 +740,30 @@ void build_blended(SceneBuilder& b)
     add_point(b, {-40.f, -180.f, 80.f}, velk::color{1.f, 0.96f, 0.88f, 1.f}, 1.f, 800.f);
 }
 
+/// Four see-through panes standing one behind the other, each shifted to the side so that they
+/// overlap in part, under a sun and three coloured point lights before them, and a post between
+/// the lights and the panes: several lit blended layers over the same pixels, the post's shadow
+/// on each.
+void build_blended_layers(SceneBuilder& b)
+{
+    set_sky(b, "blended_layers", 0.05f, 0.06f, 0.08f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    const velk::color tints[4] = {{0.3f, 0.6f, 0.9f, 0.45f}, {0.9f, 0.5f, 0.3f, 0.45f}, {0.4f, 0.9f, 0.4f, 0.45f},
+                                  {0.85f, 0.85f, 0.85f, 0.45f}};
+    for (int i = 0; i < 4; ++i) {
+        const velk::IMaterial::Ptr glass = velk::material::create_standard(tints[i], 0.f, 0.3f);
+        velk::Material options(interface_pointer_cast<velk::IObject>(glass));
+        options.options().set_alpha_mode(velk::AlphaMode::Blend);
+        add_mesh(b, build_box(raw(b), {180.f, 150.f, 2.f}, 8, glass),
+                 {-75.f + static_cast<float>(i) * 50.f, 0.f, -20.f - static_cast<float>(i) * 30.f});
+    }
+    add_mesh(b, build_box(raw(b), {14.f, 200.f, 14.f}, 4, standard(0.6f, 0.45f, 0.3f)), {-20.f, 0.f, 60.f});
+    add_sun(b, {50.f, 30.f, 0.f}, 0.4f);
+    add_point(b, {-160.f, -190.f, 170.f}, velk::color{1.f, 0.85f, 0.7f, 1.f}, 1.f, 800.f);
+    add_point(b, {10.f, -220.f, 200.f}, velk::color{0.7f, 0.8f, 1.f, 1.f}, 1.f, 800.f);
+    add_point(b, {170.f, -170.f, 160.f}, velk::color{1.f, 1.f, 1.f, 1.f}, 0.8f, 800.f);
+}
+
 /// A fence of thin boards under one sized point light and a dim sky, and a thin board moving
 /// across before the fence, then standing still: penumbras of thin blockers under a local light,
 /// following a thin mover.
@@ -1521,6 +1545,9 @@ const velk::vector<SceneSpec>& scenes()
         {"blended", "a turned, stretched rock of see-through glass under a point light: a blended mesh's clusters claiming their light from the first frame",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_blended, nullptr, false},
+        {"blended_layers", "four see-through panes overlapping one behind the other under a sun and three point lights, a post's shadow on them: several lit blended layers over the same pixels",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_blended_layers, nullptr, false},
         {"soft", "a row of posts and a box moving through their shadows under a wide sun: soft shadows following a mover",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_soft},

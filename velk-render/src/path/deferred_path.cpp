@@ -357,6 +357,9 @@ constexpr uint64_t kShadowKeyLogFrames = 60;
 constexpr uint32_t kDirectRaySlots = 8;
 constexpr uint32_t kDirectRaySlotWords = 16;
 constexpr uint32_t kDirectRayCounts = 8;
+// In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
+// (transparent_lit_main.glsl, VELK_TRANSPARENT_DIRECT_RAYS).
+constexpr uint32_t kDirectRayTransparentRays = 12;
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 constexpr uint32_t kDirectBlockWords = 3;
 constexpr uint32_t kDirectPixelWords = 4;
@@ -3381,9 +3384,11 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         debug->read_at(slot_at, w, sizeof(w));
         VELK_LOG(I,
                  "direct rays: frame %llu (stamp %u), extent %ux%u, blocks %u dispatched %u, receivers %u, rays %u, blocked %u, "
-                 "steps %u, nodes top %u partition %u mesh %u",
+                 "steps %u, nodes top %u partition %u mesh %u; transparent rays %u, lit fragments %u (one pixel in 16 "
+                 "counted, times 16)",
                  static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[0], w[1 + kDirectRayCounts],
-                 w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+                 w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+                 w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentRays + 1] * 16u);
         if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
     }
     if (tracing) {
@@ -3699,6 +3704,21 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
     lit_pc.env_texture_id = render_view.env.texture_id;
     lit_pc.env_params[0] = render_view.env.intensity;
     lit_pc.env_params[1] = render_view.env.rotation_rad;
+    // VELK_DIRECT_RAYS=1: each fragment's lights shadowed by a ray to each through the walk, its
+    // stack the fragment's own (VELK_TRANSPARENT_DIRECT_RAYS, VELK_WALK_PRIVATE_STACK).
+    const bool traced = lit && direct_rays_enabled() && ctx.snippets;
+    uint64_t traced_tag = 0;
+    if (traced) {
+        traced_tag = 0x5452'4143'4544'0001ULL;
+        for (auto id : ctx.snippets->frame_intersects()) traced_tag = (traced_tag ^ static_cast<uint64_t>(id)) * 0x100000001b3ULL;
+    }
+    lit_pc.ray_counts = traced && vs.direct_ray_counts.valid()
+                            ? static_cast<uint32_t>(vs.direct_ray_counts.offset() / sizeof(uint32_t))
+                            : 0xFFFFFFFFu;
+    if (traced_tag != vs.transparent_traced_tag) {
+        vs.transparent_traced_tag = traced_tag;
+        vs.transparent_dirty = true;
+    }
     const bool ltc_ready = has_area_light && ensure_ltc_tables(ctx, graph);
     lit_pc.ltc_matrix_id = ltc_ready ? get_texture_id(ltc_matrix_) : 0u;
     lit_pc.ltc_magnitude_id = ltc_ready ? get_texture_id(ltc_magnitude_) : 0u;
@@ -3729,7 +3749,27 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                 }
                 lit_driver.append(transparent_lit_head_src);
                 lit_driver.append(has_area_light ? deferred_area_light_src : deferred_area_light_stub_src);
+                if (traced) {
+                    // What the walk reads that the raster prelude does not declare (as the deferred
+                    // compute prelude declares them), the walk with its stack its own, the ray to a
+                    // light; after main, the frame's intersects (compose_rt_trace).
+                    lit_driver.append(string_view(
+                        "#define VELK_TRANSPARENT_DIRECT_RAYS\n"
+                        "layout(set = 1, binding = 4, std430) readonly buffer VelkMaterialWords { uint data[]; } velk_material_words;\n"
+                        "layout(set = 1, binding = 11, std430) readonly buffer VelkMeshStatic { MeshStaticData data[]; } velk_mesh_static_records;\n"
+                        "layout(set = 1, binding = 12, std430) readonly buffer VelkMeshNodes { VelkMeshNode data[]; } velk_mesh_nodes;\n"
+                        "layout(set = 1, binding = 13, std430) readonly buffer VelkClusterWords { uint data[]; } velk_cluster_words;\n"
+                        "#include \"velk_intersect.glsl\"\n"
+                        "#define VELK_WALK_PRIVATE_STACK\n"
+                        "#define VELK_TRACE_STACK_SIZE 48\n"
+                        "#include \"velk_trace.glsl\"\n"));
+                    lit_driver.append(string_view(VELK_LIGHT_RAY_GLSL));
+                }
                 lit_driver.append(transparent_lit_main_src);
+                if (traced) {
+                    append_rt_intersect_includes(lit_driver, *ctx.snippets);
+                    append_rt_intersect_shape(lit_driver, *ctx.snippets);
+                }
             }
             auto resolve = [&](const IBatch& b) -> IGpuPipeline* {
                 if (b.pipeline_options().blend_mode != BlendMode::Alpha) {
@@ -3745,8 +3785,9 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                     const uint8_t source = triangle_source(b, drawn_by_cluster(b, vs.cut_draw_words.own_clusters), vsrc);
                     string driver(triangle_define(source));
                     driver.append(string_view(lit_driver));
-                    const uint64_t tag = (has_area_light ? kTransparentLitAreaContentTag : kTransparentLitContentTag)
-                                       ^ (uint64_t(source) << 48);
+                    const uint64_t tag = ((has_area_light ? kTransparentLitAreaContentTag : kTransparentLitContentTag)
+                                          ^ (uint64_t(source) << 48))
+                                       ^ traced_tag;
                     p = resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format, string_view(driver), tag);
                 } else {
                     p = resolve_or_compile_forward(*ctx.render_ctx, b, target_format, depth_format,

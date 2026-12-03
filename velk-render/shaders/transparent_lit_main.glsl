@@ -2,6 +2,9 @@ VELK_VARYINGS_IN
 
 VELK_FRAG_OUT(frag_color)
 #velk_include VELK_TRACE_FRAGMENT_GLSL
+#if defined(VELK_TRANSPARENT_DIRECT_RAYS) && defined(VELK_FRAGMENT_STORES)
+#velk_include VELK_ARENA_DEBUG_GLSL
+#endif
 
 void main()
 {
@@ -70,6 +73,31 @@ void main()
             points = velk_light_direct(pc.pool_word, ids, b, v_rel_pos, longest, pc.light_pixels, point_lights,
                                        point_through, radiance, radiance_dir);
         }
+#ifdef VELK_TRANSPARENT_DIRECT_RAYS
+        // VELK_DIRECT_RAYS=1: its lights (velk_light_slots_at), each shadowed by a ray to it
+        // (velk_points_blocked), in place of its points; the record's kept radiance as before. A
+        // helper invocation, which writes nothing, casts no rays.
+        velk_light_slots_at(v_rel_pos, 0.0, point_lights);
+        float lift = velk_point_lift(v_rel_pos);
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
+            point_through[k] = 1.0;
+            if (point_lights[k] == VELK_LIGHT_NONE || gl_HelperInvocation) continue;
+            Light light = velk_light_at(pc.lights_base + point_lights[k]);
+            point_through[k] = 1.0 - velk_points_blocked(light, v_rel_pos, N, lift, transmission > 0.0);
+        }
+        points = true;
+#if defined(VELK_FRAGMENT_STORES)
+        // One pixel in 16 counts its rays and itself into this frame's slot of the direct rays'
+        // counts (DeferredPath: kDirectRaySlots of kDirectRaySlotWords, these words 12 and 13),
+        // which the log scales up.
+        if (pc.ray_counts != VELK_LIGHT_NONE && !gl_HelperInvocation && (uint(gl_FragCoord.x) & 3u) == 0u
+            && (uint(gl_FragCoord.y) & 3u) == 0u) {
+            uint slot = pc.ray_counts + (VELK_GLOBALS.present_counter % 8u) * 16u;
+            atomicAdd(velk_debug.data[slot + 12u], g_rays);
+            atomicAdd(velk_debug.data[slot + 13u], 1u);
+        }
+#endif
+#endif
         vec3 direct;
         vec3 highlights;
         vec3 area_irr;
