@@ -59,17 +59,29 @@ float velk_receivers_px(float size, vec3 rel)
 }
 
 // The rays and steps this thread spent since it had `rays` and `steps`, added to what traced them
-// (`kind`: 0 a piece's points, 1 vertex points, 2 a one value or quad node) by `px`, its size on
-// screen, below 0 for not known.
+// (`kind`: 0 a piece's points, 1 vertex points on the point lists, 2 a one value or quad node, 3
+// vertex points traced as they are laid out) by `px`, its size on screen, below 0 for not known.
 void velk_receivers_add(uint pool, uint kind, float px, uint rays, uint steps)
 {
     uint debug = velk_light.data[pool + VELK_POOL_DEBUG];
     if (debug == VELK_LIGHT_NONE) return;
     uint bucket = px < 0.0 ? 3u : px < 8.0 ? 0u : px < 32.0 ? 1u : 2u;
-    uint at = debug + VELK_DEBUG_RECEIVERS + min(kind, 2u) * VELK_RECEIVERS_BUCKETS + bucket;
+    uint at = debug + VELK_DEBUG_RECEIVERS + min(kind, 3u) * VELK_RECEIVERS_BUCKETS + bucket;
     if (g_rays > rays) atomicAdd(velk_light.data[at + VELK_RECEIVERS_RAYS], g_rays - rays);
     if (velk_ray_steps > steps) atomicAdd(velk_light.data[at + VELK_RECEIVERS_STEPS], velk_ray_steps - steps);
 }
+
+// A trace list entry the trace took, by what it was (`what`, kLightReceiverEntryKinds), once a
+// group.
+void velk_receivers_entry(uint pool, uint what)
+{
+    uint debug = velk_light.data[pool + VELK_POOL_DEBUG];
+    if (debug == VELK_LIGHT_NONE || gl_LocalInvocationIndex != 0u) return;
+    atomicAdd(velk_light.data[debug + VELK_DEBUG_RECEIVERS + VELK_RECEIVERS_ENTRIES + min(what, 9u)], 1u);
+}
+
+// The rays an entry's group cast, its lanes' added up: counted 9 when none, after a barrier.
+shared uint s_receiver_rays;
 #endif
 
 
@@ -366,7 +378,9 @@ void velk_points_trace_at(uint pool, uint first, uint piece, uint piece_slot, ui
                                   length(to_world[2] * inst.size.z));
             size = 2.0 * uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * own_scale;
         }
-        velk_receivers_add(pool, piece != VELK_LIGHT_NONE ? 0u : 1u, velk_receivers_px(size, p), receiver_rays, receiver_steps);
+        // A vertex point in the one values' dispatch was laid out with its coarse light (WITH_OWN).
+        uint receiver_kind = piece != VELK_LIGHT_NONE ? 0u : VELK_LIGHT_TRACE_MODE == 2 ? 1u : 3u;
+        velk_receivers_add(pool, receiver_kind, velk_receivers_px(size, p), receiver_rays, receiver_steps);
     }
 #endif
     if (lane == 0u) {
@@ -479,7 +493,12 @@ void main()
     uint w = velk_light.data[pool + VELK_POOL_TRACE_WORD] + index * VELK_LIGHT_TRACE_WORDS;
     uint how = velk_light.data[w + VELK_TRACE_ENTRY_HOW];
     uint kind = how & VELK_LIGHT_TRACE_KIND;
-    if (kind == VELK_LIGHT_TRACE_SKIP) return;
+    if (kind == VELK_LIGHT_TRACE_SKIP) {
+#ifdef VELK_LIGHT_RECEIVERS
+        velk_receivers_entry(pool, 0u);
+#endif
+        return;
+    }
     uint at = velk_light.data[w + VELK_TRACE_ENTRY_AT];
     uint instance = velk_light.data[w + VELK_TRACE_ENTRY_INSTANCE];
     uint table = velk_light.data[w + VELK_TRACE_ENTRY_TABLE];
@@ -529,6 +548,19 @@ void main()
     }
     // Read by all threads before the first writes it, at the end.
     uint old = velk_light.data[word];
+#ifdef VELK_LIGHT_RECEIVERS
+    // By what it is: its kind (cluster 1, mesh 2, node 3), a coarse light 4, seeded 5, with its own
+    // points 6, seeded with its own points 8; 7 when it has nothing to trace.
+    bool receiver_own = (how & VELK_LIGHT_TRACE_WITH_OWN) != 0u;
+    bool receiver_seeded = velk_light_seeded(old);
+    velk_receivers_entry(pool, old < VELK_LIGHT_ONE_VALUE || old >= VELK_LIGHT_PENDING ? 7u
+                             : kind != VELK_LIGHT_TRACE_COARSE                         ? kind
+                             : receiver_own && receiver_seeded                         ? 8u
+                             : receiver_own                                            ? 6u
+                             : receiver_seeded                                         ? 5u
+                                                                                       : 4u);
+    if (lane == 0u) s_receiver_rays = 0u;
+#endif
     if (old < VELK_LIGHT_ONE_VALUE || old >= VELK_LIGHT_PENDING) return;
     if (lane == 0u) {
         // A coarse light's are its points' lights, so that a pixel reads both by the same slots:
@@ -562,6 +594,11 @@ void main()
     if (kind == VELK_LIGHT_TRACE_COARSE && velk_light_seeded(old)) {
         if (lane == 0u) velk_light.data[word] = old | VELK_LIGHT_ONE_TRACED;
         velk_points_count(pool);
+#ifdef VELK_LIGHT_RECEIVERS
+        if (g_rays != 0u) atomicAdd(s_receiver_rays, g_rays);
+        barrier();
+        if (s_receiver_rays == 0u) velk_receivers_entry(pool, 9u);
+#endif
         return;
     }
     // Out of its own sphere toward each light, facing it, a ray a light: the first lane of each
@@ -584,7 +621,13 @@ void main()
 #endif
     }
     s_blocked[lane] = blocked;
+#ifdef VELK_LIGHT_RECEIVERS
+    if (g_rays != 0u) atomicAdd(s_receiver_rays, g_rays);
+#endif
     barrier();
+#ifdef VELK_LIGHT_RECEIVERS
+    if (s_receiver_rays == 0u) velk_receivers_entry(pool, 9u);
+#endif
     if (lane == 0u) {
         uint shades = 0u;
         for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {

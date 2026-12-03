@@ -109,13 +109,22 @@ inline void reserve_light_pool(LightPool& pool, const InstanceCullPass& culling,
             const uint32_t* px = c + kLightReceiverPixels;
             const uint32_t* rays = c + kLightReceiverRays;
             const uint32_t* steps = c + kLightReceiverSteps;
+            const uint32_t* entries = c + kLightReceiverEntries;
+            // The same frame's trace list, as the sweep's begin copied it (LAST_TRACES).
+            uint32_t listed = 0;
+            arena->read_at(pool.header.offset() + uint64_t(kLightPoolLastTraces) * sizeof(uint32_t), &listed, sizeof(listed));
             VELK_LOG(I, "light receivers frame %u (now %llu): pixels none %u/%u/%u/%u, coarse %u/%u/%u/%u, coarser piece "
-                        "%u/%u/%u/%u, wanted %u/%u/%u/%u; rays pieces %u/%u/%u, vertices %u/%u/%u, ones %u/%u/%u, unknown %u "
-                        "(of %u cast); steps pieces %u/%u/%u, vertices %u/%u/%u, ones %u/%u/%u, unknown %u",
+                        "%u/%u/%u/%u, wanted %u/%u/%u/%u; rays pieces %u/%u/%u, vertices %u/%u/%u, ones %u/%u/%u, own %u/%u/%u, "
+                        "unknown %u (of %u cast); steps pieces %u/%u/%u, vertices %u/%u/%u, ones %u/%u/%u, own %u/%u/%u, unknown %u; "
+                        "entries skipped %u, cluster %u, mesh %u, node %u, coarse %u, seeded %u, with own %u, nothing %u, "
+                        "seeded with own %u, no ray %u (of %u listed)",
                      last[2], static_cast<unsigned long long>(ctx.present_counter), px[0], px[1], px[2], px[3], px[4], px[5], px[6],
                      px[7], px[8], px[9], px[10], px[11], px[12], px[13], px[14], px[15], rays[0], rays[1], rays[2], rays[4],
-                     rays[5], rays[6], rays[8], rays[9], rays[10], rays[3] + rays[7] + rays[11], last[0], steps[0], steps[1],
-                     steps[2], steps[4], steps[5], steps[6], steps[8], steps[9], steps[10], steps[3] + steps[7] + steps[11]);
+                     rays[5], rays[6], rays[8], rays[9], rays[10], rays[12], rays[13], rays[14],
+                     rays[3] + rays[7] + rays[11] + rays[15], last[0], steps[0], steps[1], steps[2], steps[4], steps[5], steps[6],
+                     steps[8], steps[9], steps[10], steps[12], steps[13], steps[14], steps[3] + steps[7] + steps[11] + steps[15],
+                     entries[0], entries[1], entries[2], entries[3], entries[4], entries[5], entries[6], entries[7], entries[8],
+                     entries[9], listed);
         }
         // VELK_LIGHT_READ's pixels, every frame: the lighting's terms at each, before tonemapping,
         // with the frame that wrote them (a pixel nothing lit keeps an older frame's).

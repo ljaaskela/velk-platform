@@ -237,17 +237,24 @@ inline constexpr uint32_t kLightProbeReadWords = 128;
 /// kLightReceiverBuckets buckets: under 8 px, 8 to 32, 32 or more, and not known. First the lit
 /// pixels by what they read (kLightReceiverSources: none, coarse, a piece coarser than they want,
 /// the piece they want), then the trace's rays and its walks' steps by what it traced
-/// (kLightReceiverKinds: pieces' points, sized by their triangle; vertex points, by their
-/// cluster's sphere; one values and quad nodes, by their sphere), each word source or kind times
-/// buckets plus bucket.
+/// (kLightReceiverKinds: pieces' points, sized by their triangle; vertex points on the point
+/// lists, by their cluster's sphere; one values and quad nodes, by their sphere; vertex points
+/// traced with their coarse light as they are laid out, VELK_LIGHT_TRACE_WITH_OWN, by their
+/// cluster's sphere), each word source or kind times buckets plus bucket. Then the trace list's
+/// entries the trace took, by what they were (kLightReceiverEntryKinds): skipped, a cluster's one
+/// value, a whole mesh's, a quad node's, a coarse light, a coarse light seeded (its own value
+/// casting no rays), a coarse light with its own points, one that found nothing to trace, and a
+/// seeded coarse light with its own points; and last, the entries whose group cast no ray.
 inline constexpr uint32_t kLightReceiverBuckets = 4;
 inline constexpr uint32_t kLightReceiverSources = 4;
-inline constexpr uint32_t kLightReceiverKinds = 3;
+inline constexpr uint32_t kLightReceiverKinds = 4;
+inline constexpr uint32_t kLightReceiverEntryKinds = 10;
 inline constexpr uint32_t kLightReceiverPixels = 0;
 inline constexpr uint32_t kLightReceiverRays = kLightReceiverSources * kLightReceiverBuckets;
 inline constexpr uint32_t kLightReceiverSteps = kLightReceiverRays + kLightReceiverKinds * kLightReceiverBuckets;
-inline constexpr uint32_t kLightReceiverWords = kLightReceiverSteps + kLightReceiverKinds * kLightReceiverBuckets;
-static_assert(kLightReceiverWords <= 40, "the debug block's RECEIVERS and LAST_RECEIVERS hold 40 words each");
+inline constexpr uint32_t kLightReceiverEntries = kLightReceiverSteps + kLightReceiverKinds * kLightReceiverBuckets;
+inline constexpr uint32_t kLightReceiverWords = kLightReceiverEntries + kLightReceiverEntryKinds;
+static_assert(kLightReceiverWords <= 64, "the debug block's RECEIVERS and LAST_RECEIVERS hold 64 words each");
 inline constexpr uint32_t kLightPoolAheadFrames = 40;
 inline constexpr uint32_t kLightPoolAheadEvery = 60;
 
@@ -403,10 +410,10 @@ inline constexpr uint32_t kLightPoolAheadEvery = 60;
     X(ProbeReads, PROBE_READS, 347)              /* the probes they read and the rays of the one under \
                                                     them, kLightProbeReadWords each (VELK_PROBE_READ_*) */           \
     X(Receivers, RECEIVERS, 859)                 /* VELK_LIGHT_RECEIVERS: this frame's counts by receiver size, \
-                                                    kLightReceiverWords (VELK_RECEIVERS_*) */                        \
-    X(LastReceivers, LAST_RECEIVERS, 899)        /* the last frame's, which the sweep's begin copies with \
+                                                    kLightReceiverWords of 64 (VELK_RECEIVERS_*) */                  \
+    X(LastReceivers, LAST_RECEIVERS, 923)        /* the last frame's, which the sweep's begin copies with \
                                                     LAST_RAYS_CAST */                                                \
-    X(End, END, 939)
+    X(End, END, 987)
 
 #define VELK_LIGHT_POOL_CPP_WORD(cpp, glsl, word) inline constexpr uint32_t kLightPool##cpp = word;
 VELK_LIGHT_POOL_HEADER(VELK_LIGHT_POOL_CPP_WORD)
@@ -419,12 +426,13 @@ VELK_LIGHT_DEBUG_BLOCK(VELK_LIGHT_DEBUG_CPP_WORD)
 #define VELK_LIGHT_DEBUG_GLSL_WORD(cpp, glsl, word) "#define VELK_DEBUG_" #glsl " " #word "u\n"
 #define VELK_LIGHT_POOL_HEADER_GLSL                                                                                  \
     VELK_LIGHT_POOL_HEADER(VELK_LIGHT_POOL_GLSL_WORD) VELK_LIGHT_DEBUG_BLOCK(VELK_LIGHT_DEBUG_GLSL_WORD)             \
-    "#define VELK_RECEIVERS_BUCKETS 4u\n#define VELK_RECEIVERS_RAYS 16u\n#define VELK_RECEIVERS_STEPS 28u\n"          \
-    "#define VELK_RECEIVERS_WORDS 40u\n"
-static_assert(kLightReceiverBuckets == 4 && kLightReceiverRays == 16 && kLightReceiverSteps == 28 && kLightReceiverWords == 40,
+    "#define VELK_RECEIVERS_BUCKETS 4u\n#define VELK_RECEIVERS_RAYS 16u\n#define VELK_RECEIVERS_STEPS 32u\n"          \
+    "#define VELK_RECEIVERS_ENTRIES 48u\n#define VELK_RECEIVERS_WORDS 58u\n"
+static_assert(kLightReceiverBuckets == 4 && kLightReceiverRays == 16 && kLightReceiverSteps == 32 && kLightReceiverEntries == 48
+                  && kLightReceiverWords == 58,
               "VELK_LIGHT_POOL_HEADER_GLSL's VELK_RECEIVERS_ words mirror these");
-static_assert(kLightDebugLastReceivers == kLightDebugReceivers + 40 && kLightDebugEnd == kLightDebugLastReceivers + 40,
-              "the debug block's RECEIVERS and LAST_RECEIVERS hold kLightReceiverWords each");
+static_assert(kLightDebugLastReceivers == kLightDebugReceivers + 64 && kLightDebugEnd == kLightDebugLastReceivers + 64,
+              "the debug block's RECEIVERS and LAST_RECEIVERS hold 64 words each");
 inline constexpr uint32_t kLightPoolHeaderWords = kLightPoolHeaderEnd;
 static_assert(kLightPoolTraces == kLightPoolSegmentWords + kLightMaxSegments, "the segments' words end where the trace's begin");
 static_assert(kLightDebugReadTerms == kLightDebugReadPixels + kLightReadPixels
