@@ -11,6 +11,16 @@ layout(push_constant) uniform PC {
     uint lights;         // the scene's lights, at most VELK_LIGHT_SLOTS
 } pc;
 
+// The instances, for a record's size on screen (velk_light_across), as the claim reads them.
+struct LightInstance {
+    mat4 world_matrix;
+    vec4 offset;
+    vec4 size;
+    vec4 color;
+    uvec4 params;
+};
+VELK_INSTANCES(LightInstance)
+
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_LIGHT_LIST_GLSL
 // The most triangles a cluster has (kClusterMaxTriangles).
@@ -85,15 +95,34 @@ bool velk_light_lay_out(uint vertices, uint cluster, uint kind, uint table, uint
     return true;
 }
 
-// Puts the coarse light of the own points just laid out at `page` on the trace list, with those
-// points, so that they are traced in the frame they are laid out. Taken there, the points are
-// listed this frame, so that no pixel puts them on a point list too; else pixels list them as
-// they read them.
-void velk_light_trace_now(uint page, uint instance)
+// How many pixels across the screen `cluster`'s own sphere is, of instance `instance`: as the
+// claim finds it (velk_light_claim's `across`).
+float velk_light_across(uint cluster, uint instance)
+{
+    GlobalData g = velk_globals.data[pc.globals_base];
+    LightInstance li = velk_instances.data[instance];
+    mat4 world = velk_sized_world(li.world_matrix, li.offset.xyz, li.size.xyz);
+    float scale = max(max(length(world[0].xyz), length(world[1].xyz)), length(world[2].xyz));
+    vec3 own = vec3(uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE]),
+                    uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 1u]),
+                    uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 2u]));
+    float radius = uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * scale;
+    float away = length(mat3(world) * own + (world[3].xyz - g.cam_pos.xyz));
+    mat4 vp = g.view_projection;
+    float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
+    return 2.0 * radius * pixels_per_unit / max(away, 1e-3);
+}
+
+// Puts the coarse light of the own points just laid out at `page` on the trace list; with `own`,
+// with those points, so that they are traced in the frame they are laid out. Taken there, the
+// points are listed this frame, so that no pixel puts them on a point list too; else pixels list
+// them as they read them.
+void velk_light_trace_now(uint page, uint instance, bool own)
 {
     uint pool = pc.pool_word;
     uint frame = velk_globals.data[pc.globals_base].present_counter;
-    if (!velk_light_list_coarse(pool, page, instance, frame, pc.lights, true)) return;
+    // Without `own` it is listed alone, and false.
+    if (!velk_light_list_coarse(pool, page, instance, frame, pc.lights, own)) return;
     uint first = velk_light_page(pool, page);
     uint points = velk_light_own_points(first);
     for (uint p = 0u; p < points; ++p) velk_light.data[velk_light_own_word(pool, first, p) + 1u] = frame & 0x0FFFFFFFu;
@@ -395,7 +424,9 @@ void main()
                 }
             }
             velk_light.data[light_word] = s_page;
-            velk_light_trace_now(s_page, instance);
+            // Its own points traced with its coarse light only when it is large on screen; else
+            // its pixels list those they read.
+            velk_light_trace_now(s_page, instance, velk_light_across(cluster, instance) >= 8.0 * pc.light_pixels);
             // For the log, why: no light before, one value before, or a coarser record's points.
             uint why = was == VELK_LIGHT_NONE ? VELK_POOL_SUM_LAID_NEW
                      : velk_light_inherits(was) ? VELK_POOL_SUM_LAID_INHERITED : VELK_POOL_SUM_LAID_FROM_ONE;
