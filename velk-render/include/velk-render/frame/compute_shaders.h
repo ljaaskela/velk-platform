@@ -186,6 +186,9 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 [[maybe_unused]] constexpr string_view shadow_pack_main_src = VELK_SHADOW_PACK_GLSL;
 #include <velk-render/glsl/shadow_rays.inc>
 [[maybe_unused]] constexpr string_view shadow_rays_main_src = VELK_SHADOW_RAYS_GLSL;
+// VELK_DIRECT_RAYS=1 (debug): one shadow ray per 4x4 pixel block, only counted (direct_rays.glsl).
+#include <velk-render/glsl/direct_rays.inc>
+[[maybe_unused]] constexpr string_view direct_rays_main_src = VELK_DIRECT_RAYS_GLSL;
 #include <velk-render/glsl/shadow_tiles.inc>
 [[maybe_unused]] constexpr string_view shadow_tiles_main_src = VELK_SHADOW_TILES_GLSL;
 #include <velk-render/glsl/shadow_soften.inc>

@@ -351,6 +351,17 @@ constexpr uint32_t kShadowTile = 8;
 // a normal in the band, for a position in the band. 0 off, 1 the key, 2 the key and the counts.
 constexpr uint32_t kShadowKeyCounts = 4;
 constexpr uint64_t kShadowKeyLogFrames = 60;
+// VELK_DIRECT_RAYS=1 (debug, direct_rays.glsl): one shadow ray per 4x4 pixel block, only counted,
+// in a pass of its own. Its counts: kDirectRaySlots slots of kDirectRaySlotWords words, the frame
+// then kDirectRayCounts counts, frame F's in slot F % kDirectRaySlots.
+constexpr uint32_t kDirectRaySlots = 8;
+constexpr uint32_t kDirectRaySlotWords = 16;
+constexpr uint32_t kDirectRayCounts = 8;
+bool direct_rays_enabled()
+{
+    const char* on = std::getenv("VELK_DIRECT_RAYS");
+    return on && on[0] == '1';
+}
 uint32_t shadow_key_mode()
 {
     const char* mode = std::getenv("VELK_SHADOW_KEY");
@@ -733,6 +744,15 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
     if (test_diagnostics_enabled() && !vs.test_words.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.test_words = debug->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
+        }
+    }
+    if (direct_rays_enabled() && !vs.direct_ray_counts.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.direct_ray_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectRaySlotWords * sizeof(uint32_t));
+            if (vs.direct_ray_counts.valid()) {
+                const uint32_t zero[kDirectRaySlots * kDirectRaySlotWords] = {};
+                debug->write_at(vs.direct_ray_counts.offset(), zero, sizeof(zero));
+            }
         }
     }
     if (shadow_key_mode() == 2u && !vs.shadow_key_counts.valid()) {
@@ -1436,6 +1456,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
         emit_light_probes_pass(vs, render_view, ctx, graph);
         emit_reflection_pass(vs, render_view, ctx, graph);
         emit_shadow_soft_passes(vs, render_view, ctx, graph);
+        if (direct_rays_enabled()) emit_direct_rays_pass(vs, render_view, ctx, graph);
         emit_lighting_pass(entry, vs, render_view, color_target, ctx,
                            static_cast<int>(vs.gbuffer_size.x),
                            static_cast<int>(vs.gbuffer_size.y), graph);
@@ -3204,6 +3225,91 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     });
     // The lighting reads the softened shadows only if the pass was recorded; else the cache's.
     if (recorded) vs.shadow_soft_word = base;
+}
+
+void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
+{
+    if (!vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0 || !vs.direct_ray_counts.valid() || !vs.light_header.valid()) {
+        return;
+    }
+    auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t));
+    if (!debug) return;
+    constexpr uint64_t kDirectRaysTag = 0x4449'5245'4354'5201ULL;
+    auto pipeline = compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, false, 5u);
+    if (!pipeline) return;
+
+    const uint32_t width = vs.gbuffer_size.x;
+    const uint32_t height = vs.gbuffer_size.y;
+    const uint32_t blocks_x = (width + 3u) / 4u;
+    const uint32_t blocks_y = (height + 3u) / 4u;
+    // This frame's slot. The frame it held is logged once that frame's GPU work has finished;
+    // then the slot is this frame's, its counts emptied before the frame is submitted.
+    const uint32_t slot = static_cast<uint32_t>(ctx.present_counter % kDirectRaySlots);
+    const uint64_t slot_at = vs.direct_ray_counts.offset() + uint64_t(slot) * kDirectRaySlotWords * sizeof(uint32_t);
+    if (vs.direct_ray_frame[slot] != ~0ull) {
+        ctx.backend->wait_for_frame_completion(vs.direct_ray_marker[slot]);
+        uint32_t w[kDirectRaySlotWords] = {};
+        debug->read_at(slot_at, w, sizeof(w));
+        VELK_LOG(I,
+                 "direct rays: frame %llu (stamp %u), extent %ux%u, blocks %u dispatched %u, receivers %u, rays %u, blocked %u, "
+                 "steps %u, nodes top %u partition %u mesh %u",
+                 static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[0], w[1 + kDirectRayCounts],
+                 w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+    }
+    // The frame, its counts at zero, and its extent and blocks dispatched after them.
+    uint32_t fresh[kDirectRaySlotWords] = {};
+    fresh[0] = static_cast<uint32_t>(ctx.present_counter);
+    fresh[1 + kDirectRayCounts] = width;
+    fresh[2 + kDirectRayCounts] = height;
+    fresh[3 + kDirectRayCounts] = blocks_x * blocks_y;
+    debug->write_at(slot_at, fresh, sizeof(fresh));
+    vs.direct_ray_frame[slot] = ctx.present_counter;
+    vs.direct_ray_marker[slot] = ctx.defer_marker;
+
+    DeferredComputePushC pc{};
+    pc.globals_base = render_view.view_globals_base;
+    pc.spare1 = static_cast<uint32_t>(slot_at / sizeof(uint32_t));
+    pc.cam_pos[0] = render_view.cam_pos.x;
+    pc.cam_pos[1] = render_view.cam_pos.y;
+    pc.cam_pos[2] = render_view.cam_pos.z;
+    pc.normal_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Normal));
+    pc.worldpos_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos));
+    pc.material_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::MaterialParams));
+    pc.emissive_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Emissive));
+    pc.width = width;
+    pc.height = height;
+    pc.light_count = static_cast<uint32_t>(render_view.lights.size());
+    pc.lights_base = render_view.lights_base;
+    pc.cells_header = static_cast<uint32_t>(vs.light_header.offset() / sizeof(uint32_t));
+    pc.spare3 = light_pool_word(vs);
+    pc.spare4 = pixel_ids_word(vs);
+    pc.spare2 = vs.visibility_size.x;
+    std::memcpy(&pc.spare5, &kLightPixels, sizeof(float));
+
+    bool dirty = true;
+    emit_cached_view_pass(vs.direct_rays_pass, dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.direct_rays", "other:deferred.direct_rays"),
+                          graph, [&](CachedPassRecording& rec) {
+        auto cmd = ctx.backend->create_command_buffer();
+        if (!cmd) return;
+        cmd->begin_recording();
+        cmd->push_label("DeferredPath: direct rays");
+        DispatchCall dc{};
+        dc.pipeline = pipeline.get();
+        dc.groups_x = (blocks_x + 7u) / 8u;
+        dc.groups_y = (blocks_y + 7u) / 8u;
+        dc.groups_z = 1;
+        dc.root_constants_size = sizeof(pc);
+        std::memcpy(dc.root_constants, &pc, sizeof(pc));
+        cmd->record_dispatch(dc);
+        cmd->pop_label();
+        cmd->end_recording();
+        rec.cmd = std::move(cmd);
+        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
+        rec.held.push_back(pipeline);
+        // What the culling, the resolve and the passes before it wrote.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
+    });
 }
 
 void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,

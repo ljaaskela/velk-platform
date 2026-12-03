@@ -260,6 +260,7 @@ public:
         uint32_t shadow_soft_word = 0xFFFFFFFFu;
         /// The soft shadows' lights and tiles, then their softening.
         IRenderPass::Ptr shadow_pass;
+        IRenderPass::Ptr direct_rays_pass;
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
         IRenderPass::Ptr partition_bounds_pass;
@@ -350,6 +351,11 @@ public:
         ArenaRegion shadow_key_counts;
         uint64_t shadow_key_logged = 0;
         uint32_t shadow_key_last[4] = {};
+        /// VELK_DIRECT_RAYS=1 (debug): eight slots of counts, a frame's each, and the frame each
+        /// slot holds (~0 for none) with that frame's completion marker.
+        ArenaRegion direct_ray_counts;
+        uint64_t direct_ray_frame[8] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
+        uint64_t direct_ray_marker[8] = {};
         /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;
@@ -469,6 +475,7 @@ private:
     /// and those softened over their penumbrae (shadow_soften_main_src), with no rays. Nothing
     /// without such a light.
     void emit_shadow_soft_passes(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    void emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Replaces the final image with the visibility buffer as flat colours.
     void emit_visibility_debug_pass(ViewState& vs, const RenderView& render_view, IRenderTarget::Ptr color_target,
                                     FrameContext& ctx, uint32_t mode, IRenderGraph& graph);

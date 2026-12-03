@@ -8,7 +8,8 @@
 // velk_ui_inspect trend [scene=NAMES]
 //
 // NAMES is a comma separated list of scenes: scene= runs only those, skip= leaves those out;
-// views= runs only the views of those names.
+// views= runs only the views of those names. size=WxH sets the window's size, 1280x720 by
+// default; references are of that size, so verify's judgements mean nothing at another.
 //
 // Interactive (the default): one scene (scene=, the field by default) at its first view under
 // free control, with an overview from above drawing what the main camera draws. Right drag
@@ -282,6 +283,8 @@ int main(int argc, char* argv[])
     // verify with glide_save=A-B: a glide view's frames A to B saved as they are, every one.
     long glide_save_from = -1;
     long glide_save_to = -1;
+    uint32_t window_width = 1280;
+    uint32_t window_height = 720;
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         if (std::strcmp(arg, "verify") == 0) {
@@ -296,6 +299,15 @@ int main(int argc, char* argv[])
             skip_scenes = arg + 5;
         } else if (std::strncmp(arg, "views=", 6) == 0) {
             only_views = arg + 6;
+        } else if (std::strncmp(arg, "size=", 5) == 0) {
+            unsigned w = 0;
+            unsigned h = 0;
+            if (std::sscanf(arg + 5, "%ux%u", &w, &h) != 2 || w == 0 || h == 0) {
+                VELK_LOG(E, "inspect: size= takes WxH, as 1920x1080");
+                return 1;
+            }
+            window_width = w;
+            window_height = h;
         } else if (std::strncmp(arg, "settle=", 7) == 0) {
             settle_frames = std::max(1l, std::atol(arg + 7));
         } else if (std::strncmp(arg, "hold=", 5) == 0) {
@@ -392,8 +404,8 @@ int main(int argc, char* argv[])
 
     velk::ApplicationConfig config;
     velk::WindowConfig wc;
-    wc.width = 1280;
-    wc.height = 720;
+    wc.width = window_width;
+    wc.height = window_height;
     wc.title = "velk-ui inspect";
     wc.depth = velk::DepthFormat::Default;
     wc.color_format = velk::SurfaceColorFormat::RGBA16F;
