@@ -58,7 +58,8 @@ vec3 velk_direct_way(Light light, vec3 p, out float dist)
 // Whether a surface on screen is between `p`, lifted by `lift` off its surface facing `n` (none
 // for no length: lifted toward the light), and the light the way `way`, within `pixels` of it on
 // screen or `reach` if that is nearer: 16 steps, a step hitting where the surface on screen is
-// nearer the camera than the step by less than max(2% of its distance, `lift`).
+// nearer the camera than the step by no more than the most a surface the step passed through can
+// be: a step's length, or what one pixel spans at the step's distance, or `lift`.
 bool velk_direct_contact(vec3 p, vec3 n, vec3 way, float reach, float lift, float pixels)
 {
     GlobalData g = VELK_GLOBALS;
@@ -67,6 +68,7 @@ bool velk_direct_contact(vec3 p, vec3 n, vec3 way, float reach, float lift, floa
     float length_along = min(pixels * length(p) / max(pixels_per_unit, 1e-6), reach);
     vec3 origin = p + (dot(n, n) > 0.0 ? n : way) * lift;
     vec2 size = vec2(float(pc.width), float(pc.height));
+    float step_length = length_along / 16.0;
     for (uint i = 1u; i <= 16u; ++i) {
         vec3 s = origin + way * (length_along * float(i) / 16.0);
         vec4 clip = vp * vec4(s, 1.0);
@@ -78,7 +80,8 @@ bool velk_direct_contact(vec3 p, vec3 n, vec3 way, float reach, float lift, floa
         if (dot(nq, nq) < 1e-6) continue;
         float ds = length(s);
         float dq = length(texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz);
-        if (dq < ds && ds - dq < max(0.02 * ds, lift)) return true;
+        float thickness = max(max(step_length, ds / max(pixels_per_unit, 1e-6)), lift);
+        if (dq < ds && ds - dq < thickness) return true;
     }
     return false;
 }
