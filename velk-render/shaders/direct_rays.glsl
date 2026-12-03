@@ -49,6 +49,7 @@ void main()
     bool inside = block.x < blocks.x && block.y < blocks.y;
     uint receiver = 0u;
     uint blocked = 0u;
+    bool by_ray = false;
     vec3 diffuse_out = vec3(0.0);
     vec3 specular_out = vec3(0.0);
     uint flags = 0u;
@@ -103,6 +104,7 @@ void main()
                 Light light = velk_light_at(pc.lights_base + i);
                 float lift = velk_point_lift(p);
                 bool hit = velk_points_blocked(light, p, nrm, lift, two_sided) > 0.0;
+                by_ray = hit;
                 if (!hit) {
                     // On screen right in front of it, toward the same light.
                     float to_light;
@@ -121,7 +123,8 @@ void main()
             }
             // A lit surface is a sample: what its light brings it, nothing when it was blocked or
             // no light reaches it. Only sky and unlit surfaces are not.
-            flags = velk_direct_block_flags(true, roughness, dot(F0, vec3(0.2126, 0.7152, 0.0722)));
+            flags = velk_direct_block_flags(true, roughness, dot(F0, vec3(0.2126, 0.7152, 0.0722)))
+                  | (blocked != 0u ? (by_ray ? VELK_DIRECT_BY_RAY : VELK_DIRECT_BY_CONTACT) : 0u);
         }
     }
     if (inside) {

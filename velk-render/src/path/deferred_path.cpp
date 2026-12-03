@@ -365,6 +365,22 @@ bool direct_rays_enabled()
     const char* on = std::getenv("VELK_DIRECT_RAYS");
     return on && on[0] == '1';
 }
+// VELK_DIRECT_TRACE=x,y[;x,y] (debug, with VELK_DIRECT_RAYS=1): what the direct light's filter read
+// and found at up to two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a
+// pixel, in the counts' frame slots). The pixels as x | y << 16, 0xFFFFFFFF for none.
+constexpr uint32_t kDirectTraceWords = 176;
+constexpr uint32_t kDirectTracePixels = 2;
+bool direct_trace_pixels(uint32_t (&pixels)[kDirectTracePixels])
+{
+    pixels[0] = pixels[1] = 0xFFFFFFFFu;
+    const char* at = std::getenv("VELK_DIRECT_TRACE");
+    if (!at || !direct_rays_enabled()) return false;
+    unsigned x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    const int read = std::sscanf(at, "%u,%u;%u,%u", &x0, &y0, &x1, &y1);
+    if (read >= 2) pixels[0] = x0 | (y0 << 16);
+    if (read >= 4) pixels[1] = x1 | (y1 << 16);
+    return read >= 2;
+}
 uint32_t shadow_key_mode()
 {
     const char* mode = std::getenv("VELK_SHADOW_KEY");
@@ -759,6 +775,18 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             if (vs.direct_ray_counts.valid()) {
                 const uint32_t zero[kDirectRaySlots * kDirectRaySlotWords] = {};
                 debug->write_at(vs.direct_ray_counts.offset(), zero, sizeof(zero));
+            }
+        }
+    }
+    uint32_t trace_pixels[kDirectTracePixels];
+    if (direct_trace_pixels(trace_pixels) && !vs.direct_trace_words.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.direct_trace_words = debug->alloc(uint64_t(kDirectRaySlots) * kDirectTracePixels * kDirectTraceWords * sizeof(uint32_t));
+            if (vs.direct_trace_words.valid()) {
+                const uint32_t zero[kDirectTracePixels * kDirectTraceWords] = {};
+                for (uint32_t slot = 0; slot < kDirectRaySlots; ++slot) {
+                    debug->write_at(vs.direct_trace_words.offset() + uint64_t(slot) * sizeof(zero), zero, sizeof(zero));
+                }
             }
         }
     }
@@ -3245,6 +3273,65 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
     if (recorded) vs.shadow_soft_word = base;
 }
 
+namespace {
+
+// An RGB9E5 colour, as velk_rgb9e5 reads it.
+void unpack_rgb9e5(uint32_t w, float (&c)[3])
+{
+    const float scale = std::ldexp(1.f, static_cast<int>(w >> 27) - 24);
+    c[0] = static_cast<float>(w & 511u) * scale;
+    c[1] = static_cast<float>((w >> 9) & 511u) * scale;
+    c[2] = static_cast<float>((w >> 18) & 511u) * scale;
+}
+
+// VELK_DIRECT_TRACE (debug): the traced pixels' records of frame `frame`, in slot `slot` of the
+// records from `records` in the debug arena, a line each (direct_filter.glsl's word layout).
+void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, uint64_t frame)
+{
+    uint32_t r[kDirectTracePixels][kDirectTraceWords] = {};
+    debug.read_at(records + uint64_t(slot) * sizeof(r), r, sizeof(r));
+    for (uint32_t k = 0; k < kDirectTracePixels; ++k) {
+        const uint32_t* w = r[k];
+        if (w[0] != 1u) continue;
+        const auto f = [w](uint32_t i) {
+            float v;
+            std::memcpy(&v, &w[i], sizeof(v));
+            return v;
+        };
+        static const char* const kHistory[4] = {"none", "-", "rejected", "accepted"};
+        char line[4096];
+        int n = std::snprintf(line, sizeof(line),
+                              "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
+                              "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
+                              "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
+                              "out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | blocks",
+                              k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
+                              kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
+                              f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32), f(33), f(34),
+                              f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u);
+        const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
+        for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {
+            const uint32_t* e = w + 42 + b * 5;
+            float d[3], s[3];
+            unpack_rgb9e5(e[2], d);
+            unpack_rgb9e5(e[3], s);
+            float dot;
+            std::memcpy(&dot, &e[4], sizeof(dot));
+            // Offset, then s sampled, a alike, h alike for highlights, i stand-in, then what blocked
+            // it: r the ray through the scene, c the march on screen.
+            n += std::snprintf(line + n, sizeof(line) - n, " [%d,%d %s%s%s%s%s q(%u,%u) n.n %.2f D %.3f %.3f %.3f S %.3f %.3f %.3f]",
+                               static_cast<int>(e[0] & 15u) - 2, static_cast<int>((e[0] >> 4) & 15u) - 2,
+                               (e[0] >> 8) & 1u ? "s" : "-", (e[0] >> 9) & 1u ? "a" : "-", (e[0] >> 10) & 1u ? "h" : "-",
+                               (e[0] >> 11) & 1u ? "i" : "-",
+                               (e[0] >> 12) & 1u ? "r" : (e[0] >> 13) & 1u ? "c" : "-", e[1] & 0xFFFFu, e[1] >> 16, dot, d[0], d[1],
+                               d[2], s[0], s[1], s[2]);
+        }
+        VELK_LOG(I, "%s", line);
+    }
+}
+
+} // namespace
+
 void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
     vs.direct_history_word = kLightNone;
@@ -3262,7 +3349,12 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
     }
     auto pipeline = compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u);
-    auto filter_pipeline = compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u);
+    uint32_t trace_pixels[kDirectTracePixels];
+    const bool tracing = direct_trace_pixels(trace_pixels) && vs.direct_trace_words.valid();
+    auto filter_pipeline = tracing ? compose_deferred_compute_pipeline(ctx, string_view("#define VELK_DIRECT_TRACE\n"),
+                                                                       kDirectFilterTag ^ 0x5452'4143'4500'0000ULL, false, 5u,
+                                                                       direct_filter_main_src)
+                                   : compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u);
     if (!pipeline || !filter_pipeline) return;
 
     const uint32_t width = vs.gbuffer_size.x;
@@ -3282,6 +3374,11 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                  "steps %u, nodes top %u partition %u mesh %u",
                  static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[0], w[1 + kDirectRayCounts],
                  w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+        if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
+    }
+    if (tracing) {
+        const uint32_t zero[kDirectTracePixels * kDirectTraceWords] = {};
+        debug->write_at(vs.direct_trace_words.offset() + uint64_t(slot) * sizeof(zero), zero, sizeof(zero));
     }
     // The frame, its counts at zero, and its extent and blocks dispatched after them.
     uint32_t fresh[kDirectRaySlotWords] = {};
@@ -3359,6 +3456,12 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     DeferredComputePushC fpc = pc;
     fpc.spare1 = history_word;
     fpc.mode = last_word;
+    if (tracing) {
+        fpc.spare3 = static_cast<uint32_t>(
+            (vs.direct_trace_words.offset() + uint64_t(slot) * kDirectTracePixels * kDirectTraceWords * sizeof(uint32_t)) / sizeof(uint32_t));
+        fpc.spare4 = trace_pixels[0];
+        fpc.spare2 = trace_pixels[1];
+    }
     bool filter_dirty = true;
     emit_cached_view_pass(vs.direct_filter_pass, filter_dirty,
                           view_pass_name(vs.instance_cull.chosen_by_other, "deferred.direct_filter", "other:deferred.direct_filter"),

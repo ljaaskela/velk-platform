@@ -9,6 +9,31 @@
 // VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL). pc.spare6 is the specular attachment, as
 // the lighting reads it.
 
+#ifdef VELK_DIRECT_TRACE
+#velk_include VELK_ARENA_DEBUG_GLSL
+// VELK_DIRECT_TRACE=x,y[;x,y] (debug): everything the filter read and found at up to two pixels,
+// pc.spare4 and pc.spare2 (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS
+// each from pc.spare3 in the debug arena (DeferredPath::emit_direct_rays_pass logs them): its
+// surface, its history, the blocks around and what each gave, the means and what it wrote.
+#define VELK_TRACE_WORDS 176u
+#define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
+uint g_trace = VELK_LIGHT_NONE;
+void velk_trace_put(uint word, uint value)
+{
+    if (g_trace != VELK_LIGHT_NONE) velk_debug.data[g_trace + word] = value;
+}
+void velk_trace_float(uint word, float value)
+{
+    velk_trace_put(word, floatBitsToUint(value));
+}
+void velk_trace_vec3(uint word, vec3 value)
+{
+    velk_trace_float(word, value.x);
+    velk_trace_float(word + 1u, value.y);
+    velk_trace_float(word + 2u, value.z);
+}
+#endif
+
 void main()
 {
     uint width = pc.width;
@@ -39,6 +64,18 @@ void main()
     vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.spare6)], coord, 0);
     float f0 = dot(mix(specular.rgb * specular.rgb, albedo.rgb, metallic), vec3(0.2126, 0.7152, 0.0722));
     GlobalData g = VELK_GLOBALS;
+#ifdef VELK_DIRECT_TRACE
+    uint packed = uint(coord.x) | (uint(coord.y) << 16u);
+    if (packed == pc.spare4) g_trace = pc.spare3;
+    if (packed == pc.spare2) g_trace = pc.spare3 + VELK_TRACE_WORDS;
+    velk_trace_put(0u, 1u);
+    velk_trace_vec3(1u, p);
+    velk_trace_vec3(4u, N);
+    velk_trace_float(7u, dist);
+    velk_trace_float(8u, roughness);
+    velk_trace_float(9u, f0);
+    velk_trace_put(10u, 0u);
+#endif
 
     // What the pixel's surface had last frame, where it was on screen then and its history kept
     // the same surface: as far from the camera within 5%, facing the same way within about 25°.
@@ -55,8 +92,23 @@ void main()
                 uint was = pc.mode + (uint(at.y) * width + uint(at.x)) * VELK_DIRECT_PIXEL_WORDS;
                 uint surface = velk_light.data[was + 3u];
                 float then_dist = uintBitsToFloat(velk_light.data[was + 2u]);
+#ifdef VELK_DIRECT_TRACE
+                velk_trace_put(10u, 2u);
+                velk_trace_float(11u, at.x);
+                velk_trace_float(12u, at.y);
+                velk_trace_float(13u, then_dist);
+                velk_trace_float(14u, dot(velk_direct_normal(surface), N));
+                velk_trace_put(15u, velk_direct_age(surface));
+                velk_trace_put(16u, velk_direct_estimated(surface) ? 1u : 0u);
+                velk_trace_vec3(17u, velk_rgb9e5(velk_light.data[was]));
+                velk_trace_vec3(20u, velk_rgb9e5(velk_light.data[was + 1u]));
+                velk_trace_float(41u, length(then_p));
+#endif
                 if (velk_direct_estimated(surface) && then_dist > 0.0 && abs(then_dist - length(then_p)) < 0.05 * then_dist
                     && dot(velk_direct_normal(surface), N) > 0.9) {
+#ifdef VELK_DIRECT_TRACE
+                    velk_trace_put(10u, 3u);
+#endif
                     before_diffuse = velk_rgb9e5(velk_light.data[was]);
                     before_specular = velk_rgb9e5(velk_light.data[was + 1u]);
                     before = true;
@@ -74,17 +126,38 @@ void main()
     vec3 specular_sum = vec3(0.0);
     float diffuse_count = 0.0;
     float specular_count = 0.0;
+#ifdef VELK_DIRECT_TRACE
+    uint traced = 0u;
+#endif
     for (int dy = -reach; dy <= reach; ++dy) {
         for (int dx = -reach; dx <= reach; ++dx) {
             ivec2 b = own + ivec2(dx, dy);
             if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
             uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
             uint flags = velk_light.data[word + 2u];
+#ifdef VELK_DIRECT_TRACE
+            uint at_block = VELK_TRACE_BLOCKS + traced * 5u;
+            ++traced;
+            velk_trace_put(at_block, uint(dx + 2) | (uint(dy + 2) << 4u) | ((flags & VELK_DIRECT_SAMPLED) << 8u));
+            velk_trace_put(at_block + 2u, velk_light.data[word]);
+            velk_trace_put(at_block + 3u, velk_light.data[word + 1u]);
+#endif
             if ((flags & VELK_DIRECT_SAMPLED) == 0u) continue;
             ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
             // On a surface like the pixel's, as the soft shadows take a pixel (velk_sun_alike).
             vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
             vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+#ifdef VELK_DIRECT_TRACE
+            bool alike = !(dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist);
+            bool alike_specular = alike && dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
+                               && abs(velk_direct_block_f0(flags) - f0) < 0.05;
+            bool stand_in_q = velk_stand_in_unpack(texelFetch(velk_textures[nonuniformEXT(pc.material_tex_id)], q, 0).a) >= 0.0;
+            velk_trace_put(at_block, uint(dx + 2) | (uint(dy + 2) << 4u) | (1u << 8u) | (alike ? 1u << 9u : 0u)
+                                    | (alike_specular ? 1u << 10u : 0u) | (stand_in_q ? 1u << 11u : 0u)
+                                    | ((flags & (VELK_DIRECT_BY_RAY | VELK_DIRECT_BY_CONTACT)) << 11u));
+            velk_trace_put(at_block + 1u, uint(q.x) | (uint(q.y) << 16u));
+            velk_trace_float(at_block + 4u, dot(nq, N));
+#endif
             if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
             diffuse_sum += velk_rgb9e5(velk_light.data[word]);
             diffuse_count += 1.0;
@@ -95,6 +168,15 @@ void main()
             }
         }
     }
+#ifdef VELK_DIRECT_TRACE
+    velk_trace_put(23u, uint(reach));
+    velk_trace_float(24u, diffuse_count);
+    velk_trace_float(25u, specular_count);
+    velk_trace_put(26u, specular_count == 0.0 && diffuse_count > 0.0 ? 1u : 0u);
+    velk_trace_vec3(27u, diffuse_count > 0.0 ? diffuse_sum / diffuse_count : vec3(-1.0));
+    velk_trace_vec3(30u, specular_count > 0.0 ? specular_sum / specular_count : vec3(-1.0));
+    velk_trace_put(40u, traced);
+#endif
 
     // Blended in at 1 / (age + 1), then 1 / VELK_DIRECT_AGE_MAX. A highlight with no sample
     // alike enough takes the diffuse samples' surfaces' highlights.
@@ -126,6 +208,11 @@ void main()
         estimate = true;
     }
 
+#ifdef VELK_DIRECT_TRACE
+    velk_trace_vec3(33u, diffuse);
+    velk_trace_vec3(36u, highlight);
+    velk_trace_put(39u, age | (estimate ? 0x100u : 0u));
+#endif
     velk_light.data[out_word] = velk_pack_rgb9e5(diffuse);
     velk_light.data[out_word + 1u] = velk_pack_rgb9e5(highlight);
     velk_light.data[out_word + 2u] = floatBitsToUint(dist);

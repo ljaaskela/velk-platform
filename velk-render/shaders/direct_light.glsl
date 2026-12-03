@@ -12,6 +12,10 @@
 #define VELK_DIRECT_BLOCK_WORDS 3u
 #define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
+// What kept a sample's light from its receiver, for the trace: the ray through the scene, or the
+// march on screen.
+#define VELK_DIRECT_BY_RAY 2u
+#define VELK_DIRECT_BY_CONTACT 4u
 // The most frames a history counts; a sample is blended in at 1 / (age + 1), then 1 / this.
 #define VELK_DIRECT_AGE_MAX 8u
 #define VELK_DIRECT_ESTIMATE 0x10000000u

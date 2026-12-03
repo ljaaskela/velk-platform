@@ -367,6 +367,9 @@ public:
         /// The first word of the history the lighting reads this frame, kLightNone for none.
         uint32_t direct_history_word = 0xFFFFFFFFu;
         IRenderPass::Ptr direct_filter_pass;
+        /// VELK_DIRECT_TRACE (debug): the filter's records of the traced pixels, a frame slot each
+        /// as the counts have.
+        ArenaRegion direct_trace_words;
         /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;
