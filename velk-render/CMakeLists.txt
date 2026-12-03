@@ -279,6 +279,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/probe_cell.glsl
     shaders/probe_write.glsl
     shaders/ray_entry.glsl
+    shaders/ray_geometry.glsl
     shaders/ray_tree_bounds_compute.glsl
     shaders/ray_walk.glsl
     shaders/reference_path.glsl

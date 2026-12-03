@@ -14,17 +14,11 @@ layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D gStorageImagesF1
 // selects this view's record.
 #define VELK_GLOBALS velk_globals.data[pc.globals_base]
 
-// Material records as raw words (set = 1 slot 4). This shader does not
-// evaluate materials, but it composes the same intersect snippets the RT
-// compute does, and an intersect may read its shape's record (text reads its
-// glyph-data bases from it) at the word base carried on the shape.
-layout(set = 1, binding = 4, std430) readonly buffer VelkMaterialWords { uint data[]; } velk_material_words;
-
-// Per-primitive ray geometry (set = 1 slot 11), plus the trees it points at (slots 12 / 13).
-// A primitive's runs are allocated once at load and never move.
-layout(set = 1, binding = 11, std430) readonly buffer VelkMeshStatic { MeshStaticData data[]; } velk_mesh_static_records;
-layout(set = 1, binding = 12, std430) readonly buffer VelkMeshNodes { VelkMeshNode data[]; } velk_mesh_nodes;
-layout(set = 1, binding = 13, std430) readonly buffer VelkClusterWords { uint data[]; } velk_cluster_words;
+// The ray geometry and the material records as raw words. This shader does not evaluate
+// materials, but it composes the same intersect snippets the RT compute does, and an intersect
+// may read its shape's record (text reads its glyph-data bases from it) at the word base carried
+// on the shape.
+#velk_include VELK_RAY_GEOMETRY_GLSL
 
 // RtShape comes from velk.glsl. View-level globals (inverse_view_projection, the
 // view's top tree for rays, present_counter) are read through VELK_GLOBALS.

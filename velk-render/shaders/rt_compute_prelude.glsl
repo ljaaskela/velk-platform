@@ -41,20 +41,12 @@ vec3 velk_light_target = vec3(0.0);
 // pc.lights_base. Same buffer the deferred-lighting compute reads.
 layout(set = 1, binding = 5, std430) readonly buffer VelkLights { Light data[]; } velk_lights;
 
-// Per-primitive ray geometry (set = 1 slot 11), plus the trees it points at (slots 12 / 13),
-// the same buffers the deferred prelude reads. A primitive's runs are allocated once at load
-// and never move.
-layout(set = 1, binding = 11, std430) readonly buffer VelkMeshStatic { MeshStaticData data[]; } velk_mesh_static_records;
-layout(set = 1, binding = 12, std430) readonly buffer VelkMeshNodes { VelkMeshNode data[]; } velk_mesh_nodes;
-layout(set = 1, binding = 13, std430) readonly buffer VelkClusterWords { uint data[]; } velk_cluster_words;
-
-// Material records as raw words (set = 1 slot 4). The raster path binds this
-// same slot as a typed block, which one pipeline can do because it compiles
-// for a single material type; this shader composes many, so it reads the
-// bytes and each material's generated velk_unpack_<T> rebuilds its own struct
-// from them. Materials whose layout cannot be derived stay on device
+// The ray geometry, and the material records as raw words. The raster path binds slot 4 as a
+// typed block, which one pipeline can do because it compiles for a single material type; this
+// shader composes many, so it reads the bytes and each material's generated velk_unpack_<T>
+// rebuilds its own struct from them. Materials whose layout cannot be derived stay on device
 // addresses and never touch this buffer.
-layout(set = 1, binding = 4, std430) readonly buffer VelkMaterialWords { uint data[]; } velk_material_words;
+#velk_include VELK_RAY_GEOMETRY_GLSL
 
 // This shader composes many materials, so slot 4 is bound above as raw words
 // and must not be re-declared as a typed block: VELK_MATERIAL(T) becomes a

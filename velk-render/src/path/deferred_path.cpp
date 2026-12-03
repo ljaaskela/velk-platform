@@ -3750,15 +3750,13 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                 lit_driver.append(transparent_lit_head_src);
                 lit_driver.append(has_area_light ? deferred_area_light_src : deferred_area_light_stub_src);
                 if (traced) {
-                    // What the walk reads that the raster prelude does not declare (as the deferred
-                    // compute prelude declares them), the walk with its stack its own, the ray to a
-                    // light; after main, the frame's intersects (compose_rt_trace).
+                    // What the walk reads that the raster prelude does not declare
+                    // (VELK_RAY_GEOMETRY_GLSL, as the compute preludes take it), the walk with its
+                    // stack its own, the ray to a light; after main, the frame's intersects
+                    // (compose_rt_trace).
+                    lit_driver.append(string_view("#define VELK_TRANSPARENT_DIRECT_RAYS\n"));
+                    lit_driver.append(string_view(VELK_RAY_GEOMETRY_GLSL));
                     lit_driver.append(string_view(
-                        "#define VELK_TRANSPARENT_DIRECT_RAYS\n"
-                        "layout(set = 1, binding = 4, std430) readonly buffer VelkMaterialWords { uint data[]; } velk_material_words;\n"
-                        "layout(set = 1, binding = 11, std430) readonly buffer VelkMeshStatic { MeshStaticData data[]; } velk_mesh_static_records;\n"
-                        "layout(set = 1, binding = 12, std430) readonly buffer VelkMeshNodes { VelkMeshNode data[]; } velk_mesh_nodes;\n"
-                        "layout(set = 1, binding = 13, std430) readonly buffer VelkClusterWords { uint data[]; } velk_cluster_words;\n"
                         "#include \"velk_intersect.glsl\"\n"
                         "#define VELK_WALK_PRIVATE_STACK\n"
                         "#define VELK_TRACE_STACK_SIZE 48\n"

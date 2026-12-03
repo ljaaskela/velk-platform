@@ -3,6 +3,9 @@
 
 #include <velk/string_view.h>
 
+// What rays read beside the culling arena: the ray geometry and the material records as raw words
+// (VELK_RAY_GEOMETRY_GLSL), declared here for every shader that traces, compute or fragment.
+#include <velk-render/glsl/ray_geometry.inc>
 #include <velk-render/glsl/ray_walk.inc>
 
 namespace velk {
