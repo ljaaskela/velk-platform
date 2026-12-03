@@ -2,12 +2,26 @@
 #velk_include VELK_DIRECT_LIGHT_GLSL
 // VELK_DIRECT_RAYS=1 (debug): the direct light of each pixel, from the blocks' samples
 // (direct_rays.glsl), a thread a pixel. The diffuse light: the mean of the samples around whose
-// receiver is on a surface like the pixel's; the highlight: of those, the ones whose receiver
-// also faces within about 10° of it and has its roughness and reflectance; each blended into what
+// receiver is on a surface like the pixel's, with a history each weighted by how near its
+// receiver is to the pixel on screen (kNearPixels); the highlight: of those, the ones whose
+// receiver also faces within about 10° of it and has its roughness and reflectance; each blended into what
 // the pixel's surface had last frame, where it was on screen on the same surface. The blocks'
 // words from pc.spare0, this frame's history from pc.spare1, the last frame's from pc.mode,
 // VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL). pc.spare6 is the specular attachment, as
 // the lighting reads it.
+
+// With a history, a sample's weight falls off with its receiver's distance from the pixel on
+// screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
+// stays where its nearest samples put it; the history smooths what one frame's few samples leave.
+const float kNearPixels = 2.0;
+
+// A sample's weight at `q` for the pixel at `coord`: 1 without a history.
+float velk_direct_near(ivec2 q, ivec2 coord, bool history)
+{
+    if (!history) return 1.0;
+    vec2 d = vec2(q - coord);
+    return exp(-dot(d, d) / (2.0 * kNearPixels * kNearPixels));
+}
 
 #ifdef VELK_DIRECT_TRACE
 #velk_include VELK_ARENA_DEBUG_GLSL
@@ -126,6 +140,8 @@ void main()
     vec3 specular_sum = vec3(0.0);
     float diffuse_count = 0.0;
     float specular_count = 0.0;
+    float diffuse_weight = 0.0;
+    float specular_weight = 0.0;
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
@@ -159,11 +175,14 @@ void main()
             velk_trace_float(at_block + 4u, dot(nq, N));
 #endif
             if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
-            diffuse_sum += velk_rgb9e5(velk_light.data[word]);
+            float w = velk_direct_near(q, coord, before);
+            diffuse_sum += w * velk_rgb9e5(velk_light.data[word]);
+            diffuse_weight += w;
             diffuse_count += 1.0;
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
-                specular_sum += velk_rgb9e5(velk_light.data[word + 1u]);
+                specular_sum += w * velk_rgb9e5(velk_light.data[word + 1u]);
+                specular_weight += w;
                 specular_count += 1.0;
             }
         }
@@ -173,8 +192,8 @@ void main()
     velk_trace_float(24u, diffuse_count);
     velk_trace_float(25u, specular_count);
     velk_trace_put(26u, specular_count == 0.0 && diffuse_count > 0.0 ? 1u : 0u);
-    velk_trace_vec3(27u, diffuse_count > 0.0 ? diffuse_sum / diffuse_count : vec3(-1.0));
-    velk_trace_vec3(30u, specular_count > 0.0 ? specular_sum / specular_count : vec3(-1.0));
+    velk_trace_vec3(27u, diffuse_count > 0.0 ? diffuse_sum / diffuse_weight : vec3(-1.0));
+    velk_trace_vec3(30u, specular_count > 0.0 ? specular_sum / specular_weight : vec3(-1.0));
     velk_trace_put(40u, traced);
 #endif
 
@@ -182,6 +201,7 @@ void main()
     // alike enough takes the diffuse samples' surfaces' highlights.
     if (specular_count == 0.0 && diffuse_count > 0.0) {
         specular_sum = vec3(0.0);
+        specular_weight = 0.0;
         for (int dy = -reach; dy <= reach; ++dy) {
             for (int dx = -reach; dx <= reach; ++dx) {
                 ivec2 b = own + ivec2(dx, dy);
@@ -192,7 +212,9 @@ void main()
                 vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
                 vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
                 if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
-                specular_sum += velk_rgb9e5(velk_light.data[word + 1u]);
+                float w = velk_direct_near(q, coord, before);
+                specular_sum += w * velk_rgb9e5(velk_light.data[word + 1u]);
+                specular_weight += w;
                 specular_count += 1.0;
             }
         }
@@ -202,8 +224,8 @@ void main()
     bool estimate = before;
     if (diffuse_count > 0.0) {
         float blend = before ? 1.0 / float(min(age + 1u, VELK_DIRECT_AGE_MAX)) : 1.0;
-        diffuse = mix(before_diffuse, diffuse_sum / diffuse_count, blend);
-        highlight = mix(before_specular, specular_sum / specular_count, blend);
+        diffuse = mix(before_diffuse, diffuse_sum / diffuse_weight, blend);
+        highlight = mix(before_specular, specular_sum / specular_weight, blend);
         age = min(age + 1u, VELK_DIRECT_AGE_MAX);
         estimate = true;
     }
