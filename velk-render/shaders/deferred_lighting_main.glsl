@@ -219,18 +219,19 @@ void main()
                                        uintBitsToFloat(pc.spare5), point_lights, point_through, radiance, radiance_dir);
         }
 #ifdef VELK_LIGHTING_DIRECT_RAYS
-        // VELK_DIRECT_RAYS=1 (debug): the pixel's lights, each getting through as far as its
-        // history says (direct_filter.glsl, its first word plus one in pc.mode, 0 for none), and
-        // the strongest not at all where something on screen is right in front of it; in place of
-        // what the points keep, the soft shadows and the maps. The points still give its record's
-        // indirect light.
+        // VELK_DIRECT_RAYS=1 (debug): the pixel's diffuse light and highlight as the filter found
+        // them (direct_filter.glsl, its history's first word plus one in pc.mode, 0 for none), in
+        // place of its lights, what the points keep, the soft shadows and the maps; with no
+        // estimate, its lights unshadowed. The points still give its record's indirect light.
+        bool direct_estimate = false;
+        vec3 direct_diffuse = vec3(0.0);
+        vec3 direct_highlight = vec3(0.0);
         if (pc.mode != 0u) {
-            uint word = velk_light.data[pc.mode - 1u + (uint(coord.y) * pc.width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS];
-            float share = velk_direct_share(word);
-            velk_light_slots_at(world_pos, 0.0, point_lights);
-            for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) point_through[k] = share;
-            if (velk_direct_contact(word)) point_through[0] = 0.0;
-            points = true;
+            uint at = pc.mode - 1u + (uint(coord.y) * pc.width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
+            direct_estimate = velk_direct_estimated(velk_light.data[at + 3u]);
+            direct_diffuse = velk_rgb9e5(velk_light.data[at]);
+            direct_highlight = velk_rgb9e5(velk_light.data[at + 1u]);
+            if (!direct_estimate) points = false;
         }
 #else
         // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
@@ -308,6 +309,14 @@ void main()
         area_irr = vec3(0.0);
         area_spec = vec3(0.0);
 #else
+#ifdef VELK_LIGHTING_DIRECT_RAYS
+        if (direct_estimate) {
+            direct = direct_diffuse;
+            highlights = direct_highlight;
+            area_irr = vec3(0.0);
+            area_spec = vec3(0.0);
+        } else
+#endif
         velk_surface_lights(points, point_lights, point_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
                             highlights, area_irr, area_spec);
 #endif

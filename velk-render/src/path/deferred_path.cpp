@@ -358,8 +358,8 @@ constexpr uint32_t kDirectRaySlots = 8;
 constexpr uint32_t kDirectRaySlotWords = 16;
 constexpr uint32_t kDirectRayCounts = 8;
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
-constexpr uint32_t kDirectBlockWords = 2;
-constexpr uint32_t kDirectPixelWords = 3;
+constexpr uint32_t kDirectBlockWords = 3;
+constexpr uint32_t kDirectPixelWords = 4;
 bool direct_rays_enabled()
 {
     const char* on = std::getenv("VELK_DIRECT_RAYS");
@@ -3256,7 +3256,12 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     if (!debug) return;
     constexpr uint64_t kDirectRaysTag = 0x4449'5245'4354'5201ULL;
     constexpr uint64_t kDirectFilterTag = 0x4449'5245'4354'4601ULL;
-    auto pipeline = compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, false, 5u);
+    // The rays evaluate the lights as the lighting does: area lights in closed form when there are any.
+    bool has_area_light = false;
+    for (const auto& l : render_view.lights) {
+        has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
+    }
+    auto pipeline = compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u);
     auto filter_pipeline = compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u);
     if (!pipeline || !filter_pipeline) return;
 
@@ -3298,6 +3303,12 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     pc.worldpos_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos));
     pc.material_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::MaterialParams));
     pc.emissive_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Emissive));
+    pc.albedo_tex_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Albedo));
+    // The reflectance, as the lighting reads it.
+    pc.spare6 = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Specular));
+    const bool ltc_ready = has_area_light && ensure_ltc_tables(ctx, graph);
+    pc.ltc_matrix_id = ltc_ready ? get_texture_id(ltc_matrix_) : 0u;
+    pc.ltc_magnitude_id = ltc_ready ? get_texture_id(ltc_magnitude_) : 0u;
     pc.width = width;
     pc.height = height;
     pc.light_count = static_cast<uint32_t>(render_view.lights.size());
@@ -3347,7 +3358,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     // The filter, a thread a pixel (direct_filter.glsl).
     DeferredComputePushC fpc = pc;
     fpc.spare1 = history_word;
-    fpc.spare6 = last_word;
+    fpc.mode = last_word;
     bool filter_dirty = true;
     emit_cached_view_pass(vs.direct_filter_pass, filter_dirty,
                           view_pass_name(vs.instance_cull.chosen_by_other, "deferred.direct_filter", "other:deferred.direct_filter"),
