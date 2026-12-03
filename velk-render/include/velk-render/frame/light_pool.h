@@ -14,6 +14,14 @@
 
 namespace velk {
 
+/// VELK_LIGHT_RECEIVERS=1 (debug): the lighting and the light trace count by the size on screen of
+/// what light is for (kLightReceiverWords, the debug block's RECEIVERS), logged every frame.
+inline bool light_receivers()
+{
+    const char* on = std::getenv("VELK_LIGHT_RECEIVERS");
+    return on && on[0] == '1';
+}
+
 /// A view's light pool (see kLightNone): its header with the stack, the marks and the search
 /// list, and its segments.
 struct LightPool
@@ -27,7 +35,8 @@ struct LightPool
     uint32_t short_checks = 0;     ///< Checks in a row that found pages asked for and not there.
     uint64_t grew_frame = 0;       ///< When it last grew for pages asked for.
     bool reads = false;            ///< Whether VELK_LIGHT_READ named pixels, logged every frame.
-    ArenaRegion debug;             ///< Its debug block (VELK_LIGHT_DEBUG_BLOCK), made only with reads.
+    bool receivers = false;        ///< Whether VELK_LIGHT_RECEIVERS=1 counts by receiver size (light_receivers).
+    ArenaRegion debug;             ///< Its debug block (VELK_LIGHT_DEBUG_BLOCK), made only with reads or receivers.
     uint64_t log_frame = 0;        ///< When its counts were last logged.
     uint32_t recorded_pages = 0;   ///< What the culling recording sweeps.
     float rays = kLightTraceRays;  ///< The trace's budget in rays a frame (adjust_light_rays).
@@ -117,7 +126,8 @@ inline bool ensure_light_pool(LightPool& pool, IGpuArena& arena, uint64_t device
             if (at) ++at;
         }
     }
-    if (pool.reads) {
+    pool.receivers = light_receivers();
+    if (pool.reads || pool.receivers) {
         pool.debug = arena.alloc(uint64_t(kLightDebugEnd) * sizeof(uint32_t));
         if (pool.debug.valid()) {
             vector<uint32_t> block;
@@ -127,6 +137,7 @@ inline bool ensure_light_pool(LightPool& pool, IGpuArena& arena, uint64_t device
             initial[kLightPoolDebug] = static_cast<uint32_t>(pool.debug.offset() / sizeof(uint32_t));
         } else {
             pool.reads = false;
+            pool.receivers = false;
         }
     }
     // The header, then the marks and the piece bits, all clear.

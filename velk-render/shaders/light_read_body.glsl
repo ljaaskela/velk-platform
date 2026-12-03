@@ -17,6 +17,10 @@ bool velk_light_direct(uint pool, uvec2 ids, vec3 b, vec3 at, float tri_size, fl
     }
     radiance = VELK_LIGHT_NONE;
     radiance_dir = VELK_LIGHT_NONE;
+#ifdef VELK_LIGHT_RECEIVERS
+    g_receiver_source = 0u;
+    g_receiver_px = -1.0;
+#endif
     VelkDrawData d = velk_draw_data.data[velk_ids_draw(ids)];
     uint record = velk_ids_record(d, ids);
     if (record == VELK_NO_RECORD) return false;
@@ -41,10 +45,17 @@ bool velk_light_direct(uint pool, uvec2 ids, vec3 b, vec3 at, float tri_size, fl
         radiance = node_light + VELK_NODE_LIGHT_RADIANCE;
         radiance_dir = VELK_LIGHT_NONE;
         uint value = velk_light.data[node_light + VELK_NODE_LIGHT_VALUE];
-        if (value >= VELK_LIGHT_PENDING || (value & VELK_LIGHT_ONE_TRACED) == 0u) return false;
         vec3 center = vec3(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER]),
                            uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 1u]),
                            uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
+#ifdef VELK_LIGHT_RECEIVERS
+        g_receiver_px = 2.0 * max(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_RADIUS]), 0.0) * pixels_per_unit
+                      / max(length(center), 1e-4);
+#endif
+        if (value >= VELK_LIGHT_PENDING || (value & VELK_LIGHT_ONE_TRACED) == 0u) return false;
+#ifdef VELK_LIGHT_RECEIVERS
+        g_receiver_source = 1u;
+#endif
         velk_light_add_one(value, center, max(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_RADIUS]), 0.0), lights,
                            sums);
     } else {
@@ -62,10 +73,20 @@ bool velk_light_direct(uint pool, uvec2 ids, vec3 b, vec3 at, float tri_size, fl
         if (value >= VELK_LIGHT_PENDING) return false;
         ElementInstance inst = velk_instances.data[d.instances_base + velk_ids_slot(d, ids)];
         if (value >= VELK_LIGHT_ONE_VALUE) {
-            if ((value & VELK_LIGHT_ONE_TRACED) == 0u) return false;
             vec3 center;
             float radius;
             velk_light_one_sphere(record, inst, center, radius);
+#ifdef VELK_LIGHT_RECEIVERS
+            {
+                mat4 vp = g.view_projection;
+                float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
+                g_receiver_px = 2.0 * radius * pixels_per_unit / max(length(center), 1e-4);
+            }
+#endif
+            if ((value & VELK_LIGHT_ONE_TRACED) == 0u) return false;
+#ifdef VELK_LIGHT_RECEIVERS
+            g_receiver_source = 1u;
+#endif
             velk_light_add_one(value, center, radius, lights, sums);
         } else {
             if (value >= velk_light.data[pool + VELK_POOL_PAGES]) return false;

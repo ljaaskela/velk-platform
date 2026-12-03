@@ -25,6 +25,16 @@ uint velk_light_codes_slot(uint i)
 }
 #endif
 
+#ifdef VELK_LIGHT_RECEIVERS
+// For VELK_LIGHT_RECEIVERS (debug), set by velk_light_direct: what the pixel read (0 none, 1
+// coarse: a record's one value or a quad node's, 2 a piece coarser than it wants, 3 the piece it
+// wants, or what stands for it: an exact coarse cell, or the vertex points of a triangle no wider
+// than the light spacing), and its receiver's size on screen in pixels (its triangle's longest
+// edge, or the sphere's diameter of a one value or a node), below 0 where not known.
+uint g_receiver_source = 0u;
+float g_receiver_px = -1.0;
+#endif
+
 // A pixel's or a hit's lights: up to VELK_LIGHT_SLOTS of them, filled in order, the rest
 // VELK_LIGHT_NONE, each with its weight and its weight times what of its light gets through.
 // Every loop over them goes over all the places, so that the compiler keeps them in registers
@@ -223,6 +233,13 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         }
         return true;
 #endif
+#ifdef VELK_LIGHT_RECEIVERS
+        // Coarser than it wants: the piece it wants not made yet (no finer one there while points
+        // are still farther apart than the spacing), or its points not all traced (below). An
+        // exact coarse cell is what it wants, whatever is under it.
+        bool coarser = cell != 1u && way.spacing > VELK_LIGHT_PIXELS && way.depth < VELK_PIECE_DEEPEST;
+        g_receiver_px = tri_px;
+#endif
         if (cell == 1u) velk_way_stop_at_coarse(way);
         uint coarse = velk_light.data[first + VELK_PAGE_COARSE];
         bool coarse_known = coarse >= VELK_LIGHT_ONE_VALUE && coarse < VELK_LIGHT_PENDING && (coarse & VELK_LIGHT_ONE_TRACED) != 0u;
@@ -232,6 +249,9 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
         for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) under[s] = base[s];
         bool known = coarse_known;
         if (!velk_piece_light(pool, way.piece, first, corners, way.at, known, under)) {
+#ifdef VELK_LIGHT_RECEIVERS
+            coarser = true;
+#endif
             for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) under[s] = base[s];
             known = coarse_known;
             // Under levels just made, whose points are not traced yet: the deepest level above the
@@ -269,6 +289,9 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
             velk_piece_light(pool, way.piece, first, corners, way.at, known, under);
         }
         if (!known) return false;
+#ifdef VELK_LIGHT_RECEIVERS
+        g_receiver_source = coarser ? 2u : 3u;
+#endif
 #if defined(VELK_LIGHT_CODES) || defined(VELK_LIGHT_BLOCKERS)
         // What the points of the level read say of each light: which have not traced it yet, and
         // how far away what kept it from those that found it blocked is.
@@ -336,5 +359,12 @@ bool velk_light_add_points(uint pool, uint first, uint t, uvec3 corners, vec3 b,
             traced = velk_light_add_point(words[j], owner, b[k] * w[j], lights, sums) || traced;
         }
     }
+#ifdef VELK_LIGHT_RECEIVERS
+    // Vertex points only: what it wants where its triangle is no wider than the spacing.
+    if (px_per_world > 0.0) {
+        g_receiver_px = tri_size * px_per_world;
+        if (traced) g_receiver_source = g_receiver_px <= VELK_LIGHT_PIXELS ? 3u : 2u;
+    }
+#endif
     return traced;
 }

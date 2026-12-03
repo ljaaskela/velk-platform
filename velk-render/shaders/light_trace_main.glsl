@@ -50,6 +50,28 @@ void velk_points_count(uint pool)
     if (velk_ray_partitions != 0u) atomicAdd(velk_light.data[pool + VELK_POOL_SUM_PARTITIONS], velk_ray_partitions);
 }
 
+#ifdef VELK_LIGHT_RECEIVERS
+// VELK_LIGHT_RECEIVERS (debug): `size` world units at `rel` (relative to the camera), in pixels.
+float velk_receivers_px(float size, vec3 rel)
+{
+    mat4 vp = VELK_GLOBALS.view_projection;
+    return size * length(vec3(vp[0][1], vp[1][1], vp[2][1])) * VELK_GLOBALS.viewport.y * 0.5 / max(length(rel), 1e-4);
+}
+
+// The rays and steps this thread spent since it had `rays` and `steps`, added to what traced them
+// (`kind`: 0 a piece's points, 1 vertex points, 2 a one value or quad node) by `px`, its size on
+// screen, below 0 for not known.
+void velk_receivers_add(uint pool, uint kind, float px, uint rays, uint steps)
+{
+    uint debug = velk_light.data[pool + VELK_POOL_DEBUG];
+    if (debug == VELK_LIGHT_NONE) return;
+    uint bucket = px < 0.0 ? 3u : px < 8.0 ? 0u : px < 32.0 ? 1u : 2u;
+    uint at = debug + VELK_DEBUG_RECEIVERS + min(kind, 2u) * VELK_RECEIVERS_BUCKETS + bucket;
+    if (g_rays > rays) atomicAdd(velk_light.data[at + VELK_RECEIVERS_RAYS], g_rays - rays);
+    if (velk_ray_steps > steps) atomicAdd(velk_light.data[at + VELK_RECEIVERS_STEPS], velk_ray_steps - steps);
+}
+#endif
+
 
 // The blocker codes of the slots of `slots` without a light: VELK_LIGHT_BLOCKER_CLEAR, so that a
 // code VELK_LIGHT_BLOCKER_DUE always means a light still to trace (velk_light_list_at).
@@ -303,6 +325,10 @@ void velk_points_trace_at(uint pool, uint first, uint piece, uint piece_slot, ui
     uint slot_base = point_in_group * VELK_LIGHT_SLOTS;
     uint value = kept;
     uint blockers = kept_blockers;
+#ifdef VELK_LIGHT_RECEIVERS
+    uint receiver_rays = g_rays;
+    uint receiver_steps = velk_ray_steps;
+#endif
     uint r = 0u;
     for (uint s = 0u; s < VELK_LIGHT_SLOTS; ++s) {
         if ((due & (1u << s)) == 0u) continue;
@@ -322,6 +348,27 @@ void velk_points_trace_at(uint pool, uint first, uint piece, uint piece_slot, ui
             blockers |= (blocked ? g_points_code : VELK_LIGHT_BLOCKER_CLEAR) << (4u * s);
         }
     }
+#ifdef VELK_LIGHT_RECEIVERS
+    // A piece's point by its triangle's longest edge, as the lighting sizes it; a vertex point,
+    // which has no one triangle, by its cluster's own sphere.
+    if (g_rays != receiver_rays) {
+        float size = 0.0;
+        if (piece != VELK_LIGHT_NONE) {
+            vec3 c[3];
+            for (uint k = 0u; k < 3u; ++k) {
+                uint vw = vertex_word + velk_mesh_words.data[first_index + at.triangle * 3u + k] * VELK_VERTEX3D_WORDS;
+                c[k] = to_world * (vec3(uintBitsToFloat(velk_mesh_words.data[vw]), uintBitsToFloat(velk_mesh_words.data[vw + 1u]),
+                                        uintBitsToFloat(velk_mesh_words.data[vw + 2u])) * inst.size.xyz);
+            }
+            size = max(max(length(c[1] - c[0]), length(c[2] - c[1])), length(c[0] - c[2]));
+        } else {
+            float own_scale = max(max(length(to_world[0] * inst.size.x), length(to_world[1] * inst.size.y)),
+                                  length(to_world[2] * inst.size.z));
+            size = 2.0 * uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * own_scale;
+        }
+        velk_receivers_add(pool, piece != VELK_LIGHT_NONE ? 0u : 1u, velk_receivers_px(size, p), receiver_rays, receiver_steps);
+    }
+#endif
     if (lane == 0u) {
         atomicAdd(velk_light.data[pool + (!from_none ? VELK_POOL_SUM_LATER_TRACES
                                                            : restart ? VELK_POOL_SUM_RETRACES : VELK_POOL_SUM_FIRST_TRACES)], 1u);
@@ -526,7 +573,15 @@ void main()
         Light l = velk_light_at(pc.lights_base + light);
         vec3 toward = l.flags.x == 0u ? -l.direction.xyz : normalize(l.position.xyz - center);
         ++g_first_rays;
+#ifdef VELK_LIGHT_RECEIVERS
+        uint receiver_rays = g_rays;
+        uint receiver_steps = velk_ray_steps;
+#endif
         blocked = velk_points_blocked(l, center, toward, radius * 1.01 + length(center) * 1e-4, false);
+#ifdef VELK_LIGHT_RECEIVERS
+        // By the sphere its lights are chosen for, as the lighting sizes it (velk_light_one_sphere).
+        velk_receivers_add(pool, 2u, velk_receivers_px(2.0 * reach, center), receiver_rays, receiver_steps);
+#endif
     }
     s_blocked[lane] = blocked;
     barrier();

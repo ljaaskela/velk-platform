@@ -537,10 +537,14 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     if (skip_tag == 6ull) head.append(string_view("#define VELK_LIGHTING_SKIP_POINTS\n"));
     if (skip_tag == 7ull) head.append(string_view("#define VELK_LIGHTING_SKIP_RECORD\n"));
     if (skip_tag == 8ull) head.append(string_view("#define VELK_LIGHTING_SKIP_WALK\n"));
+    // VELK_LIGHT_RECEIVERS=1 (debug): the lit pixels counted by what they read and their
+    // receiver's size on screen (the light pool's debug block).
+    const bool receivers = light_receivers();
+    if (receivers) head.append(string_view("#define VELK_LIGHT_RECEIVERS\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
     const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull)
                        ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40) ^ (skip_tag << 44)
-                       ^ shadow_key_tag(key_mode);
+                       ^ shadow_key_tag(key_mode) ^ (receivers ? 0x5245'4356'0000'0001ULL : 0ull);
     return compose_deferred_compute_pipeline(ctx, string_view(head), tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 
@@ -2078,9 +2082,16 @@ void DeferredPath::emit_light_claim_pass(ViewState& vs, const RenderView& render
         auto found_args = ctx.render_ctx->pipelines().find(PipelineCacheKey{kArgsKey, PixelFormat::RGBA8, DepthFormat::None, 0});
         args_pipeline = found_args ? found_args : ctx.render_ctx->pipelines().compile_compute(light_trace_args_src, kArgsKey);
     }
-    auto trace_pipeline = trace ? compose_deferred_compute_pipeline(ctx, light_trace_ones_src, 0x4c50'5452'4143ULL, false, 5u)
+    // VELK_LIGHT_RECEIVERS=1 (debug): both count their rays and steps by the size on screen of
+    // what they trace for (the light pool's debug block).
+    const bool receivers = trace && light_receivers();
+    const string_view receivers_head = receivers ? string_view("#define VELK_LIGHT_RECEIVERS\n") : string_view{};
+    const uint64_t receivers_tag = receivers ? 0x5245'4356'0000'0002ULL : 0ull;
+    auto trace_pipeline = trace ? compose_deferred_compute_pipeline(ctx, receivers_head, 0x4c50'5452'4143ULL ^ receivers_tag, false,
+                                                                    5u, light_trace_ones_src)
                                 : IGpuPipeline::Ptr{};
-    auto points_pipeline = trace ? compose_deferred_compute_pipeline(ctx, light_trace_points_src, 0x4c50'5452'4150ULL, false, 5u)
+    auto points_pipeline = trace ? compose_deferred_compute_pipeline(ctx, receivers_head, 0x4c50'5452'4150ULL ^ receivers_tag, false,
+                                                                     5u, light_trace_points_src)
                                  : IGpuPipeline::Ptr{};
     if (!pipeline || !search_pipeline || (trace && (!args_pipeline || !trace_pipeline || !points_pipeline))) return;
 

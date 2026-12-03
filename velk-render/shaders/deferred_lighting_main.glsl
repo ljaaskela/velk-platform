@@ -249,6 +249,14 @@ void main()
 #endif
         // Counted, for the log: a lit pixel whose light is not traced yet.
         if (!points && pc.spare3 != VELK_LIGHT_NONE) atomicAdd(velk_light.data[pc.spare3 + VELK_POOL_UNTRACED_PIXELS], 1u);
+#ifdef VELK_LIGHT_RECEIVERS
+        // VELK_LIGHT_RECEIVERS (debug): the pixel by what it read and its receiver's size on screen.
+        if (pc.spare3 != VELK_LIGHT_NONE && light_debug != VELK_LIGHT_NONE) {
+            uint bucket = g_receiver_px < 0.0 ? 3u : g_receiver_px < 8.0 ? 0u : g_receiver_px < 32.0 ? 1u : 2u;
+            uint source = points ? min(g_receiver_source, 3u) : 0u;
+            atomicAdd(velk_light.data[light_debug + VELK_DEBUG_RECEIVERS + source * VELK_RECEIVERS_BUCKETS + bucket], 1u);
+        }
+#endif
 #ifdef VELK_LIGHT_CODES
         // For the log, while VELK_LIGHT_READ is set: this pixel's lights that bring it light and
         // whose points have not traced them yet, or a change made stale; before its points are

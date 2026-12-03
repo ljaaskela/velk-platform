@@ -33,6 +33,11 @@ void main()
                 velk_light.data[light_debug + VELK_DEBUG_LAST_RAYS_CAST + 1u] = velk_light.data[light_debug + VELK_DEBUG_PENDING];
                 velk_light.data[light_debug + VELK_DEBUG_LAST_RAYS_CAST + 2u] = velk_light.data[light_debug + VELK_DEBUG_READ_STAMP];
                 velk_light.data[light_debug + VELK_DEBUG_PENDING] = 0u;
+                // VELK_LIGHT_RECEIVERS' counts, the same frame's: all 0 without the switch.
+                for (uint k = 0u; k < VELK_RECEIVERS_WORDS; ++k) {
+                    velk_light.data[light_debug + VELK_DEBUG_LAST_RECEIVERS + k] = velk_light.data[light_debug + VELK_DEBUG_RECEIVERS + k];
+                    velk_light.data[light_debug + VELK_DEBUG_RECEIVERS + k] = 0u;
+                }
             }
             // What the frame's work was charged: the lights listed for tracing and the points.
             const uint charged = velk_light.data[pool + VELK_POOL_RAYS_LISTED] + velk_light.data[pool + VELK_POOL_POINT_RAYS_CHARGED];
