@@ -29,6 +29,7 @@ float velk_light_map_unread(uint i, vec3 p, vec3 n)
 #endif
 #velk_include VELK_SHADOW_SOFT_GLSL
 #velk_include VELK_SHADOW_APPLY_GLSL
+#velk_include VELK_DIRECT_LIGHT_GLSL
 // The bounce light at a pixel from the screen probes around it (light_probes_main_src, this
 // frame's store at pc.spare1): the three by three nearest, each seen from `n` (velk_probe_eval),
 // by how near they are on screen (a tent one and a half probes wide, so that a probe joins and
@@ -217,12 +218,28 @@ void main()
                                        velk_pixel_weights(pc.spare4, pc.spare2, coord), world_pos, position.w,
                                        uintBitsToFloat(pc.spare5), point_lights, point_through, radiance, radiance_dir);
         }
+#ifdef VELK_LIGHTING_DIRECT_RAYS
+        // VELK_DIRECT_RAYS=1 (debug): the pixel's lights, each getting through as far as its
+        // history says (direct_filter.glsl, its first word plus one in pc.mode, 0 for none), and
+        // the strongest not at all where something on screen is right in front of it; in place of
+        // what the points keep, the soft shadows and the maps. The points still give its record's
+        // indirect light.
+        if (pc.mode != 0u) {
+            uint word = velk_light.data[pc.mode - 1u + (uint(coord.y) * pc.width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS];
+            float share = velk_direct_share(word);
+            velk_light_slots_at(world_pos, 0.0, point_lights);
+            for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) point_through[k] = share;
+            if (velk_direct_contact(word)) point_through[0] = 0.0;
+            points = true;
+        }
+#else
         // The soft shadows (their first word plus one in pc.cam_pos.w's bits, 0 for none): what of
         // each light their softening spread over its penumbra, in place of what the points keep,
         // and the slots they set, which a moving light's map below need not be read for.
         uint shadow_base = floatBitsToUint(pc.cam_pos.w);
         uint softened = points && shadow_base != 0u ? velk_shadow_apply(shadow_base - 1u, coord, point_lights, point_through) : 0u;
-#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS)
+#endif
+#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS) && !defined(VELK_LIGHTING_DIRECT_RAYS)
         // A moving light's shadow map in place of its points: while it moves, then where its
         // points have not traced it yet; not where the soft shadows already spread what the maps
         // found over its penumbra.
@@ -294,7 +311,7 @@ void main()
         velk_surface_lights(points, point_lights, point_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
                             highlights, area_irr, area_spec);
 #endif
-#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS)
+#if defined(VELK_LIGHT_MAPS) && !defined(VELK_LIGHTING_SKIP_MAPS) && !defined(VELK_LIGHTING_DIRECT_RAYS)
         // A moving light the pixel's record does not keep (it came into reach as it moved, or its
         // slots are full): by its map alone.
         uint map_lights = points ? velk_light_map_lights() : 0u;

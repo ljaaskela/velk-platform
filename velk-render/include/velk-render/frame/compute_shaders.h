@@ -175,6 +175,9 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 #include <velk-render/glsl/transparent_lit_main.inc>
 [[maybe_unused]] constexpr string_view transparent_lit_main_src = VELK_SURFACE_LIGHTS_GLSL VELK_TRANSPARENT_LIT_MAIN_GLSL;
 
+// VELK_DIRECT_RAYS=1 (debug): the blocks' words and histories of the direct light from one ray per
+// 4x4 pixel block (direct_light.glsl), for its passes and the lighting.
+#include <velk-render/glsl/direct_light.inc>
 #include <velk-render/glsl/deferred_lighting_main.inc>
 [[maybe_unused]] constexpr string_view deferred_lighting_main_src = VELK_DEFERRED_LIGHTING_MAIN_GLSL;
 
@@ -186,9 +189,12 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 [[maybe_unused]] constexpr string_view shadow_pack_main_src = VELK_SHADOW_PACK_GLSL;
 #include <velk-render/glsl/shadow_rays.inc>
 [[maybe_unused]] constexpr string_view shadow_rays_main_src = VELK_SHADOW_RAYS_GLSL;
-// VELK_DIRECT_RAYS=1 (debug): one shadow ray per 4x4 pixel block, only counted (direct_rays.glsl).
+// VELK_DIRECT_RAYS=1 (debug): one shadow ray per 4x4 pixel block (direct_rays.glsl), and what of
+// its lights gets to each pixel from those (direct_filter.glsl).
 #include <velk-render/glsl/direct_rays.inc>
 [[maybe_unused]] constexpr string_view direct_rays_main_src = VELK_DIRECT_RAYS_GLSL;
+#include <velk-render/glsl/direct_filter.inc>
+[[maybe_unused]] constexpr string_view direct_filter_main_src = VELK_DIRECT_FILTER_GLSL;
 #include <velk-render/glsl/shadow_tiles.inc>
 [[maybe_unused]] constexpr string_view shadow_tiles_main_src = VELK_SHADOW_TILES_GLSL;
 #include <velk-render/glsl/shadow_soften.inc>

@@ -357,6 +357,9 @@ constexpr uint64_t kShadowKeyLogFrames = 60;
 constexpr uint32_t kDirectRaySlots = 8;
 constexpr uint32_t kDirectRaySlotWords = 16;
 constexpr uint32_t kDirectRayCounts = 8;
+// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
+constexpr uint32_t kDirectBlockWords = 2;
+constexpr uint32_t kDirectPixelWords = 3;
 bool direct_rays_enabled()
 {
     const char* on = std::getenv("VELK_DIRECT_RAYS");
@@ -552,10 +555,14 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     // receiver's size on screen (the light pool's debug block).
     const bool receivers = light_receivers();
     if (receivers) head.append(string_view("#define VELK_LIGHT_RECEIVERS\n"));
+    // VELK_DIRECT_RAYS=1 (debug): the direct light from the blocks' rays (direct_filter.glsl).
+    const bool direct_rays = direct_rays_enabled();
+    if (direct_rays) head.append(string_view("#define VELK_LIGHTING_DIRECT_RAYS\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
     const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (maps ? kLightMapsVariant : 0ull)
                        ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull) ^ (term_tag << 40) ^ (skip_tag << 44)
-                       ^ shadow_key_tag(key_mode) ^ (receivers ? 0x5245'4356'0000'0001ULL : 0ull);
+                       ^ shadow_key_tag(key_mode) ^ (receivers ? 0x5245'4356'0000'0001ULL : 0ull)
+                       ^ (direct_rays ? 0x4452'4159'0000'0001ULL : 0ull);
     return compose_deferred_compute_pipeline(ctx, string_view(head), tag, with_area_lights, 5u, deferred_lighting_main_src);
 }
 
@@ -753,6 +760,17 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
                 const uint32_t zero[kDirectRaySlots * kDirectRaySlotWords] = {};
                 debug->write_at(vs.direct_ray_counts.offset(), zero, sizeof(zero));
             }
+        }
+    }
+    // The blocks' words and two histories (VELK_DIRECT_LIGHT_GLSL), made again for a new size,
+    // with no history.
+    if (direct_rays_enabled() && (!vs.direct_words.valid() || vs.direct_size != size)) {
+        if (auto arena = light_arena(ctx)) {
+            const uint64_t blocks = uint64_t((size.x + 3u) / 4u) * ((size.y + 3u) / 4u);
+            const uint64_t pixels = uint64_t(size.x) * size.y;
+            vs.direct_words = arena->alloc((blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords) * sizeof(uint32_t));
+            vs.direct_size = size;
+            vs.direct_frames = 0;
         }
     }
     if (shadow_key_mode() == 2u && !vs.shadow_key_counts.valid()) {
@@ -3229,14 +3247,18 @@ void DeferredPath::emit_shadow_soft_passes(ViewState& vs, const RenderView& rend
 
 void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    if (!vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0 || !vs.direct_ray_counts.valid() || !vs.light_header.valid()) {
+    vs.direct_history_word = kLightNone;
+    if (!vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0 || !vs.direct_ray_counts.valid() || !vs.light_header.valid()
+        || !vs.direct_words.valid() || vs.direct_size != vs.gbuffer_size) {
         return;
     }
     auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t));
     if (!debug) return;
     constexpr uint64_t kDirectRaysTag = 0x4449'5245'4354'5201ULL;
+    constexpr uint64_t kDirectFilterTag = 0x4449'5245'4354'4601ULL;
     auto pipeline = compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, false, 5u);
-    if (!pipeline) return;
+    auto filter_pipeline = compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u);
+    if (!pipeline || !filter_pipeline) return;
 
     const uint32_t width = vs.gbuffer_size.x;
     const uint32_t height = vs.gbuffer_size.y;
@@ -3285,6 +3307,17 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     pc.spare4 = pixel_ids_word(vs);
     pc.spare2 = vs.visibility_size.x;
     std::memcpy(&pc.spare5, &kLightPixels, sizeof(float));
+    // The blocks' words, then the two histories: this frame's written, the last frame's read
+    // once a frame has written it.
+    const uint32_t blocks_word = static_cast<uint32_t>(vs.direct_words.offset() / sizeof(uint32_t));
+    const uint32_t history_words = width * height * kDirectPixelWords;
+    const uint32_t first_history = blocks_word + blocks_x * blocks_y * kDirectBlockWords;
+    vs.direct_parity ^= 1u;
+    const uint32_t history_word = first_history + vs.direct_parity * history_words;
+    const uint32_t last_word = vs.direct_frames != 0 ? first_history + (vs.direct_parity ^ 1u) * history_words : kLightNone;
+    ++vs.direct_frames;
+    vs.direct_history_word = history_word;
+    pc.spare0 = blocks_word;
 
     bool dirty = true;
     emit_cached_view_pass(vs.direct_rays_pass, dirty,
@@ -3308,6 +3341,35 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
         rec.held.push_back(pipeline);
         // What the culling, the resolve and the passes before it wrote.
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
+    });
+
+    // The filter, a thread a pixel (direct_filter.glsl).
+    DeferredComputePushC fpc = pc;
+    fpc.spare1 = history_word;
+    fpc.spare6 = last_word;
+    bool filter_dirty = true;
+    emit_cached_view_pass(vs.direct_filter_pass, filter_dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.direct_filter", "other:deferred.direct_filter"),
+                          graph, [&](CachedPassRecording& rec) {
+        auto cmd = ctx.backend->create_command_buffer();
+        if (!cmd) return;
+        cmd->begin_recording();
+        cmd->push_label("DeferredPath: direct filter");
+        DispatchCall dc{};
+        dc.pipeline = filter_pipeline.get();
+        dc.groups_x = (width + 7u) / 8u;
+        dc.groups_y = (height + 7u) / 8u;
+        dc.groups_z = 1;
+        dc.root_constants_size = sizeof(fpc);
+        std::memcpy(dc.root_constants, &fpc, sizeof(fpc));
+        cmd->record_dispatch(dc);
+        cmd->pop_label();
+        cmd->end_recording();
+        rec.cmd = std::move(cmd);
+        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
+        rec.held.push_back(filter_pipeline);
+        // The blocks' words the rays just wrote.
         rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute}});
     });
 }
@@ -3419,6 +3481,12 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     std::memcpy(&pc.cam_pos[3], &shadow_word, sizeof(shadow_word));
     if (shadow_word != vs.lighting_shadow_word) vs.lighting_dirty = true;
     vs.lighting_shadow_word = shadow_word;
+    // VELK_DIRECT_RAYS=1 (debug): the history the filter wrote this frame, its first word plus
+    // one, 0 for none; it swaps each frame, so recorded again.
+    if (direct_rays_enabled()) {
+        pc.mode = vs.direct_history_word != kLightNone ? vs.direct_history_word + 1u : 0u;
+        vs.lighting_dirty = true;
+    }
 
     // Writes the finished image and blits it to the target.
     emit_cached_view_pass(

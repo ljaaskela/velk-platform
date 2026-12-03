@@ -204,6 +204,8 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/deferred_lighting_main.glsl
     shaders/deferred_push_constants.glsl
     shaders/depth_pyramid_compute.glsl
+    shaders/direct_filter.glsl
+    shaders/direct_light.glsl
     shaders/direct_rays.glsl
     shaders/fragment_triangle.glsl
     shaders/gpu_check.glsl

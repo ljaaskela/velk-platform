@@ -356,6 +356,17 @@ public:
         ArenaRegion direct_ray_counts;
         uint64_t direct_ray_frame[8] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
         uint64_t direct_ray_marker[8] = {};
+        /// VELK_DIRECT_RAYS=1 (debug): the blocks' words and two histories in the light arena
+        /// (VELK_DIRECT_LIGHT_GLSL), for a G-buffer of `direct_size`; the history this frame
+        /// writes, and how many frames have written one since they were made (the last frame's
+        /// is read from the second).
+        ArenaRegion direct_words;
+        uvec2 direct_size{};
+        uint32_t direct_parity = 0;
+        uint32_t direct_frames = 0;
+        /// The first word of the history the lighting reads this frame, kLightNone for none.
+        uint32_t direct_history_word = 0xFFFFFFFFu;
+        IRenderPass::Ptr direct_filter_pass;
         /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;
