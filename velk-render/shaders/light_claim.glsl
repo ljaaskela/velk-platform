@@ -288,6 +288,9 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
     float radius = uintBitsToFloat(velk_culling.data[cluster + VELK_LOD_CLUSTER_OWN_SPHERE + 3u]) * scale;
     float away = length(mat3(world) * own + (world[3].xyz - g.cam_pos.xyz));
     float across = 2.0 * radius * pixels_per_unit / max(away, 1e-3);
+    // Points only for a cluster at least twice the light spacing across, however its record comes
+    // to them (first claimed, inherited or grown); a smaller one has a one value.
+    bool small = vertices == 0u || across < 2.0 * pc.light_pixels;
 
     // Finer detail where a record of coarser detail had points (kLightInherit): its own laid out
     // from those (light_search_src), or a one value when it is small.
@@ -297,7 +300,7 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
         // this pixel claims it after the search.
         velk_light_replay_later();
         if (atomicCompSwap(velk_light.data[light_word], was, VELK_LIGHT_PENDING) != was) return;
-        if (vertices == 0u || across < pc.light_pixels) {
+        if (small) {
             velk_light.data[light_word] = VELK_LIGHT_ONE_VALUE;
             return;
         }
@@ -321,16 +324,16 @@ void velk_light_claim(VelkDrawData d, uvec2 ids, uint record)
         if (g_light_replay) return;
         velk_light_replay_later();
         if (atomicCompSwap(velk_light.data[light_word], VELK_LIGHT_NONE, VELK_LIGHT_PENDING) != VELK_LIGHT_NONE) return;
-        if (vertices == 0u || across < pc.light_pixels) {
+        if (small) {
             velk_light.data[light_word] = VELK_LIGHT_ONE_VALUE;
             return;
         }
         velk_light_search(record, light_word, VELK_LIGHT_NONE, instance);
         return;
     }
-    // One value, grown to twice the light spacing: points. Else traced from its cluster's sphere.
-    // Claimed again after the search, nothing more goes on the search list: it waits for the next frame.
-    if (g_light_replay || vertices == 0u || across < 2.0 * pc.light_pixels) {
+    // One value, grown past `small`: points. Else traced from its cluster's sphere. Claimed again
+    // after the search, nothing more goes on the search list: it waits for the next frame.
+    if (g_light_replay || small) {
         velk_light_list_one(light_word, VELK_LIGHT_TRACE_CLUSTER, record, instance, cluster, frame);
         return;
     }
