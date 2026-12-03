@@ -70,6 +70,10 @@ namespace velk {
 // deferred prelude: the light trace and the soft shadows' rays.
 #include <velk-render/glsl/light_ray.inc>
 
+// VELK_DIRECT_RAYS=1 (debug): picking one of a surface's lights to sample its direct light with,
+// for the screen's blocks and the probes' and reflections' hits.
+#include <velk-render/glsl/direct_sample.inc>
+
 /**
  * The light trace's sizing, a group that sizes the trace's two dispatches from what the claims
  * listed: their indirect args in the pool's header, and the points each list traces this frame

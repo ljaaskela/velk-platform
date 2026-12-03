@@ -92,14 +92,8 @@ void main()
             }
             if (total > 0.0) {
                 receiver = 1u;
-                float pick = float(h >> 8u) * (1.0 / 16777216.0) * total;
-                uint picked = 0u;
-                for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
-                    if (weights[k] <= 0.0) continue;
-                    picked = k;
-                    if (pick < weights[k]) break;
-                    pick -= weights[k];
-                }
+                float chance;
+                uint picked = velk_direct_pick(weights, total, h, chance);
                 uint i = slots[picked];
                 Light light = velk_light_at(pc.lights_base + i);
                 float lift = velk_point_lift(p);
@@ -116,7 +110,6 @@ void main()
                 if (!hit) {
                     vec3 d = vec3(0.0), s = vec3(0.0), area_d = vec3(0.0), area_s = vec3(0.0);
                     velk_surface_light(i, 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
-                    float chance = weights[picked] / total;
                     diffuse_out = (d + area_d) / chance;
                     specular_out = (s + area_s) / chance;
                 }

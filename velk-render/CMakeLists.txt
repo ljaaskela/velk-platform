@@ -207,6 +207,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/direct_filter.glsl
     shaders/direct_light.glsl
     shaders/direct_rays.glsl
+    shaders/direct_sample.glsl
     shaders/fragment_triangle.glsl
     shaders/gpu_check.glsl
     shaders/instance_cluster_fill.glsl

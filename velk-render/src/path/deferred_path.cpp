@@ -365,6 +365,8 @@ bool direct_rays_enabled()
     const char* on = std::getenv("VELK_DIRECT_RAYS");
     return on && on[0] == '1';
 }
+// The probes' and reflections' pipeline key bit for VELK_PROBE_DIRECT_RAYS.
+constexpr uint64_t kProbeDirectRaysVariant = 0x4452'5052'0000'0001ULL;
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug, with VELK_DIRECT_RAYS=1): what the direct light's filter read
 // and found at up to two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a
 // pixel, in the counts' frame slots). The pixels as x | y << 16, 0xFFFFFFFF for none.
@@ -2392,9 +2394,11 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     // probe and a cell the next width up (VELK_PROBE_PRIOR_COUNTS).
     const char* prior_counts_env = std::getenv("VELK_PROBE_PRIOR_COUNTS");
     const bool prior_counts = prior_counts_env && prior_counts_env[0] == '1';
+    // VELK_DIRECT_RAYS=1: a hit's direct light by one shadow ray (VELK_PROBE_DIRECT_RAYS).
+    const bool sampled = direct_rays_enabled();
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0002ULL ^ (maps ? kLightMapsVariant : 0ull)
                  ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull) ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull)
-                 ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull);
+                 ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull) ^ (sampled ? kProbeDirectRaysVariant : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -2403,7 +2407,9 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
         if (reads) main_src += "#define VELK_PROBE_READS\n";
         if (no_prior) main_src += "#define VELK_NO_PROBE_PRIOR\n";
-        if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";        main_src += light_probes_main_src;
+        if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";
+        if (sampled) main_src += "#define VELK_PROBE_DIRECT_RAYS\n";
+        main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
     if (!pipeline) return;
@@ -2559,7 +2565,10 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
     // The trace is the probes' shader with VELK_REFLECT: their hit shading, no material code.
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
     const bool maps = vs.light_map_count != 0;
-    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0001ULL ^ (maps ? kLightMapsVariant : 0ull);
+    // VELK_DIRECT_RAYS=1: a hit's direct light by one shadow ray (VELK_PROBE_DIRECT_RAYS).
+    const bool sampled = direct_rays_enabled();
+    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0001ULL ^ (maps ? kLightMapsVariant : 0ull)
+                 ^ (sampled ? kProbeDirectRaysVariant : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -2567,6 +2576,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
         string main_src;
         main_src += "#define VELK_REFLECT 1\n";
         if (maps) main_src += "#define VELK_LIGHT_MAPS\n";
+        if (sampled) main_src += "#define VELK_PROBE_DIRECT_RAYS\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kReflectGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }

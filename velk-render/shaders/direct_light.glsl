@@ -9,6 +9,8 @@
 // diffuse light and highlight (RGB9E5), its surface's distance from the camera (a float, 0 for no
 // surface), and its normal, its age and whether it has an estimate (velk_direct_surface).
 
+#velk_include VELK_DIRECT_SAMPLE_GLSL
+
 #define VELK_DIRECT_BLOCK_WORDS 3u
 #define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
@@ -19,16 +21,6 @@
 // The most frames a history counts; a sample is blended in at 1 / (age + 1), then 1 / this.
 #define VELK_DIRECT_AGE_MAX 8u
 #define VELK_DIRECT_ESTIMATE 0x10000000u
-
-uint velk_direct_hash(uint x)
-{
-    x ^= x >> 16u;
-    x *= 0x7feb352du;
-    x ^= x >> 15u;
-    x *= 0x846ca68bu;
-    x ^= x >> 16u;
-    return x;
-}
 
 // This frame's hash of `block`, of `blocks_x` a row: its low 4 bits the pixel its ray is cast
 // from, the rest which light it picks.
