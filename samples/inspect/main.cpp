@@ -917,12 +917,23 @@ int main(int argc, char* argv[])
                 double gpu_ms = 0.0;
                 inspect::ViewTimes times;
                 times.view = velk::string(name);
+                // VELK_INSPECT_STILL_CHANGE=1 (debug): the still pair that changed most, saved as
+                // _still_before.png and _still_after.png, and where it changed as _still_change.png.
+                const bool save_change = std::getenv("VELK_INSPECT_STILL_CHANGE") != nullptr;
+                float saved_change = -1.f;
                 for (long f = 0; f < kMeasureFrames; ++f) {
                     if (!frame()) return 1;
                     previous = std::move(last);
                     if (!grab(last)) return 1;
                     if (!previous.rgb.empty()) {
-                        changed = std::max(changed, inspect::frame_change(previous, last, kChangeThreshold).share);
+                        const float share = inspect::frame_change(previous, last, kChangeThreshold).share;
+                        changed = std::max(changed, share);
+                        if (save_change && share > saved_change) {
+                            saved_change = share;
+                            inspect::save_png(*writer, previous, run_path(spec, view, "_still_before.png"));
+                            inspect::save_png(*writer, last, run_path(spec, view, "_still_after.png"));
+                            inspect::save_png(*writer, inspect::difference_map(last, previous), run_path(spec, view, "_still_change.png"));
+                        }
                     }
                     gpu_ms += frame_ms(*backend);
                     add_passes(times.passes);
