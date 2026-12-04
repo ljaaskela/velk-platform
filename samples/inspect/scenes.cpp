@@ -1545,7 +1545,7 @@ const velk::vector<SceneSpec>& scenes()
          build_mirror},
         {"offscreen_light", "a spot light behind the camera lighting a wall there, a mirror and a white panel in view: reflection and bounce of light that lights nothing in view",
          {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}},
-         build_offscreen_light, nullptr, false},
+         build_offscreen_light},
         {"thin", "a fence of thin boards and a canopy of small leaves: detail near the light's spacing",
          {{"front", {{0.f, -100.f, 320.f}, 0.f, -15.f}}, {"above", {{150.f, -320.f, 250.f}, 30.f, -45.f}},
           {"glide", {{0.f, -100.f, 320.f}, 0.f, -15.f}, {{183.f, -100.f, 262.f}, 35.f, -15.f}, 0, false, nullptr, 0, 180}},
