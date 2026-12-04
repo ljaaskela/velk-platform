@@ -867,8 +867,8 @@ velk::Light add_look_light(SceneBuilder& b, const velk::vec3& position, bool sun
 
 /// Posts, boxes and a low wall on wide ground under a sun that turns from morning toward noon over
 /// frames 0 to 120 and then stands still, and a tall tower far off toward the sun's side of the
-/// view: shadows of a moving sun from its map, the tower's falling across the box the map covers
-/// from beyond it, and the sun's shadows handed back to the light points once it stops.
+/// view: shadows of a moving sun, the tower's falling across the box from far off, and the sun's
+/// shadows once it stops.
 void build_sun_move(SceneBuilder& b)
 {
     set_sky(b, "sun_move", 0.2f, 0.25f, 0.33f);
@@ -891,7 +891,7 @@ void build_sun_move(SceneBuilder& b)
 
 /// A wall behind a row of posts under a dim sky, lit from before them by a square area light that
 /// moves across over frames 0 to 120 and then stands still: soft shadows of a moving area light
-/// from its map, sweeping over the wall.
+/// sweeping over the wall.
 void build_area_move(SceneBuilder& b)
 {
     set_sky(b, "area_move", 0.03f, 0.035f, 0.045f);
@@ -915,7 +915,7 @@ void build_area_move(SceneBuilder& b)
 
 /// A grove of nature's trees some way off under a dim sky, and a point light that moves across
 /// above them over frames 0 to 120 and then stands still: shadows of foliage seen from afar,
-/// patches of small members, from a moving light's map.
+/// patches of small members, from a moving light.
 void build_grove_light(SceneBuilder& b)
 {
     set_sky(b, "grove_light", 0.03f, 0.035f, 0.045f);
@@ -1591,7 +1591,7 @@ const velk::vector<SceneSpec>& scenes()
         {"meadow_trees", "the meadow with a stand of trees off to one side: partitions around the camera choosing again, and one farther off that changes",
          {{"glide", {{-40.f, -10.f, 60.f}, 0.f, -4.f}, {{40.f, -10.f, -40.f}, 20.f, -4.f}, 0, false, nullptr, 0, 240}},
          build_meadow_trees, nullptr, false},
-        {"grove_light", "a grove of trees and grass and a point light moving across above them, then still: foliage shadows from a moving light's map, near as clusters, far as patches",
+        {"grove_light", "a grove of trees and grass and a point light moving across above them, then still: foliage shadows from a moving light, near as clusters, far as patches",
          {{"front", {{0.f, -60.f, 120.f}, 0.f, -6.f}}, {"far", {{0.f, -500.f, 1800.f}, 0.f, -14.f}}},
          build_grove_light, nullptr, false},
         {"sun_move", "posts, boxes and a wall under a sun that turns and then stops, a tall tower far off toward the sun: shadows of a moving sun",
