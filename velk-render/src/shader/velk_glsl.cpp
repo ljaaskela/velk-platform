@@ -196,10 +196,6 @@ struct GlobalData {
     mat4 prev_view_projection;
     vec3 cam_moved;          // how far the camera moved since the previous frame
     uint ray_top;            // the view's top tree for rays in the culling arena, or 0xFFFFFFFF
-    uint record_pool;        // the view's kept cut's records in the culling arena, or 0xFFFFFFFF
-    uint record_light;       // the light of those records in the light arena (velk_record_light), or 0xFFFFFFFF
-    uint node_light;         // the light of the quad trees' nodes in the light arena (velk_node_light), or 0xFFFFFFFF
-    uint pad;
 };
 
 // Shaders position things relative to the camera, so that large world coordinates

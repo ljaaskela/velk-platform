@@ -2,19 +2,24 @@
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_RAY_GLSL
 #velk_include VELK_SURFACE_LIGHTS_GLSL
+#ifdef VELK_DIRECT_RAY_COUNTS
 #velk_include VELK_ARENA_DEBUG_GLSL
+#endif
 #velk_include VELK_DIRECT_LIGHT_GLSL
-// VELK_DIRECT_RAYS=1 (debug): one shadow ray per 4x4 pixel block. A thread a block: one pixel of
-// it picked by a hash of the block and the frame (velk_direct_receiver), and one of that pixel's
-// lights (velk_light_slots_at), picked by the hash with a chance in proportion to what it brings
-// the pixel unshadowed (velk_surface_light, the luminance of all its terms); a ray from the pixel
-// to the light's centre through the scene, as the soft shadows' rays cast it, and a march on
-// screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
-// pc.spare0: the picked light's diffuse light and highlight there, as far as it gets through,
-// over its chance. pc.spare6 is the specular attachment, as the lighting reads it. Counts what it
-// did: pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words
-// below.
+// One shadow ray per 4x4 pixel block. A thread a block: one pixel of it picked by a hash of the
+// block and the frame (velk_direct_receiver), and one of that pixel's lights
+// (velk_light_slots_at), picked by the hash with a chance in proportion to what it brings the
+// pixel unshadowed (velk_surface_light, the luminance of all its terms); a ray from the pixel to
+// the light's centre through the scene, and a march on screen toward it (velk_direct_contact).
+// Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from pc.spare0: the picked light's diffuse
+// light and highlight there, as far as it gets through, over its chance. pc.spare6 is the
+// specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it did:
+// pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words below.
 
+// The contact march's reach on screen, in pixels.
+const float kContactPixels = 24.0;
+
+#ifdef VELK_DIRECT_RAY_COUNTS
 #define VELK_DIRECT_BLOCKS 1u     // blocks inside the image
 #define VELK_DIRECT_RECEIVERS 2u  // of those, with a lit surface at the picked pixel that a light reaches
 #define VELK_DIRECT_RAYS 3u       // rays cast through the scene
@@ -25,21 +30,21 @@
 #define VELK_DIRECT_MESH 8u       // mesh tree nodes visited
 #define VELK_DIRECT_COUNTS 8u
 
-// The contact march's reach on screen, in pixels.
-const float kContactPixels = 24.0;
-
 shared uint s_direct_counts[VELK_DIRECT_COUNTS];
 
 void velk_direct_add(uint word, uint value)
 {
     if (value != 0u) atomicAdd(s_direct_counts[word - 1u], value);
 }
+#endif
 
 void main()
 {
+#ifdef VELK_DIRECT_RAY_COUNTS
     uint lane = gl_LocalInvocationIndex;
     if (lane < VELK_DIRECT_COUNTS) s_direct_counts[lane] = 0u;
     barrier();
+#endif
 
     uint width = pc.width;
     uint height = pc.height;
@@ -126,6 +131,7 @@ void main()
         velk_light.data[word + 1u] = velk_pack_rgb9e5(specular_out);
         velk_light.data[word + 2u] = flags;
     }
+#ifdef VELK_DIRECT_RAY_COUNTS
     velk_direct_add(VELK_DIRECT_BLOCKS, inside ? 1u : 0u);
     velk_direct_add(VELK_DIRECT_RECEIVERS, receiver);
     velk_direct_add(VELK_DIRECT_RAYS, g_rays);
@@ -138,4 +144,5 @@ void main()
     if (lane < VELK_DIRECT_COUNTS && s_direct_counts[lane] != 0u) {
         atomicAdd(velk_debug.data[pc.spare1 + 1u + lane], s_direct_counts[lane]);
     }
+#endif
 }

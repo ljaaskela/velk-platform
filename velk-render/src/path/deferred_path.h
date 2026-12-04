@@ -26,8 +26,6 @@ namespace velk {
 /// first kTransparentLitPushBytes, then which of it a transparent pass was recorded with.
 struct TransparentLitPushC
 {
-    uint32_t pool_word;
-    float light_pixels;
     uint32_t cells_header;
     uint32_t light_count;
     uint32_t lights_base;
@@ -35,16 +33,16 @@ struct TransparentLitPushC
     float env_params[2];
     uint32_t ltc_matrix_id;
     uint32_t ltc_magnitude_id;
-    /// VELK_DIRECT_RAYS=1: the first word of the direct rays' counts in the debug arena, whose
-    /// frame slots' words 12 and 13 take the transparent rays and lit fragments; 0xFFFFFFFF for none.
+    /// With VELK_DIRECT_RAY_COUNTS=1, the first word of the direct rays' counts in the debug
+    /// arena, whose frame slots' words 12 and 13 take the transparent rays and lit fragments;
+    /// 0xFFFFFFFF for none.
     uint32_t ray_counts;
-    /// VELK_DIRECT_RAYS=1: the probes' cells' first word in the light arena, the indirect light's
-    /// stand-in; 0xFFFFFFFF for none.
+    /// The probes' cells' first word in the light arena, the indirect light; 0xFFFFFFFF for none.
     uint32_t probe_cells;
     uint32_t area;  ///< Not pushed: with the area lights' code.
     uint32_t lit;   ///< Not pushed: lit at all.
 };
-inline constexpr uint32_t kTransparentLitPushBytes = 12 * sizeof(uint32_t);
+inline constexpr uint32_t kTransparentLitPushBytes = 10 * sizeof(uint32_t);
 
 /// ViewState::light_changes_frame of a view that has made no change list yet.
 inline constexpr uint64_t kNoLightChangesFrame = ~0ull;
@@ -103,16 +101,6 @@ public:
                                         IViewEntry* view) const override;
 
 public:
-    /// Whether a light moves, for its shadow map. A light that moves gets a map at once
-    /// (Moving); once it has stood still for kLightStillFrames it hands its shadows back to the
-    /// light points (HandingBack), and after kLightHandBackFrames more it is Still again.
-    struct LightMotion
-    {
-        enum class State : uint8_t { Still, Moving, HandingBack };
-        State state = State::Still;
-        uint32_t still_frames = 0;
-    };
-
     struct ViewState
     {
         IRenderTextureGroup::Ptr gbuffer;
@@ -147,20 +135,8 @@ public:
         size_t draw_buffer_sizes[2] = {};
         /// What the view's culling left for draws, which the visibility pass was recorded with.
         CutDrawWords cut_draw_words;
-        IRenderPass::Ptr light_claim_pass;
-        /// The search: lays out the records the claim put on its list and makes the pieces it
-        /// asked for (light_search_src).
-        IRenderPass::Ptr light_search_pass;
-        /// The claim over blended surfaces' fragments (light_claim_blended_src), before the
-        /// search: rebuilt with the transparent pass, or when the depth it tests against or what
-        /// it pushes changes.
-        IRenderPass::Ptr light_claim_blended_pass;
-        uint32_t light_claim_blended_recorded[3] = {};
-        IGpuTexture* last_claim_blended_depth = nullptr;
-        /// The light trace: its dispatches' sizes, then the one values, then the points.
-        IRenderPass::Ptr light_trace_pass;
         /// What changed this frame for the light (kLightChangeWords a change), and the lights as
-        /// each was when last listed as changed. See light_changes_main_src.
+        /// each was when last listed as changed. The probes wake their cells by it.
         ArenaRegion light_changes;
         vector<GpuLight> light_changes_lights;
         /// Whether a light was listed as changed this frame; whether everything changed this
@@ -172,13 +148,6 @@ public:
         /// that made none for frames between missed what moved in them, so its next list says
         /// everything changed.
         uint64_t light_changes_frame = kNoLightChangesFrame;
-        /// Whether a moving directional light with a map was listed: its bounce changes everywhere.
-        bool light_changes_sun = false;
-        /// What a directional light's cascades hold this frame, from and to along the view, and the
-        /// far clip (deferred_light_maps.cpp's sun_reach).
-        float sun_near = 1.f;
-        float sun_reach = 1000.f;
-        float sun_far = 1000.f;
         bool light_changes_listed = false;
         uint32_t probe_cells_woken = 0;
         /// For each light, where it was when it last woke the probes' cells of each width
@@ -190,46 +159,20 @@ public:
         ArenaRegion light_probe_list;
         /// The probes' cells (kProbeCellSlots of kProbeCellWords), kept in world space.
         ArenaRegion probe_cells;
-        IRenderPass::Ptr light_changes_pass;
-        /// Each light as it was last frame, and whether it moves (LightMotion), for its shadow map.
-        vector<GpuLight> light_motion_lights;
-        vector<LightMotion> light_motion;
-        /// The lights with a shadow map this frame (kLightMapTable), their caster lists
-        /// (kLightCastersWords each, kLightMapLights of them), and how many it lists.
-        ArenaRegion light_map_table;
-        ArenaRegion light_casters;
-        uint32_t light_map_count = 0;
-        /// Which light each of them is, in the frame's lights.
-        vector<uint32_t> light_map_lights;
-        /// The lights that stopped moving this frame, whose points the light changes make due.
-        vector<uint32_t> light_handing_back;
-        /// For the log: pixels whose points were still pending as a light gave back its map.
-        uint64_t light_map_pending = 0;
-        IRenderPass::Ptr light_cull_pass;
-        /// Whether the light cull ran this frame: without it no list is known, and no light reads
-        /// a map.
-        bool light_cull_ran = false;
-        /// The maps' atlas (kLightMapTilePixels tiles, kLightMapAtlasColumns a row): the distance
-        /// from each light to its nearest caster, and the depth its faces are drawn with.
-        IRenderTextureGroup::Ptr light_atlas;
-        IRenderPass::Ptr light_maps_pass;
-        /// Whether the lighting pass was recorded with the shaders that read the maps.
-        bool lighting_maps = false;
+        /// The probes' and reflections' counts for the log (VELK_PROBE_COUNTS), in the light
+        /// arena; and while VELK_LIGHT_READ names pixels, their probe reads (VELK_LIGHT_DEBUG_BLOCK).
+        ArenaRegion probe_counts;
+        ArenaRegion probe_reads;
+        /// When the light's counts were last logged (log_light).
+        uint64_t light_log_frame = 0;
         /// Whether reflections are traced (ICamera::traced_reflections).
         bool traced_reflections = true;
-        /// For the log: lights that started moving, stopped, and came back to the light points
-        /// since it last printed, and the frame it last printed.
-        uint32_t light_motion_started = 0;
-        uint32_t light_motion_stopped = 0;
-        uint32_t light_motion_static = 0;
-        uint64_t light_motion_log_frame = 0;
         /// For the log: frames with changes since it last printed, their changes, the times
         /// everything changed, and the frame it last printed.
         uint32_t light_change_frames = 0;
         uint32_t light_change_count = 0;
         uint32_t light_change_all = 0;
         uint64_t light_change_log_frame = 0;
-        uint32_t light_claim_recorded[8] = {};  ///< What the light claim pass was recorded with.
         /// The screen probes' two stores (kLightProbeWords a probe), which swap each frame, the
         /// store of their light from this frame's rays, and how many probes each holds. See
         /// light_probes_main_src.
@@ -256,16 +199,6 @@ public:
         vec3 reflect_cam{};
         /// The reflections' trace, then their resolve.
         IRenderPass::Ptr reflect_pass;
-        uint32_t lighting_shadow_word = 0;  ///< The soft shadows' word the lighting pass was recorded with.
-        /// The soft shadows from the points of light (emit_shadow_soft_passes): their words in the
-        /// light arena (VELK_SHADOW_SOFT_GLSL), for a G-buffer of `shadow_soft_size`, and
-        /// `shadow_soft_word` their first word while the lighting takes them this frame, else
-        /// kLightNone.
-        ArenaRegion shadow_soft;
-        uvec2 shadow_soft_size{};
-        uint32_t shadow_soft_word = 0xFFFFFFFFu;
-        /// The soft shadows' lights and tiles, then their softening.
-        IRenderPass::Ptr shadow_pass;
         IRenderPass::Ptr direct_rays_pass;
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
@@ -304,35 +237,6 @@ public:
         IRenderPass::Ptr depth_pyramid_compute_pass;  ///< Built again with compute raster's pixels.
         InstanceCullPass instance_cull;
 
-        /// The light of the kept cut's records (light_claim_src), in the light arena; each frame
-        /// its pages no record names are freed (emit_light_records_pass).
-        LightPool light_pool;
-        /// The light of the kept cut's records by place (VELK_RECORD_LIGHT), made again with the
-        /// cut: its entries, and the cut it was made for.
-        ArenaRegion record_light;
-        uint32_t record_light_entries = 0;
-        uint32_t record_light_cut = 0xFFFFFFFFu;
-        /// The light of the quad trees' nodes (VELK_NODE_LIGHT): its entries, and the partition
-        /// table entries it has a seen generation for.
-        ArenaRegion node_light;
-        uint32_t node_light_entries = 0;
-        uint32_t node_light_partitions = 0;
-        /// Whether the pool and both tables are there: the light's passes run only then.
-        bool light_ready = false;
-        /// The light's pass after the culling's (emit_light_records_pass), and what it was
-        /// recorded with.
-        IRenderPass::Ptr light_records_pass;
-        uint32_t light_records_recorded[10] = {};
-        IGpuBuffer* light_records_buffer = nullptr;
-        size_t light_records_buffer_size = 0;
-        /// While VELK_QUAD_REBUILD is set: the snapshots of the node light the light pass takes
-        /// after its reset, in the debug arena (log_node_snapshots), and for each slot of their
-        /// ring the tag of the frame that names it, 0 for none, and that frame's completion marker.
-        static constexpr uint32_t kNodeSnapshotSlots = 8;
-        ArenaRegion node_snapshot;
-        uint32_t node_snapshot_tags[kNodeSnapshotSlots] = {};
-        uint64_t node_snapshot_markers[kNodeSnapshotSlots] = {};
-
         /// Cached lighting (compute + blit) pass. Rebuilt only when `lighting_dirty` is set
         /// by `on_render_state_changed` (camera / batch / lights change), by gbuffer /
         /// output_size recreation, or by a new blit target.
@@ -351,21 +255,16 @@ public:
         IRenderPass::Ptr cached_transparent_pass;
         bool transparent_dirty = true;
         TransparentLitPushC transparent_lit_recorded{};
-        /// VELK_DIRECT_RAYS=1: the transparent pipelines' tag for the walk and the frame's
-        /// intersects they were built with, 0 without.
+        /// The transparent pipelines' tag for the walk and the frame's intersects they were built
+        /// with, 0 without.
         uint64_t transparent_traced_tag = 0;
 
-        /// With VELK_SHADOW_KEY_COUNTS, how the softening decided its taps, in the debug arena
-        /// (velk_shadow_key_alike), the frame they were last logged and what they were then.
-        ArenaRegion shadow_key_counts;
-        uint64_t shadow_key_logged = 0;
-        uint32_t shadow_key_last[4] = {};
-        /// VELK_DIRECT_RAYS=1 (debug): eight slots of counts, a frame's each, and the frame each
-        /// slot holds (~0 for none) with that frame's completion marker.
+        /// VELK_DIRECT_RAY_COUNTS=1 (debug): eight slots of counts, a frame's each, and the frame
+        /// each slot holds (~0 for none) with that frame's completion marker.
         ArenaRegion direct_ray_counts;
         uint64_t direct_ray_frame[8] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
         uint64_t direct_ray_marker[8] = {};
-        /// VELK_DIRECT_RAYS=1 (debug): the blocks' words and two histories in the light arena
+        /// The direct light's blocks' words and two histories in the light arena
         /// (VELK_DIRECT_LIGHT_GLSL), for a G-buffer of `direct_size`; the history this frame
         /// writes, and how many frames have written one since they were made (the last frame's
         /// is read from the second).
@@ -412,40 +311,21 @@ private:
     /// Resolves the deferred-lighting compute pipeline for the active
     /// snippet set, compiling on a (weak) cache miss. Returns a strong Ptr
     /// the caller must keep alive (the lighting pass holds it). With `reads` (VELK_LIGHT_READ),
-    /// the lighting that also counts the pixels' lights still waiting for their points' rays.
-    IGpuPipeline::Ptr ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads, bool maps);
+    /// the lighting that also writes the probes its read pixels take.
+    IGpuPipeline::Ptr ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads);
 
-    /// Allocates the light changes and the screen probes' words in the light arena, the pixel
-    /// words in the pixels arena, compute raster's list in the culling arena and the render
-    /// tests' in the debug arena, for a frame of @p size. From reserve.
+    /// Allocates the light changes, the screen probes' words and their counts in the light arena,
+    /// the pixel words in the pixels arena, compute raster's list in the culling arena and the
+    /// render tests' in the debug arena, for a frame of @p size. From reserve.
     void ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size);
-    /// Makes the soft shadows' words (ViewState::shadow_soft) for a view of @p size with a light
-    /// that has a size, in reserve: growing the light arena while passes are emitted would leave
-    /// those recorded before naming the old buffer.
-    void ensure_shadow_soft(ViewState& vs, const RenderView& render_view, FrameContext& ctx, uvec2 size);
     /// Builds the grid of lights by where they reach and writes it to the light arena,
     /// growing its region as needed. From reserve. See VELK_LIGHT_GRID_GLSL.
     void build_light_grid(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
     /// The depth pyramid's region in the depth pyramid arena, for a frame of @p size. From reserve.
     void ensure_depth_pyramid(ViewState& vs, FrameContext& ctx, uvec2 size);
-    /// The light pool and the light of the kept cut's records and of the quad trees' nodes, in
-    /// the light arena: made, grown or made again as the cut and the scene's trees ask. From
-    /// reserve, after the culling's.
-    void reserve_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
-    /// Tells the view's shaders where its records and their light, and its nodes' light, are
-    /// (FrameGlobals::record_pool, record_light, node_light), in its globals and its chooser's.
-    void publish_light(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
-    /// The light's pass after the culling's: the nodes' light of quad trees built or numbered
-    /// again started over (light_node_reset_src), each place the cut wrote given its light from
-    /// the record it was (light_carry_src), then the pages the records name marked
-    /// (light_mark_src), the pieces kept (light_pieces_src) and the rest freed (light_sweep_src).
-    void emit_light_records_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
-                                 uint32_t cull_globals);
-    /// While VELK_QUAD_REBUILD is set: names this frame's snapshot of the view's node light
-    /// (light_node_snapshot_src) and logs those of earlier frames the GPU has finished.
-    void log_node_snapshots(ViewState& vs, IViewEntry& entry, FrameContext& ctx);
-    /// The view's light pool's word for the passes, kLightNone while the light is not ready.
-    static uint32_t light_pool_word(const ViewState& vs);
+    /// The probes' and reflections' counts' word (ViewState::probe_counts) for the passes,
+    /// kLightNone for none.
+    static uint32_t probe_counts_word(const ViewState& vs);
 
     IRenderTextureGroup* ensure_gbuffer(ViewState& vs, int width, int height,
                                         FrameContext& ctx, IRenderGraph& graph);
@@ -453,8 +333,8 @@ private:
     /// Makes deferred_output the size of the G-buffer, which the lighting pass and the debug
     /// views write.
     void ensure_deferred_output(ViewState& vs, int w, int h, IRenderGraph& graph);
-    /// Lights the G-buffer into deferred_output, shadows from the points of light, and blits
-    /// it to @p color_target.
+    /// Lights the G-buffer into deferred_output, the direct light from the direct rays' filter,
+    /// and blits it to @p color_target.
     void emit_lighting_pass(IViewEntry& view, ViewState& vs,
                             const RenderView& render_view,
                             IRenderTarget::Ptr color_target,
@@ -473,31 +353,17 @@ private:
     /// Builds the depth pyramid from the hardware's depth, or with @p with_compute from that and
     /// what compute raster drew, before the resolve clears it.
     void emit_depth_pyramid_pass(ViewState& vs, FrameContext& ctx, IRenderGraph& graph, bool with_compute);
-    /// Gives each kept cut record a pixel shows its light in the view's light pool, the first
-    /// time one does (light_claim_src).
-    void emit_light_claim_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
-    /// Lists what changed this frame and makes the light it could alter due again
-    /// (light_changes_main_src), before the claim. Nothing when nothing changed.
-    void emit_light_changes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
-    /// Follows which lights move (LightMotion) and lists those with a shadow map this frame
-    /// (kLightMapTable), before any pass is recorded.
-    void update_light_motion(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
-    /// Lists the casters of each light with a shadow map (light_cull_main_src), after culling
-    /// built the rays' lists; and now and then logs what they hold.
-    void emit_light_cull_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
-    /// Draws each listed light's shadow map faces into its tiles of the atlas from its caster
-    /// list (light_map_vertex_src), after the light cull.
-    void emit_light_maps_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    /// Lists what changed this frame in the light arena (kLightChangeWords a change), which the
+    /// probes wake their cells by, and sets the flags the probes and reflections read. Records
+    /// no pass.
+    void emit_light_changes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx);
     /// Gathers the screen probes' bounce light (light_probes_main_src), before the lighting.
     void emit_light_probes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Traces and resolves reflections of smooth surfaces (light_probes_main_src with
     /// VELK_REFLECT, reflect_resolve_src), after the probes and before the lighting.
     void emit_reflection_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
-    /// The soft shadows from the points of light, before the lighting: the lights with a size each
-    /// pixel gets (shadow_pack_main_src), the tiles near an edge of one (shadow_tiles_main_src)
-    /// and those softened over their penumbrae (shadow_soften_main_src), with no rays. Nothing
-    /// without such a light.
-    void emit_shadow_soft_passes(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    /// The direct light: one shadow ray per 4x4 pixel block (direct_rays_main_src), then each
+    /// pixel's light from those (direct_filter_main_src), before the lighting.
     void emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Replaces the final image with the visibility buffer as flat colours.
     void emit_visibility_debug_pass(ViewState& vs, const RenderView& render_view, IRenderTarget::Ptr color_target,

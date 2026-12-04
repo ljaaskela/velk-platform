@@ -33,8 +33,4 @@ void main()
     velk_culling.data[cut + VELK_CUT_CHOOSERS] = 0u;
     velk_culling.data[cut + VELK_CUT_UNCHANGED] = 0u;
     velk_culling.data[cut + VELK_CUT_VISIBLE_GROUPS] = 0u;
-    // The carry list starts the frame empty (VELK_CARRY_LIST); the pages pass sizes its dispatch.
-    uint carry = velk_culling.data[cut + VELK_CUT_CARRY_WORD];
-    velk_culling.data[carry + VELK_CARRY_LIST_COUNT] = 0u;
-    velk_culling.data[carry + VELK_CARRY_LIST_GROUPS] = 0u;
 }

@@ -15,7 +15,7 @@ struct InstanceCullPass
 {
     /// The culling, in one pass: which partitions keep their records; for those that do not,
     /// counting their records (with the copies for those that do), placing them and writing
-    /// them, each place written on the cut's carry list; the partitions' trees for rays, built
+    /// them; the partitions' trees for rays, built
     /// binary then collapsed into wide nodes, and the top tree over them; and the draw lists.
     IRenderPass::Ptr pass;
     bool dirty = true;
@@ -112,8 +112,6 @@ struct InstanceCullPass
         uint64_t made_frame = 0;    ///< The frame it was made, for watching its pool closely at first.
         bool short_pages = false;   ///< Partitions lately asked for pages they did not get.
         uint32_t large_word = 0;    ///< The word of its sort of long ray lists (kCutLargeHeaderWords).
-        uint32_t record_pool = 0;   ///< The word of its records (kCutRecordPool).
-        uint32_t carry_word = 0;    ///< The word of its carry list (kCutCarryWord).
     };
     vector<Cut> cuts;
     /// The view's quads drawn (kQuadListHeaderWords), filled each frame by the draw pass from
@@ -635,21 +633,6 @@ inline const InstanceCullPass::Cut* instance_plain_cut(const InstanceCullPass& s
         if (c.key == &kPlainCutKey) return &c;
     }
     return nullptr;
-}
-
-/// Tells the shaders of the view whose globals are at @p globals_base where its kept cut's
-/// records are (FrameGlobals::record_pool), which the light finds a record's place by. The
-/// globals are written again every frame before the render path runs, so this goes after every
-/// culling.
-inline void publish_record_pool(const InstanceCullPass& state, uint32_t globals_base, FrameContext& ctx)
-{
-    if (!ctx.globals_arena) {
-        return;
-    }
-    const InstanceCullPass::Cut* cut = instance_plain_cut(state);
-    const uint32_t word = cut ? cut->record_pool : kCullNoSlot;
-    ctx.globals_arena->update_at(uint64_t(globals_base) * sizeof(FrameGlobals) + offsetof(FrameGlobals, record_pool), &word,
-                                 sizeof(word));
 }
 
 /// The pixel VELK_TRACE_PIXEL=x,y names for the culling's trace (InstanceCullPass::trace), a
@@ -1445,8 +1428,8 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             // The pool's records and ray list entries; its tree nodes come last.
             const uint32_t record_pool = tables_word + pages * 2u;
             const uint32_t ray_pool = record_pool + cut.capacity * kCutRecordWords;
-            // The takeover table: two entries a record (by what it is, and by the group it was made
-            // from), at least two slots each, so that lookups stay short.
+            // The takeover table: an entry a record, by what it is, at least four slots each, so
+            // that lookups stay short.
             uint32_t takeover_slots = 1;
             while (takeover_slots < cut.capacity * 4u) takeover_slots <<= 1;
             const uint32_t takeover_word = ray_pool + cut.capacity * kCutRayWords;
@@ -1456,12 +1439,10 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             const uint32_t in_rays_word = marks_word + cut.capacity / 32u + 1u;
             // The runs the drawing walks, two words each.
             const uint32_t visible_word = in_rays_word + cut.capacity / 32u + 1u;
-            // The carry list (VELK_CARRY_LIST), an entry for each place at most.
-            const uint32_t carry_word = visible_word + cut_visible_runs(cut.capacity, info.partitions) * 2u;
             // The sort of its ray lists past kRaySortMax, when its pool holds that many records.
             const bool has_large = cut_has_large_lists(cut.capacity);
             const uint32_t large_room = has_large ? cut_large_room(cut.capacity) : 0u;
-            const uint32_t large_word = carry_word + kCarryListEntries + cut.capacity * kCarryWords;
+            const uint32_t large_word = visible_word + cut_visible_runs(cut.capacity, info.partitions) * 2u;
             // The tree nodes last, kCutWideWords a slot from a word the slot size divides, so that
             // a node takes as few cache lines as it can.
             const uint32_t node_area = large_word + (has_large ? cut_large_words(info.partitions, large_room) : 0u);
@@ -1500,10 +1481,7 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             initial[kCutInRaysWord] = base + in_rays_word;
             initial[kCutVisibleWord] = base + visible_word;
             initial[kCutLargeWord] = has_large ? base + large_word : kCullNoSlot;
-            initial[kCutCarryWord] = base + carry_word;
             cut.large_word = has_large ? base + large_word : kCullNoSlot;
-            cut.record_pool = base + record_pool;
-            cut.carry_word = base + carry_word;
             // Every page free, the lowest taken first; the marks clear.
             for (uint32_t p = 0; p < pages; ++p) {
                 initial[headers_word + p * kCutPageWords + kCutPageOwner] = kCullNoSlot;
@@ -1528,13 +1506,6 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                     large[args + 2u] = 1u;
                 }
                 arena->write_at(cut.region.offset() + uint64_t(large_word) * sizeof(uint32_t), large, sizeof(large));
-            }
-            // The carry list empty, its dispatch one group high and deep.
-            {
-                uint32_t carry[kCarryListEntries] = {};
-                carry[kCarryListGroups + 1u] = 1u;
-                carry[kCarryListGroups + 2u] = 1u;
-                arena->write_at(cut.region.offset() + uint64_t(carry_word) * sizeof(uint32_t), carry, sizeof(carry));
             }
             // The takeover table starts empty: no slot of frame 0, which the begin pass leaves at once.
             vector<uint32_t> empty_table(size_t(takeover_slots) * kCutTakeoverWords, 0u);

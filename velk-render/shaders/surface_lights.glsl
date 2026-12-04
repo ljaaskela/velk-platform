@@ -10,7 +10,7 @@ void velk_surface_light(uint i, float through, vec3 world_pos, vec3 N, vec3 V, v
     vec3 face = dot(N, V) < 0.0 ? -N : N;
     {
         Light light = velk_light_at(pc.lights_base + i);
-        // Area lights are integrated in closed form, and blocked by what the points say.
+        // Area lights are integrated in closed form, `through` of them getting through.
         if (light.flags.x == 3u) {
             vec2 es = velk_area_irradiance(light, world_pos, N, V, roughness);
             vec3 radiance = light.color_intensity.rgb * light.color_intensity.a * through;
@@ -54,18 +54,13 @@ void velk_surface_light(uint i, float through, vec3 world_pos, vec3 N, vec3 V, v
     }
 }
 
-// At `world_pos` (from the camera) facing `N`, seen along `V`: through what the points of light
-// keep when `points` (the lights `point_lights` and what of each gets through), else every light
-// unshadowed. Area lights in closed form. A stand-in for what it is too small to draw
-// (`stand_in` its flatness, velk_stand_in_flatness; below 0 for a surface as drawn) takes diffuse
-// light as a rough ball would, toward its face's as it is flatter, that face turned to the viewer.
-// A thin sheet passing `transmission` of its diffuse light takes that share from behind it, the
-// rest from in front. Its reflectance is `F0` at normal incidence and `F90` at grazing
-// (velk_specular_f0). With VELK_LIGHT_MAPS, a light whose moving shadow map stands in shadows it by
-// that map where its points are not traced yet (velk_light_map_unread, which the shader defines).
-#ifdef VELK_LIGHT_MAPS
-float velk_light_map_unread(uint i, vec3 p, vec3 n);
-#endif
+// At `world_pos` (from the camera) facing `N`, seen along `V`: with `points`, the lights
+// `point_lights` and what of each gets through (`point_through`), else every light unshadowed.
+// Area lights in closed form. A stand-in for what it is too small to draw (`stand_in` its
+// flatness, velk_stand_in_flatness; below 0 for a surface as drawn) takes diffuse light as a rough
+// ball would, toward its face's as it is flatter, that face turned to the viewer. A thin sheet
+// passing `transmission` of its diffuse light takes that share from behind it, the rest from in
+// front. Its reflectance is `F0` at normal incidence and `F90` at grazing (velk_specular_f0).
 void velk_surface_lights(bool points, uint point_lights[VELK_LIGHT_SLOTS], float point_through[VELK_LIGHT_SLOTS],
                          vec3 world_pos, vec3 N, vec3 V, vec3 F0, float F90, float roughness, float stand_in, float transmission,
                          out vec3 direct, out vec3 highlights, out vec3 area_irr, out vec3 area_spec)
@@ -79,9 +74,6 @@ void velk_surface_lights(bool points, uint point_lights[VELK_LIGHT_SLOTS], float
         if (points && point_lights[k] == VELK_LIGHT_NONE) continue;
         uint i = points ? point_lights[k] : k;
         float through = points ? point_through[k] : 1.0;
-#ifdef VELK_LIGHT_MAPS
-        if (!points) through = velk_light_map_unread(i, world_pos, N);
-#endif
         velk_surface_light(i, through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct, highlights, area_irr,
                            area_spec);
     }

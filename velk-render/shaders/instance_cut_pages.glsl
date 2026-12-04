@@ -36,11 +36,6 @@ void main()
             }
             velk_culling.data[cut + VELK_CUT_FREE_PAGES] = 0u;
             velk_culling.data[cut + VELK_CUT_DRAW_GROUPS] = 0u;
-            // The dispatch over the carry list the choose filled, 64 entries a group, as far as
-            // its room.
-            uint carry = velk_culling.data[cut + VELK_CUT_CARRY_WORD];
-            uint entries = min(velk_culling.data[carry + VELK_CARRY_LIST_COUNT], velk_culling.data[cut + VELK_CUT_CAPACITY]);
-            velk_culling.data[carry + VELK_CARRY_LIST_GROUPS] = (entries + 63u) / 64u;
         }
         if (index >= min(velk_culling.data[cut + VELK_CUT_TABLE_USED], pages)) return;
         uint page = velk_culling.data[velk_cut_table(cut, true) + index];

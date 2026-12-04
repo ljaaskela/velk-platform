@@ -9,7 +9,7 @@
 #include <velk-render/api/cached_view_pass.h>
 #include <velk-render/frame/cull_layout.h>
 #include <velk-render/frame/draw_call_emit.h>
-#include <velk-render/frame/light_pool.h>
+#include <velk-render/frame/light_pool_layout.h>
 #include <velk-render/gpu_data.h>
 #include <velk-render/interface/intf_analytic_shape.h>
 #include <velk-render/interface/intf_batch.h>
@@ -73,8 +73,7 @@ inline constexpr float kCutRefresh = 1.f / 8.f;
 /// copied into the current one, which flips each frame. A partition that chooses again takes new
 /// pages off the free stack; its old pages stay readable until the end of the culling (its
 /// OLD_COUNT records from LAST_TABLE_FIRST of the last page table), which its new records are
-/// found from: each place written goes on the cut's carry list (VELK_CARRY_LIST) with the old
-/// record's place, for the light to follow. Pages no current page table names are found free every frame
+/// compared with. Pages no current page table names are found free every frame
 /// (instance_cut_pages_src). One that finds no free pages keeps its old records and chooses again
 /// on the next frame, unless its members changed, when it has none for the frame. A new quad
 /// tree (QUAD_TREE) or a turn of the camera after choosing for being out of view (OUT_OF_VIEW)
@@ -88,7 +87,7 @@ inline constexpr float kCutRefresh = 1.f / 8.f;
 /// members, and each instance's in the order its hierarchy's tree is expanded and walked, so
 /// that records near in its page table are near in the world.
 /// A record is VELK_CUT_RECORD (cull_layout.h): entry, cluster and slot, as the chosen lists have
-/// them; its light is the light arena's, by its place (see light_pool.h); for a mesh without
+/// them; for a mesh without
 /// clusters the whole instance: entry kCullNoSlot, cluster its mesh's table; for an item rays see
 /// that its own pass draws, entry and cluster kCullNoSlot. What is drawn from a record, and what a
 /// ray hits of it, carries the word of the record (velk_ids_record, RayHit::record), which holds
@@ -138,8 +137,7 @@ inline constexpr uint32_t kCutLeaf = 0x80000000u;
 /// node 0 is the root, node i's children are 2i + 1 and 2i + 2, and the leaves are the last
 /// `leaves` nodes, leaf k the member at position k of the partition's list (a power of two of
 /// them, the rest empty). A node is kQuadNodeWords, VELK_QUAD_NODE in cull_layout.h, after the
-/// tree's header (VELK_QUAD_TREE); its light, in the light arena, is that of the members under it
-/// where it is as wide on screen as the light spacing (kLightPixels), see light_pool.h.
+/// tree's header (VELK_QUAD_TREE).
 
 /// A kept cut's record of a quad (kQuadNodeWords) has this for its entry, the node's word for its
 /// cluster, and its tree's word for its slot, which its light is found by. Mirrors VELK_CUT_QUAD.

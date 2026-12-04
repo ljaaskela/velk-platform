@@ -47,7 +47,7 @@ uint g_state;
 uint g_table;     // the word of the partition's page table in the current one, while writing
 bool g_writing;
 uint g_at;        // its place in the partition's page table where this thread's next record goes, while writing
-bool g_takeover;  // writing records that look for the old ones that were the same (velk_carry)
+bool g_takeover;  // writing records that look for the old ones that were the same (g_took)
 uint g_took;      // how many did
 bool g_no_rays;   // the records being made are of a member in a patch for rays (VELK_CUT_RAY_QUAD)
 // The partition's quad tree (kQuadNodeWords), or none, its leaves, and this member's leaf.
@@ -91,21 +91,6 @@ uint velk_takeover_hash(uint entry, uint cluster, uint slot)
 // The most slots a lookup in the takeover table tries.
 #define VELK_TAKEOVER_PROBES 64u
 
-// The mark of the group cluster `cluster` of the cluster entry `entry` was made from, or with
-// `own` of its own group: a cluster made from another's own group is of coarser detail over the
-// same place (VELK_LOD_CLUSTER).
-uint velk_takeover_mark(uint entry, uint cluster, bool own)
-{
-    uint word = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE] + cluster * VELK_LOD_CLUSTER_WORDS;
-    return velk_culling.data[word + (own ? VELK_LOD_CLUSTER_OWN_MARK : VELK_LOD_CLUSTER_MARK)];
-}
-
-// A takeover table key for the old records made from group `mark`, apart from the records' own.
-uint velk_takeover_mark_hash(uint entry, uint mark, uint slot)
-{
-    return velk_takeover_hash(entry ^ 0x5bd1e995u, mark, slot);
-}
-
 // Puts the old record at word `was` in the takeover table under key `h`.
 void velk_takeover_insert(uint table, uint mask, uint stamp, uint h, uint was)
 {
@@ -121,8 +106,7 @@ void velk_takeover_insert(uint table, uint mask, uint stamp, uint h, uint was)
 }
 
 // Lists the old record at word `was` in the takeover table (kCutHeaderWords 30), for the
-// records chosen again to find by what they are; a cluster's also by the group it was made from,
-// for those of finer detail to find their light (velk_takeover_parent).
+// records chosen again to find by what they are.
 void velk_takeover_put(uint cut, uint was)
 {
     uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
@@ -132,46 +116,6 @@ void velk_takeover_put(uint cut, uint was)
     uint cluster = velk_culling.data[was + VELK_RECORD_CLUSTER];
     uint slot = velk_culling.data[was + VELK_RECORD_SLOT];
     velk_takeover_insert(table, mask, stamp, velk_takeover_hash(entry, cluster, slot), was);
-    if (entry < VELK_CUT_FOR_RAYS) {
-        uint mark = velk_takeover_mark(entry, cluster, false);
-        if (mark != 0xFFFFFFFFu) velk_takeover_insert(table, mask, stamp, velk_takeover_mark_hash(entry, mark, slot), was);
-    }
-}
-
-// The old record of coarser detail that cluster `cluster` of `entry` at `slot` replaces: made
-// from its group, and of those the one whose own sphere's centre is nearest its own. 0xFFFFFFFF
-// for none.
-uint velk_takeover_parent(uint cut, uint entry, uint cluster, uint slot)
-{
-    uint own = velk_takeover_mark(entry, cluster, true);
-    if (own == 0xFFFFFFFFu) return 0xFFFFFFFFu;
-    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
-    uint clusters = velk_culling.data[entry + VELK_CLUSTER_ENTRY_TABLE];
-    uint sphere = clusters + cluster * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-    vec3 at = vec3(uintBitsToFloat(velk_culling.data[sphere]), uintBitsToFloat(velk_culling.data[sphere + 1u]),
-                   uintBitsToFloat(velk_culling.data[sphere + 2u]));
-    uint h = velk_takeover_mark_hash(entry, own, slot);
-    uint best = 0xFFFFFFFFu;
-    float nearest = 3.4e38;
-    for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
-        uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        if (velk_culling.data[s + VELK_TAKEOVER_FRAME] != stamp) break;
-        uint was = velk_culling.data[s + VELK_TAKEOVER_RECORD];
-        if (velk_culling.data[was + VELK_RECORD_ENTRY] != entry || velk_culling.data[was + VELK_RECORD_SLOT] != slot) continue;
-        uint other = velk_culling.data[was + VELK_RECORD_CLUSTER];
-        if (velk_takeover_mark(entry, other, false) != own) continue;
-        uint other_sphere = clusters + other * VELK_LOD_CLUSTER_WORDS + VELK_LOD_CLUSTER_OWN_SPHERE;
-        vec3 d = vec3(uintBitsToFloat(velk_culling.data[other_sphere]), uintBitsToFloat(velk_culling.data[other_sphere + 1u]),
-                      uintBitsToFloat(velk_culling.data[other_sphere + 2u])) - at;
-        float dd = dot(d, d);
-        if (dd < nearest) {
-            nearest = dd;
-            best = was;
-        }
-    }
-    return best;
 }
 
 // The word of the old record that is (entry, cluster, slot), or 0xFFFFFFFF.
@@ -193,23 +137,8 @@ uint velk_takeover_find(uint cut, uint entry, uint cluster, uint slot)
     return 0xFFFFFFFFu;
 }
 
-// Notes on the cut's carry list (VELK_CARRY_LIST) that place `place` was written, its record coming
-// from the old record at word `source` as `kind` (VELK_CARRY_EXACT, VELK_CARRY_PARENT), or from
-// nothing (VELK_CARRY_NONE). No more entries than the cut has places.
-void velk_carry(uint place, uint source, uint kind)
-{
-    uint cut = pc.cut_word;
-    uint list = velk_culling.data[cut + VELK_CUT_CARRY_WORD];
-    uint i = atomicAdd(velk_culling.data[list + VELK_CARRY_LIST_COUNT], 1u);
-    if (i >= velk_culling.data[cut + VELK_CUT_CAPACITY]) return;
-    uint from = kind == VELK_CARRY_NONE ? 0u : (source - velk_culling.data[cut + VELK_CUT_RECORD_POOL]) / VELK_RECORD_END;
-    uint e = list + VELK_CARRY_LIST_ENTRIES + i * VELK_CARRY_WORDS;
-    velk_culling.data[e + VELK_CARRY_PLACE] = place;
-    velk_culling.data[e + VELK_CARRY_SOURCE] = from | (kind << VELK_CARRY_KIND_SHIFT);
-}
-
-// Counts a record, or writes it at this thread's next place and notes what it was before: the old
-// record that was the same, or for finer detail where coarser was, the coarser record it replaces.
+// Counts a record, or writes it at this thread's next place and counts it when an old record was
+// the same (g_took).
 // Whether a record this thread wrote differs from the old one in its place (velk_keep_compare),
 // noted in VELK_PART_DIFFER once, at the end of the thread's records.
 bool g_differs = false;
@@ -257,24 +186,7 @@ void velk_cut_record(uint entry, uint cluster, uint slot)
         if (g_no_rays) atomicOr(velk_culling.data[mark], bit);
         else atomicAnd(velk_culling.data[mark], ~bit);
         velk_keep_compare(entry, cluster, slot, at);
-        uint source = 0xFFFFFFFFu;
-        uint kind = VELK_CARRY_NONE;
-        if (g_takeover) {
-            uint was = velk_takeover_find(pc.cut_word, entry, cluster, slot);
-            if (was != 0xFFFFFFFFu) {
-                source = was;
-                kind = VELK_CARRY_EXACT;
-                ++g_took;
-            } else if (entry < VELK_CUT_FOR_RAYS) {
-                // Finer detail where coarser was: its light starts from the coarser record's.
-                uint parent = velk_takeover_parent(pc.cut_word, entry, cluster, slot);
-                if (parent != 0xFFFFFFFFu) {
-                    source = parent;
-                    kind = VELK_CARRY_PARENT;
-                }
-            }
-        }
-        velk_carry(place, source, kind);
+        if (g_takeover && velk_takeover_find(pc.cut_word, entry, cluster, slot) != 0xFFFFFFFFu) ++g_took;
     }
     ++g_count;
 }
@@ -770,8 +682,7 @@ void main()
         return;
     }
 
-    // Written: each item from its place in the chunk's range, then the members alone. Each record
-    // names on the carry list the old record that was the same, which the light follows.
+    // Written: each item from its place in the chunk's range, then the members alone.
     uint first = velk_culling.data[chunk_word];
     g_writing = true;
     g_takeover = velk_culling.data[state + VELK_PART_OLD_COUNT] != 0u;

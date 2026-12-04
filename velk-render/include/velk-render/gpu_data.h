@@ -80,18 +80,9 @@ struct FrameGlobals
     /// The word of the view's top tree for rays in the culling arena (kRayTopHeaderWords),
     /// which its render path writes after culling; 0xFFFFFFFF for none.
     uint32_t ray_top;
-    /// The word of the records of the view's kept cut in the culling arena (VELK_CUT_RECORD_POOL),
-    /// which the culling writes every frame; 0xFFFFFFFF for none.
-    uint32_t record_pool = 0xFFFFFFFFu;
-    /// The words of the view's light of its kept cut's records and of the quad trees' nodes in the
-    /// light arena (VELK_RECORD_LIGHT, VELK_NODE_LIGHT in light_pool_layout.h), which the light
-    /// writes every frame; 0xFFFFFFFF for none.
-    uint32_t record_light = 0xFFFFFFFFu;
-    uint32_t node_light = 0xFFFFFFFFu;
-    uint32_t pad = 0;  ///< Keeps the size a multiple of 16 bytes.
 };
 
-static_assert(sizeof(FrameGlobals) == 272, "FrameGlobals layout must match velk.glsl");
+static_assert(sizeof(FrameGlobals) == 256, "FrameGlobals layout must match velk.glsl");
 
 /// The GPU check (VELK_GPU_CHECK=1): what the culling's draw passes and the visibility pass read,
 /// and the draw arguments the CPU writes for it, checked against the buffer each is in or the
@@ -118,10 +109,8 @@ inline constexpr float kLodMaxErrorPixels = 1.f;
 /// becomes one quad once that quad is. Built into the hierarchy as a cluster's error: its
 /// level's longest edge over this, times kLodMaxErrorPixels.
 inline constexpr float kLodElementPixels = 4.f;
-/// How far apart points of light are on screen, in pixels: one about every 4 by 4 pixels, the
-/// size elements are drawn at, so that light lives at the drawing level. A cluster smaller than
-/// this, and the quads under a quad tree node this wide, have one value of light. See
-/// light_pool.h.
+/// The width on screen, in pixels, of what rays trace in place of finer detail: the level of
+/// detail the kept cut's records for rays are chosen at (VELK_LOD_FOR_RAYS).
 inline constexpr float kLightPixels = kLodElementPixels;
 
 /// Fills `lod_scale` from the view-projection and viewport: how many pixels an error of one

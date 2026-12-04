@@ -635,6 +635,21 @@ void build_mirror(SceneBuilder& b)
     add_mesh(b, build_box(raw(b), {80.f, 80.f, 80.f}, 8, standard(0.15f, 0.25f, 0.7f)), {0.f, 0.f, 520.f});
 }
 
+/// A spot light behind the camera shining away from the scene onto a white wall, no sky, and in
+/// view a mirror and a white diffuse panel side by side on a plane: no direct light on anything in
+/// view, so the mirror shows the reflection of the lit wall alone and the panel its bounce alone.
+void build_offscreen_light(SceneBuilder& b)
+{
+    set_sky(b, "offscreen_light", 0.f, 0.f, 0.f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    add_mesh(b, build_box(raw(b), {1000.f, 400.f, 8.f}, 16, standard(0.8f, 0.8f, 0.8f)), {0.f, 0.f, 560.f});
+    auto mirror = velk::material::create_standard(velk::color{0.9f, 0.92f, 0.95f, 1.f}, 1.f, 0.02f);
+    add_mesh(b, build_box(raw(b), {140.f, 160.f, 4.f}, 8, mirror), {-90.f, 0.f, -100.f});
+    add_mesh(b, build_box(raw(b), {140.f, 160.f, 4.f}, 8, standard(0.8f, 0.8f, 0.8f)), {90.f, 0.f, -100.f});
+    velk::Trs spot = add_spot(b, {0.f, -150.f, 420.f}, 2.f, 900.f, 40.f, 60.f);
+    spot.set_rotation({0.f, 180.f, 0.f});
+}
+
 /// A fence of thin boards and a canopy of small leaves under a sun: detail near the size of
 /// the light's spacing.
 void build_thin(SceneBuilder& b)
@@ -1528,6 +1543,9 @@ const velk::vector<SceneSpec>& scenes()
         {"mirror", "metal panels from sharp to rough, coloured boxes before them and behind the camera: reflections",
          {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}, {"angle", {{240.f, -80.f, 230.f}, 40.f, -8.f}}},
          build_mirror},
+        {"offscreen_light", "a spot light behind the camera lighting a wall there, a mirror and a white panel in view: reflection and bounce of light that lights nothing in view",
+         {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}},
+         build_offscreen_light, nullptr, false},
         {"thin", "a fence of thin boards and a canopy of small leaves: detail near the light's spacing",
          {{"front", {{0.f, -100.f, 320.f}, 0.f, -15.f}}, {"above", {{150.f, -320.f, 250.f}, 30.f, -45.f}},
           {"glide", {{0.f, -100.f, 320.f}, 0.f, -15.f}, {{183.f, -100.f, 262.f}, 35.f, -15.f}, 0, false, nullptr, 0, 180}},

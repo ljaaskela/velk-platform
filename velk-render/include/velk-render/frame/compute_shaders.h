@@ -5,7 +5,7 @@
 #include <velk/string_view.h>
 
 #include <velk-render/interface/intf_frame_snippet_registry.h>
-#include <velk-render/frame/light_pool.h>
+#include <velk-render/frame/light_pool_shaders.h>
 #include <velk-render/frame/raster_shaders.h>
 #include <velk-render/frame/ray_walk.h>
 
@@ -84,21 +84,14 @@ inline constexpr string_view ray_tree_bounds_compute_src = VELK_RAY_TREE_BOUNDS_
 #include <velk-render/glsl/visibility_debug_compute.inc>
 inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBUG_COMPUTE_GLSL;
 
-// What the points of light's shaders take of the light code, built on the deferred prelude, which
+// What the deferred compute shaders take of the light code, built on the deferred prelude, which
 // declares the light arena writable: the light grid, whose word is in the light header at
 // CELLS_HEADER (pc.cells_header), word 18, and the area lights' axes.
 #include <velk-render/glsl/light_grid_only.inc>
 
-// Square area lights' shape, for the points of light's shaders and the probes' hits. Its source
+// Square area lights' shape, for the deferred compute shaders and the probes' hits. Its source
 // is velk-render/shaders/light_area.glsl; this defines VELK_LIGHT_AREA_GLSL.
 #include <velk-render/glsl/light_area.inc>
-
-// The softening of shadows, for the soft shadows' passes, and the soft shadows' words the
-// lighting reads (velk-render/shaders/shadow_soft.glsl, VELK_SHADOW_SOFT_GLSL;
-// shadow_apply.glsl, VELK_SHADOW_APPLY_GLSL; shadow_pack.glsl, shadow_tiles.glsl and
-// shadow_soften.glsl, the soft shadows' passes).
-#include <velk-render/glsl/shadow_soft.inc>
-#include <velk-render/glsl/shadow_apply.inc>
 
 // The lights by where they reach, rebuilt each frame (DeferredPath::build_light_grid), in the
 // light arena at the light header's word 18, 0xFFFFFFFF if there is none. Its words: how many
@@ -110,8 +103,8 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 // of CELLS_HEADER.
 #include <velk-render/glsl/light_grid.inc>
 
-/// The light code the points of light's passes are built with (the lighting pass and
-/// light trace's, VELK_LIGHT_TRACE_MAIN_GLSL): see VELK_LIGHT_GRID_ONLY_GLSL.
+/// The light code the deferred compute passes are built with (the lighting and the direct
+/// rays): see VELK_LIGHT_GRID_ONLY_GLSL.
 [[maybe_unused]] constexpr string_view light_grid_src = VELK_LIGHT_GRID_ONLY_GLSL VELK_LIGHT_AREA_GLSL VELK_LIGHT_GRID_GLSL;
 
 // The light terms the deferred lighting, the path tracer and the probes' hits share: GGX, Smith,
@@ -161,44 +154,30 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 
 /**
  * The deferred path's driver for blended surfaces' fragments (the transparent pass), composed with
- * a material's eval (compose_eval_fragment): lit as the deferred lighting lights a pixel, by the
- * points of light their record keeps (velk_light_direct, which blended surfaces' fragments list,
- * light_claim_blended_src), else every light unshadowed; indirect light from what their record
- * keeps, else the environment; with the Fresnel boosted opacity of glass. Its head, then the area
- * lights' code (deferred_area_light_src or its stub), then transparent_lit_main_src. Its push
- * constants are the draw's, then the lighting's (TransparentLitPushC).
+ * a material's eval (compose_eval_fragment): lit as the deferred lighting lights a pixel, each of
+ * its lights shadowed by a ray to it (velk_points_blocked); indirect light from the probes' cell
+ * at its place, else the environment; with the Fresnel boosted opacity of glass. Its head, then
+ * the area lights' code (deferred_area_light_src or its stub), then transparent_lit_main_src. Its
+ * push constants are the draw's, then the lighting's (TransparentLitPushC).
  */
 #include <velk-render/glsl/transparent_lit_head.inc>
-[[maybe_unused]] constexpr string_view transparent_lit_head_src = VELK_TRANSPARENT_LIT_HEAD_GLSL VELK_SURFACE_LIGHT_GLSL VELK_LIGHT_GRID_GLSL VELK_LIGHT_POOL_GLSL VELK_LIGHT_SLOTS_GLSL VELK_LIGHT_READ_GLSL
-    VELK_FRAGMENT_TRIANGLE_GLSL;
+[[maybe_unused]] constexpr string_view transparent_lit_head_src = VELK_TRANSPARENT_LIT_HEAD_GLSL VELK_SURFACE_LIGHT_GLSL VELK_LIGHT_GRID_GLSL VELK_LIGHT_POOL_GLSL VELK_LIGHT_SLOTS_GLSL;
 
 #include <velk-render/glsl/transparent_lit_main.inc>
 [[maybe_unused]] constexpr string_view transparent_lit_main_src = VELK_SURFACE_LIGHTS_GLSL VELK_TRANSPARENT_LIT_MAIN_GLSL;
 
-// VELK_DIRECT_RAYS=1 (debug): the blocks' words and histories of the direct light from one ray per
-// 4x4 pixel block (direct_light.glsl), for its passes and the lighting.
+// The blocks' words and histories of the direct light from one ray per 4x4 pixel block
+// (direct_light.glsl), for its passes and the lighting.
 #include <velk-render/glsl/direct_light.inc>
 #include <velk-render/glsl/deferred_lighting_main.inc>
 [[maybe_unused]] constexpr string_view deferred_lighting_main_src = VELK_DEFERRED_LIGHTING_MAIN_GLSL;
 
-// The soft shadows from the points of light (DeferredPath::emit_shadow_soft_passes), three passes
-// built on the deferred prelude with the light grid: what each pixel's lights with a size are
-// (shadow_pack.glsl), the tiles near an edge to soften (shadow_tiles.glsl), and the softening of
-// those (shadow_soften.glsl), which the lighting then takes (velk_shadow_apply).
-#include <velk-render/glsl/shadow_pack.inc>
-[[maybe_unused]] constexpr string_view shadow_pack_main_src = VELK_SHADOW_PACK_GLSL;
-#include <velk-render/glsl/shadow_rays.inc>
-[[maybe_unused]] constexpr string_view shadow_rays_main_src = VELK_SHADOW_RAYS_GLSL;
-// VELK_DIRECT_RAYS=1 (debug): one shadow ray per 4x4 pixel block (direct_rays.glsl), and what of
-// its lights gets to each pixel from those (direct_filter.glsl).
+// The direct light: one shadow ray per 4x4 pixel block (direct_rays.glsl), and what of its lights
+// gets to each pixel from those (direct_filter.glsl).
 #include <velk-render/glsl/direct_rays.inc>
 [[maybe_unused]] constexpr string_view direct_rays_main_src = VELK_DIRECT_RAYS_GLSL;
 #include <velk-render/glsl/direct_filter.inc>
 [[maybe_unused]] constexpr string_view direct_filter_main_src = VELK_DIRECT_FILTER_GLSL;
-#include <velk-render/glsl/shadow_tiles.inc>
-[[maybe_unused]] constexpr string_view shadow_tiles_main_src = VELK_SHADOW_TILES_GLSL;
-#include <velk-render/glsl/shadow_soften.inc>
-[[maybe_unused]] constexpr string_view shadow_soften_main_src = VELK_SHADOW_SOFTEN_GLSL;
 
 // Compute ray tracer prelude. Fixed header that precedes all material
 // snippets. Declares extensions, storage-image binding, shape struct,

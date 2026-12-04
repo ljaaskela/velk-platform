@@ -1,6 +1,6 @@
 #velk_include VELK_LIGHT_POOL_GLSL
 #velk_include VELK_DIRECT_LIGHT_GLSL
-// VELK_DIRECT_RAYS=1 (debug): the direct light of each pixel, from the blocks' samples
+// The direct light of each pixel, from the blocks' samples
 // (direct_rays.glsl), a thread a pixel. The diffuse light: the mean of the samples around whose
 // receiver is on a surface like the pixel's, with a history each weighted by how near its
 // receiver is to the pixel on screen (kNearPixels); the highlight: of those, the ones whose
@@ -160,7 +160,7 @@ void main()
 #endif
             if ((flags & VELK_DIRECT_SAMPLED) == 0u) continue;
             ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
-            // On a surface like the pixel's, as the soft shadows take a pixel (velk_sun_alike).
+            // On a surface like the pixel's.
             vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
             vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
 #ifdef VELK_DIRECT_TRACE

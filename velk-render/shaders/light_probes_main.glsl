@@ -8,21 +8,15 @@
 #velk_include VELK_PROBE_GLSL
 #velk_include VELK_PROBE_WRITE_GLSL
 #velk_include VELK_PROBE_CELL_GLSL
-// With VELK_LIGHT_MAPS, built only for a view with a moving light's shadow map this frame.
-#ifdef VELK_LIGHT_MAPS
-#velk_include VELK_LIGHT_MAP_FACE_GLSL
-#velk_include VELK_LIGHT_MAP_READ_GLSL
-#endif
 
 // For VELK_LIGHT_READ's probes (VELK_PROBE_READ_RAYS): the light that gave a hit the most direct
-// light in velk_probe_direct, how much and whether its map gave it; and where the hit's indirect
-// light came from in velk_probe_hit_indirect.
+// light in velk_probe_direct_sampled and how much; and where the hit's indirect light came from in
+// velk_probe_hit_indirect.
 uint g_probe_top_light = 0xFFFFFFFFu;
 float g_probe_top = 0.0;
-uint g_probe_top_map = 0u;
 uint g_probe_source = 0u;
 
-void velk_probe_note(uint index, vec3 light, uint map)
+void velk_probe_note(uint index, vec3 light)
 {
 #ifndef VELK_PROBE_READS
     return;
@@ -31,7 +25,6 @@ void velk_probe_note(uint index, vec3 light, uint map)
     if (l <= g_probe_top) return;
     g_probe_top = l;
     g_probe_top_light = index;
-    g_probe_top_map = map;
 }
 
 // The words of VELK_LIGHT_READ's probe block (VELK_DEBUG_PROBE_READS) for the probe at `square`,
@@ -42,7 +35,7 @@ uint velk_probe_read_block(uvec2 square)
     return 0xFFFFFFFFu;
 #endif
     if (pc.shapes_base == 0xFFFFFFFFu) return 0xFFFFFFFFu;
-    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
+    uint debug = velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_DEBUG];
     if (debug == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     for (uint k = 0u; k < 4u; ++k) {
         uint pixel = velk_light.data[debug + VELK_DEBUG_READ_PIXELS + k];
@@ -62,7 +55,7 @@ void velk_probe_read_raw(uvec2 square, vec3 e, uint how, uint samples)
     return;
 #endif
     if (pc.shapes_base == 0xFFFFFFFFu) return;
-    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
+    uint debug = velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_DEBUG];
     if (debug == 0xFFFFFFFFu) return;
     for (uint k = 0u; k < 4u; ++k) {
         uint pixel = velk_light.data[debug + VELK_DEBUG_READ_PIXELS + k];
@@ -83,8 +76,9 @@ void velk_probe_read_raw(uvec2 square, vec3 e, uint how, uint samples)
 uint velk_probe_trace_block(uvec2 square, uint cell, bool add)
 {
     uint own = velk_probe_read_block(square);
-    if (own != 0xFFFFFFFFu || !add || cell == 0xFFFFFFFFu) return own;
-    uint debug = velk_light.data[pc.shapes_base + VELK_POOL_DEBUG];
+    if (own != 0xFFFFFFFFu || !add || cell == 0xFFFFFFFFu || pc.shapes_base == 0xFFFFFFFFu) return own;
+    uint debug = velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_DEBUG];
+    if (debug == 0xFFFFFFFFu) return own;
     for (uint k = 0u; k < 4u; ++k) {
         uint block = debug + VELK_DEBUG_PROBE_READS + k * VELK_PROBE_READ_WORDS;
         if (velk_light.data[block + VELK_PROBE_READ_DECIDE] == VELK_GLOBALS.present_counter
@@ -129,13 +123,9 @@ uint velk_light_grid_at(uint first, uint k)
     return k < everywhere ? velk_light.data[grid + 4u + k] : velk_light.data[first + k - everywhere];
 }
 #velk_include VELK_LIGHT_SLOTS_GLSL
-// With VELK_PROBE_DIRECT_RAYS (VELK_DIRECT_RAYS=1), a hit's direct light by one shadow ray
-// (velk_probe_direct_sampled) in place of its light points.
-#ifdef VELK_PROBE_DIRECT_RAYS
+// A hit's direct light by one shadow ray (velk_probe_direct_sampled).
 #velk_include VELK_LIGHT_RAY_GLSL
 #velk_include VELK_DIRECT_SAMPLE_GLSL
-#endif
-#velk_include VELK_LIGHT_ADD_GLSL
 #velk_include VELK_LIGHT_EVAL_GLSL
 #velk_include VELK_LIGHT_AREA_GLSL
 // Each draw record's shading summary (kDrawShadeWords, gpu_data.h), at the record's index.
@@ -214,7 +204,7 @@ shared float s_uncapped[VELK_RT_GROUP_THREADS];
 #define VELK_PROBE_PRIOR 16.0
 // The deepest any thread's walk stack got, for one write to the log's word a group.
 shared uint s_deepest;
-// What the group's walks did, for the log (VELK_POOL_SUM_WALK_PROBES, VELK_POOL_SUM_WALK_REFLECT):
+// What the group's walks did, for the log (VELK_PROBE_COUNT_WALK_PROBES, VELK_PROBE_COUNT_WALK_REFLECT):
 // rays, top tree nodes, partitions entered, partition tree nodes, mesh tree nodes, triangles.
 shared uint s_walk[6];
 
@@ -235,7 +225,8 @@ void velk_walk_counts_add(uint rays)
     atomicAdd(s_walk[5], velk_ray_tris);
 }
 
-// The group's counts into the pool's header at `word`, nodes and triangles in sixteens.
+// The group's counts into the probes' counts (VELK_PROBE_COUNTS) at `word`, nodes and triangles
+// in sixteens.
 void velk_walk_counts_flush(uint lane, uint word)
 {
     if (lane >= 6u || pc.shapes_base == 0xFFFFFFFFu || s_walk[lane] == 0u) return;
@@ -247,7 +238,7 @@ void velk_walk_counts_flush(uint lane, uint word)
 #define VELK_CELL_READ_ONLY 1u
 #define VELK_CELL_ADD 2u
 
-// Whether a change in the change list at word `changes` (light_changes_main_src's, VELK_CHANGE_LIST)
+// Whether a change in the change list at word `changes` (DeferredPath's, VELK_CHANGE_LIST)
 // could alter the light bouncing to a cell `level` wide (velk_cell_key) at `pos` (relative to the
 // camera): one that wakes cells that wide (VELK_CHANGE_WAKES), and is a light that reaches half
 // again as far as its range (its light reaches what bounces it here), or any light without a
@@ -268,8 +259,7 @@ bool velk_cell_changed(uint changes, vec3 pos, int level)
                        uintBitsToFloat(velk_light.data[w + VELK_CHANGE_MAX + 2u])) - cam;
         uint word = velk_light.data[w + VELK_CHANGE_LIGHT];
         if (word != 0xFFFFFFFFu) {
-            // Its light, without the small move's mark (kLightChangeSmall).
-            float range = velk_light_at(pc.lights_base + (word & ~0x40000000u)).params.x;
+            float range = velk_light_at(pc.lights_base + word).params.x;
             if (range <= 0.0 || distance(pos, lo) <= 1.5 * range) return true;
             continue;
         }
@@ -302,156 +292,16 @@ vec3 velk_probe_light(uint index, vec3 at, vec3 n, float stand_in, vec3 to_viewe
     return light.color_intensity.rgb * light.color_intensity.a * atten * diffuse;
 }
 
-// Where a hit at `at` keeps its light: the word of its light, of its radiance and of the way the
-// pixels that gave that face (a record's only; a quad faces one way), in the light arena, and the place its one
-// value's lights are chosen at. Its record's, at the hit; for a quad, the node as wide as
-// kLightPixels over it, at the node's centre, as the lighting pass finds it. All VELK_LIGHT_NONE
-// for none. `ask` is whether a hit may ask for its one value to be traced (velk_probe_ask): a
-// record for rays only (kCutForRays), never drawn, has no light but the one value hits ask for.
-void velk_probe_hit_words(RayHit hit, vec3 at, out uint light, out uint radiance, out uint radiance_dir, out vec3 center,
-                          out float radius, out bool ask)
-{
-    light = VELK_LIGHT_NONE;
-    radiance = VELK_LIGHT_NONE;
-    radiance_dir = VELK_LIGHT_NONE;
-    center = at;
-    radius = 0.0;
-    ask = false;
-    GlobalData g = VELK_GLOBALS;
-    // Without the light's tables (light_pool_layout.h) there is no light kept.
-    if (hit.record == VELK_NO_RECORD || !velk_light_tables(g)) return;
-    uint entry = velk_culling.data[hit.record + VELK_RECORD_ENTRY];
-    if (entry == VELK_CUT_QUAD) {
-        mat4 vp = g.view_projection;
-        float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
-        uint tree = velk_culling.data[hit.record + VELK_RECORD_QUAD_TREE];
-        uint node = velk_light_quad_node(tree, velk_culling.data[hit.record + VELK_RECORD_QUAD_NODE], g.cam_pos.xyz,
-                                         pixels_per_unit, VELK_LIGHT_PIXELS);
-        uint node_light = velk_node_light(g, tree, node);
-        light = node_light + VELK_NODE_LIGHT_VALUE;
-        radiance = node_light + VELK_NODE_LIGHT_RADIANCE;
-        center = vec3(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER]),
-                      uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 1u]),
-                      uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_CENTER + 2u])) - g.cam_pos.xyz;
-        radius = max(uintBitsToFloat(velk_culling.data[node + VELK_QUAD_NODE_RADIUS]), 0.0);
-        ask = true;
-        return;
-    }
-    if (entry == VELK_CUT_RAY_QUAD || entry == VELK_CUT_STALE) return;
-    uint record_light = velk_record_light(g, hit.record);
-    light = record_light + VELK_RECORD_LIGHT_VALUE;
-    // A one value's lights are chosen for its record's sphere, as its trace chose them.
-    if (hit.instance != 0xFFFFFFFFu) velk_light_one_sphere(hit.record, velk_instances.data[hit.instance], center, radius);
-    // Kept indirect light only on a cluster, which bounds it (velk_light_direct).
-    if (entry != 0xFFFFFFFFu) {
-        radiance = record_light + VELK_RECORD_LIGHT_RADIANCE;
-        radiance_dir = record_light + VELK_RECORD_LIGHT_RADIANCE_DIR;
-    }
-    ask = true;
-}
-
-// Asks for the light at `word` to be traced, for a hit: none yet becomes an untraced one value,
-// and an untraced one value is marked asked, which the next frame's mark lists for tracing
-// (light_mark_src). Light with pages, or being given them, is left as it is.
-void velk_probe_ask(uint word)
-{
-    uint value = velk_light.data[word];
-    if (value == VELK_LIGHT_NONE) {
-        atomicCompSwap(velk_light.data[word], VELK_LIGHT_NONE, VELK_LIGHT_ONE_VALUE | VELK_LIGHT_ONE_ASKED);
-        return;
-    }
-    if (value < VELK_LIGHT_ONE_VALUE || value >= VELK_LIGHT_PENDING) return;
-    if ((value & (VELK_LIGHT_ONE_TRACED | VELK_LIGHT_ONE_ASKED)) == 0u) atomicOr(velk_light.data[word], VELK_LIGHT_ONE_ASKED);
-}
-
-// The direct light a surface at `at`, facing `n`, gets as its light points there say, for a hit
-// whose light is at `word`: its one value, its lights chosen at `center`, or its record's points:
-// down its triangle's pieces where the hit knows its triangle (RayHit::triangle,
-// velk_light_add_points), else at its triangle's corners; each light by how much of it gets
-// through. `to_viewer` points back along the ray that hit it, for a stand-in (RayHit::stand_in).
-// A thin sheet passing `transmission` takes that share from behind it (velk_probe_light).
-vec3 velk_probe_direct(RayHit hit, uint word, vec3 center, float radius, vec3 at, vec3 n, vec3 to_viewer, float transmission)
-{
-    uint pool = pc.shapes_base;
-    g_probe_top_light = 0xFFFFFFFFu;
-    g_probe_top = 0.0;
-    g_probe_top_map = 0u;
-    if (word == VELK_LIGHT_NONE || pool == 0xFFFFFFFFu) return vec3(0.0);
-    uint value = velk_light.data[word];
-    if (value >= VELK_LIGHT_PENDING) return vec3(0.0);
-    uint lights[VELK_LIGHT_SLOTS];
-    vec2 sums[VELK_LIGHT_SLOTS];
-    for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
-        lights[k] = VELK_LIGHT_NONE;
-        sums[k] = vec2(0.0);
-    }
-    if (value >= VELK_LIGHT_ONE_VALUE) {
-        if ((value & VELK_LIGHT_ONE_TRACED) == 0u) return vec3(0.0);
-        velk_light_add_one(value, center, radius, lights, sums);
-    } else {
-        if (value >= velk_light.data[pool + VELK_POOL_PAGES] || hit.corners.x == VELK_NO_CORNERS) return vec3(0.0);
-        vec3 b = vec3(1.0 - hit.weights.x - hit.weights.y, hit.weights.x, hit.weights.y);
-        // Where the hit knows its triangle: down its pieces to the deepest whose points around
-        // it are traced and fresh (velk_light_add_points). Else its triangle's corners.
-        uint first = velk_light_page(pool, value);
-        uint t = hit.triangle != VELK_NO_CORNERS ? hit.triangle : 0xFFFFFFFFu;
-        if (!velk_light_add_points(pool, first, t, hit.corners, b, at, 0.0, 0.0, lights, sums)) {
-            return vec3(0.0);
-        }
-    }
-    vec3 total = vec3(0.0);
-    for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
-        if (lights[k] == VELK_LIGHT_NONE) continue;
-        float through = sums[k].y / max(sums[k].x, 1e-6);
-        uint by_map = 0u;
-#ifdef VELK_LIGHT_MAPS
-        // A moving light's shadow map in place of its points, until it gives the map back: the
-        // bounce and reflections follow the light as the pixels do.
-        uint map = velk_light_map_of(lights[k]);
-        if (velk_light_map_used(map, true)) {
-            uint code;
-            float mapped = velk_light_map_through(lights[k], map, at, n, code);
-            if (mapped >= 0.0) {
-                through = mapped;
-                by_map = 1u;
-            }
-        }
-#endif
-        vec3 from_light = velk_probe_light(lights[k], at, n, hit.stand_in, to_viewer, transmission) * through;
-        velk_probe_note(lights[k], from_light, by_map);
-        total += from_light;
-    }
-#ifdef VELK_LIGHT_MAPS
-    // A moving light the hit's record does not keep: by its map alone.
-    for (uint m = 0u; m < velk_light_map_lights(); ++m) {
-        uint i = velk_light_map_light(m);
-        bool kept = false;
-        for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) kept = kept || lights[k] == i;
-        if (kept || velk_light_strength(velk_light_at(pc.lights_base + i), at) <= 0.0) continue;
-        uint map = velk_light_map_of(i);
-        if (!velk_light_map_used(map, true)) continue;
-        uint code;
-        float mapped = velk_light_map_through(i, map, at, n, code);
-        if (mapped < 0.0) continue;
-        vec3 from_light = velk_probe_light(i, at, n, hit.stand_in, to_viewer, transmission) * mapped;
-        velk_probe_note(i, from_light, 2u);
-        total += from_light;
-    }
-#endif
-    return total;
-}
-
-#ifdef VELK_PROBE_DIRECT_RAYS
-// The direct light a hit at `at` facing `n` gets, sampled, in velk_probe_direct's terms (what
-// velk_probe_light brings, no albedo): one of its lights (velk_light_slots_at) picked by `h`
-// with a chance in proportion to what it brings unshadowed, through a ray to it
-// (velk_points_blocked), over that chance. The hit's own walk counts (velk_ray_*) are kept as the
-// hit's ray left them.
+// The direct light a hit at `at` facing `n` gets, sampled, as velk_probe_light brings it (no
+// albedo): one of its lights (velk_light_slots_at) picked by `h` with a chance in proportion to
+// what it brings unshadowed, through a ray to it (velk_points_blocked), over that chance.
+// `to_viewer` points back along the ray that hit it, for a stand-in (RayHit::stand_in). A thin
+// sheet passing `transmission` takes that share from behind it. The hit's own walk counts
+// (velk_ray_*) are kept as the hit's ray left them.
 vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, float transmission, uint h)
 {
     g_probe_top_light = 0xFFFFFFFFu;
     g_probe_top = 0.0;
-    g_probe_top_map = 0u;
     uint slots[VELK_LIGHT_SLOTS];
     velk_light_slots_at(at, 0.0, slots);
     float weights[VELK_LIGHT_SLOTS];
@@ -482,10 +332,9 @@ vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, floa
     velk_ray_steps = walked_more.y;
     if (blocked) return vec3(0.0);
     vec3 from_light = brings[picked] / chance;
-    velk_probe_note(slots[picked], from_light, 0u);
+    velk_probe_note(slots[picked], from_light);
     return from_light;
 }
-#endif
 
 // The environment along `rd`, `blur` of the way (0 to 1) from its sharpest mip level to its
 // blurriest. Black without one.
@@ -530,11 +379,8 @@ uint velk_probe_reproject(vec3 at, vec3 n, uint width, uint height, uint across,
 // probes' cell in the table at word `cells` (VELK_PROBE_CELL_GLSL), as wide as a probe there takes
 // or the next width up, so that light bounces once more each frame and stays where the camera
 // left it; else the last frame's probe where the hit was on screen, when that probe was on the
-// same surface; else what its record or quad node keeps at `radiance` from the pixels that showed
-// it, where those faced about as it does (`radiance_dir`, their way on average, VELK_LIGHT_NONE
-// for a quad's); else the environment around its normal, unshadowed. A record seen all round
-// averages to a short way, which no hit agrees with.
-vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint radiance_dir, uint width, uint height, uint across)
+// same surface; else the environment around its normal, unshadowed.
+vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint width, uint height, uint across)
 {
     GlobalData g = VELK_GLOBALS;
     if (cells != 0xFFFFFFFFu) {
@@ -548,17 +394,6 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
         g_probe_source = 2u;
         return velk_probe_eval(velk_probe_read(before), then_n, n);
     }
-#ifndef VELK_PROBE_DIRECT_RAYS
-    // VELK_DIRECT_RAYS=1: no record's word; past last frame's probes, the sky.
-    if (radiance != VELK_LIGHT_NONE) {
-        uint kept = velk_light.data[radiance];
-        bool facing = radiance_dir == VELK_LIGHT_NONE || dot(n, unpackSnorm4x8(velk_light.data[radiance_dir]).xyz) > 0.5;
-        if (kept != VELK_LIGHT_NONE && facing) {
-            g_probe_source = 3u;
-            return velk_rgb9e5(kept);
-        }
-    }
-#endif
     g_probe_source = 4u;
     return velk_probe_sky(n);
 }
@@ -654,12 +489,12 @@ void velk_probes_decide(uint probe)
                 mode = VELK_CELL_READ_ONLY;
             }
             if (woken && samples >= VELK_CELL_SETTLED && pc.shapes_base != 0xFFFFFFFFu) {
-                atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + 3u], 1u);
+                atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_PROBES_READ + 3u], 1u);
             }
         }
     }
     if (pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_SUM_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
     }
     uint read_block = velk_probe_read_block(square);
     if (read_block != 0xFFFFFFFFu) {
@@ -742,7 +577,6 @@ void velk_probes_trace(uint lane)
     g_probe_source = 0u;
     g_probe_top_light = 0xFFFFFFFFu;
     g_probe_top = 0.0;
-    g_probe_top_map = 0u;
     if (live) {
         dir = velk_probe_ray_dir(probe, square, ray, g.present_counter, n);
         Ray rr;
@@ -759,32 +593,18 @@ void velk_probes_trace(uint lane)
             bool lit;
             float transmission;
             velk_probe_surface(hit, albedo, metal, emission, lit, transmission);
-            uint light_word;
-            uint radiance;
-            uint radiance_dir;
-            vec3 center;
-            bool ask;
-            float radius;
-            velk_probe_hit_words(hit, at, light_word, radiance, radiance_dir, center, radius, ask);
-#ifndef VELK_PROBE_DIRECT_RAYS
-            if (lit && ask && pc.shapes_base != 0xFFFFFFFFu) velk_probe_ask(light_word);
-#endif
-            // As the lighting pass lights a pixel: albedo times each light's N.L and strength, and
-            // its indirect light.
-            vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.x, at, hn, radiance, radiance_dir, width, height, across) : vec3(0.0);
-#ifdef VELK_PROBE_DIRECT_RAYS
+            // As the lighting pass lights a pixel: albedo times its direct light, by one shadow
+            // ray to a light, and its indirect light.
+            vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.x, at, hn, width, height, across) : vec3(0.0);
             uint h = velk_direct_hash((probe * VELK_PROBE_RAYS + ray) ^ velk_direct_hash(g.present_counter ^ 0x50524f42u));
             vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h);
-#else
-            vec3 direct = velk_probe_direct(hit, light_word, center, radius, at, hn, -dir, transmission);
-#endif
             // Emission at most the ceiling, its colour kept: a small, very bright surface one ray
             // of four happens to hit would otherwise make the probe a blotch.
             float emission_lum = dot(emission, vec3(0.2126, 0.7152, 0.0722));
             vec3 counted = emission_lum > ceiling ? emission * (ceiling / emission_lum) : emission;
             light = albedo * (direct + indirect) + counted;
             uncapped = dot(albedo * (direct + indirect), vec3(0.2126, 0.7152, 0.0722)) + emission_lum;
-            read_flags = 1u | (lit ? 2u : 0u) | (ask ? 4u : 0u) | (g_probe_source << 8u);
+            read_flags = 1u | (lit ? 2u : 0u) | (g_probe_source << 8u);
             read_t = hit.t;
             read_emission = emission;
             read_direct = albedo * direct;
@@ -808,23 +628,23 @@ void velk_probes_trace(uint lane)
         velk_light.data[r + 12u] = floatBitsToUint(g_probe_top);
         float far_from = g_probe_top_light != 0xFFFFFFFFu ? length(velk_light_at(pc.lights_base + g_probe_top_light).position.xyz - read_at) : 0.0;
         velk_light.data[r + 13u] = floatBitsToUint(far_from);
-        velk_light.data[r + 14u] = g_probe_top_map;
+        velk_light.data[r + 14u] = 0u;
     }
     s_light[lane] = light;
     s_dir[lane] = dir;
     s_uncapped[lane] = uncapped;
     velk_walk_counts_add(live ? 1u : 0u);
-    // The deepest the walk's stack got, for the log (light pool header 101): the group's deepest,
-    // written once.
+    // The deepest the walk's stack got, for the log (VELK_PROBE_COUNT_DEEPEST_PROBES): the group's
+    // deepest, written once.
     if (velk_ray_deepest > 0) atomicMax(s_deepest, uint(velk_ray_deepest));
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_WALK_DROPPED], velk_ray_dropped);
     }
     memoryBarrierShared();
     barrier();
-    velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_PROBES);
+    velk_walk_counts_flush(lane, VELK_PROBE_COUNT_WALK_PROBES);
     if (lane == 0u && pc.shapes_base != 0xFFFFFFFFu && s_deepest > 0u) {
-        atomicMax(velk_light.data[pc.shapes_base + VELK_POOL_DEEPEST_PROBES], s_deepest);
+        atomicMax(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_DEEPEST_PROBES], s_deepest);
     }
     if (!live || ray != 0u) return;
 
@@ -919,7 +739,7 @@ void velk_probes_trace(uint lane)
         }
 #ifdef VELK_PROBE_PRIOR_COUNTS
         if (pc.shapes_base != 0xFFFFFFFFu) {
-            uint sum = pc.shapes_base + VELK_POOL_SUM_PROBE_PRIOR;
+            uint sum = pc.shapes_base + VELK_PROBE_COUNT_PROBE_PRIOR;
             if (fresh) {
                 uint key;
                 uint check;
@@ -1123,15 +943,15 @@ bool velk_reflect_screen(uint base, uint lit, vec3 o, vec3 dir, uint width, uint
 // block of pixels, a group 8 by 4 blocks, and each frame one pixel of each block, the next of
 // the four the next frame. A lit pixel smoother than VELK_REFLECT_CUTOFF sends a ray along its
 // reflection, the mirror one below VELK_REFLECT_SHARP, else one of its GGX lobe. What the ray
-// hits is lit as a probe's ray finds it (velk_probe_surface, velk_probe_direct,
+// hits is lit as a probe's ray finds it (velk_probe_surface, velk_probe_direct_sampled,
 // velk_probe_hit_indirect), and its metal reflects the environment; a miss is the environment,
 // as sharp as the reflection is. The screen answers first where it can (velk_reflect_screen),
 // with last frame's lit image. Into the samples image (pc.extras.x), a texel a block, every one
 // written each frame: the light, and how far the ray went, -1 for a miss, 0 for no reflection.
 // pc.extras.y is the G-buffer's size (x low, y high), z its positions, w its normals, pc.more.x
 // its material parameters, y the depth pyramid's word in its arena and z last frame's lit image (y
-// 0xFFFFFFFF for no screen). Returns what it did, for the log (VELK_POOL_SUM_REFLECT and
-// VELK_POOL_SUM_REFLECT_SCREEN): bit 0 a block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05
+// 0xFFFFFFFF for no screen). Returns what it did, for the log (VELK_PROBE_COUNT_REFLECT and
+// VELK_PROBE_COUNT_REFLECT_SCREEN): bit 0 a block, 1 a ray, 2 a mirror's, 3 one of roughness 0.05
 // to 0.15, 4 from a surface 5 to 20 away, 5 from one further, 6 one the screen answered.
 uint velk_reflect_trace(uint lane)
 {
@@ -1184,21 +1004,9 @@ uint velk_reflect_trace(uint lane)
         bool lit;
         float transmission;
         velk_probe_surface(hit, albedo, metal, emission, lit, transmission);
-        uint light_word;
-        uint radiance;
-        uint radiance_dir;
-        vec3 center;
-        bool ask;
-        float radius;
-        velk_probe_hit_words(hit, at, light_word, radiance, radiance_dir, center, radius, ask);
-        vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.w, at, hn, radiance, radiance_dir, width, height, across) : vec3(0.0);
-#ifdef VELK_PROBE_DIRECT_RAYS
+        vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.w, at, hn, width, height, across) : vec3(0.0);
         uint h = velk_direct_hash((uint(pixel.y) * width + uint(pixel.x)) ^ velk_direct_hash(g.present_counter ^ 0x5245464cu));
         vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h);
-#else
-        if (lit && ask && pc.shapes_base != 0xFFFFFFFFu) velk_probe_ask(light_word);
-        vec3 direct = velk_probe_direct(hit, light_word, center, radius, at, hn, -dir, transmission);
-#endif
         // Its metal: what it mirrors of the environment, half blurred, its own roughness not known.
         light = albedo * (direct + indirect)
               + emission
@@ -1234,12 +1042,12 @@ void main()
     memoryBarrierShared();
     barrier();
     if (lane < 7u && pc.shapes_base != 0xFFFFFFFFu && s_reflect[lane] != 0u) {
-        uint word = lane < 6u ? VELK_POOL_SUM_REFLECT + lane : VELK_POOL_SUM_REFLECT_SCREEN;
+        uint word = lane < 6u ? VELK_PROBE_COUNT_REFLECT + lane : VELK_PROBE_COUNT_REFLECT_SCREEN;
         atomicAdd(velk_light.data[pc.shapes_base + word], s_reflect[lane]);
     }
-    velk_walk_counts_flush(lane, VELK_POOL_SUM_WALK_REFLECT);
+    velk_walk_counts_flush(lane, VELK_PROBE_COUNT_WALK_REFLECT);
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
-        atomicAdd(velk_light.data[pc.shapes_base + VELK_POOL_WALK_DROPPED], velk_ray_dropped);
+        atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_WALK_DROPPED], velk_ray_dropped);
     }
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {

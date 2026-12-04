@@ -1,4 +1,4 @@
-// VELK_DIRECT_RAYS=1 (debug): direct light from one shadow ray per 4x4 pixel block, filtered
+// The direct light from one shadow ray per 4x4 pixel block, filtered
 // (direct_rays.glsl, direct_filter.glsl) and read by the lighting, for shaders built on the
 // deferred prelude after VELK_LIGHT_POOL_GLSL. Its words in the light arena
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,

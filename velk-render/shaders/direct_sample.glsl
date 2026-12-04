@@ -1,4 +1,4 @@
-// VELK_DIRECT_RAYS=1 (debug): sampling a surface's direct light with one shadow ray, as the
+// Sampling a surface's direct light with one shadow ray, as the
 // screen's blocks (direct_rays.glsl) and the probes' and reflections' hits
 // (light_probes_main.glsl) take it, for shaders after VELK_LIGHT_POOL_GLSL. Each takes its
 // surface's lights (velk_light_slots_at), weighs each by what it brings the surface unshadowed in

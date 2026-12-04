@@ -161,7 +161,7 @@ add_library(velk_render SHARED
     src/path/forward_path.cpp
     src/path/deferred_path.h
     src/path/deferred_path.cpp
-    src/path/deferred_light_maps.cpp
+    src/path/light_logs.h
     src/path/deferred_gbuffer.h
     src/path/material_pipeline.h
     src/path/post_process.h
@@ -208,7 +208,6 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/direct_light.glsl
     shaders/direct_rays.glsl
     shaders/direct_sample.glsl
-    shaders/fragment_triangle.glsl
     shaders/gpu_check.glsl
     shaders/instance_cluster_fill.glsl
     shaders/instance_cluster_runs.glsl
@@ -232,45 +231,15 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/instance_tiny_unpack.glsl
     shaders/intersect.glsl
     shaders/lbvh.glsl
-    shaders/light_add.glsl
     shaders/light_area.glsl
-    shaders/light_blocker_codes.glsl
-    shaders/light_carry.glsl
-    shaders/light_changes_main.glsl
-    shaders/light_claim.glsl
-    shaders/light_claim_blended.glsl
-    shaders/light_claim_main.glsl
-    shaders/light_cull_main.glsl
-    shaders/light_map_face.glsl
-    shaders/light_map_fragment.glsl
-    shaders/light_map_read.glsl
-    shaders/light_map_vertex.glsl
     shaders/light_eval.glsl
     shaders/light_grid.glsl
     shaders/light_grid_only.glsl
-    shaders/light_list.glsl
-    shaders/light_mark.glsl
-    shaders/light_node_reset.glsl
-    shaders/light_node_snapshot.glsl
-    shaders/light_one_values.glsl
-    shaders/light_piece_grid.glsl
-    shaders/light_piece_way.glsl
-    shaders/light_pieces.glsl
-    shaders/light_point_lists.glsl
     shaders/light_pool_defs.glsl
-    shaders/light_pool_pages.glsl
-    shaders/light_pool_points.glsl
     shaders/light_probes_filter.glsl
     shaders/light_probes_main.glsl
     shaders/light_ray.glsl
-    shaders/light_read_body.glsl
-    shaders/light_search.glsl
     shaders/light_slots.glsl
-    shaders/light_sweep.glsl
-    shaders/light_tables.glsl
-    shaders/light_trace_args.glsl
-    shaders/light_trace_common.glsl
-    shaders/light_trace_main.glsl
     shaders/lod_select.glsl
     shaders/lod_take.glsl
     shaders/occlusion.glsl
@@ -289,12 +258,6 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/rt_compute_prelude.glsl
     shaders/rt_pbr_shade.glsl
     shaders/rt_reference_main.glsl
-    shaders/shadow_apply.glsl
-    shaders/shadow_pack.glsl
-    shaders/shadow_rays.glsl
-    shaders/shadow_soft.glsl
-    shaders/shadow_soften.glsl
-    shaders/shadow_tiles.glsl
     shaders/sort.glsl
     shaders/surface.glsl
     shaders/surface_light.glsl

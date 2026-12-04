@@ -176,8 +176,6 @@ constexpr NamedView kViews[] = {
      "the quads the cut chose in their colour, everything else grey"},
     {velk::DebugView::Record, "record", "record",
      "a colour per kept cut record what is drawn is from, white for none"},
-    {velk::DebugView::Light, "light", "light points",
-     "a colour per point of light, blended as pixels read them, darker for a record's own points; flat: one value; quads by light node; magenta not traced yet; cyan stale since a change; green an exact coarse cell, finer points not traced; yellow a cell whose corners are not known yet; grey none"},
 };
 constexpr size_t kViewCount = sizeof(kViews) / sizeof(kViews[0]);
 
@@ -604,7 +602,7 @@ int main(int argc, char* argv[])
             double peak_cull_mb = 0.0;
             char peak_at[64] = "";
 
-            // Whether the renderer logs VELK_LIGHT_READ's pixels and the light counts every frame.
+            // Whether the renderer logs VELK_LIGHT_READ's pixels every frame.
             const bool light_read = std::getenv("VELK_LIGHT_READ") != nullptr;
             // One frame of the run. False when the window closed.
             const auto frame = [&]() {
@@ -852,8 +850,8 @@ int main(int argc, char* argv[])
                 bool have_first = false;
                 for (long f = 0; f < settle_from + settle_frames; ++f) {
                     inspect::place_movers(built, f);
-                    // With VELK_LIGHT_READ, the frame's bounds in the log, so that the renderer's
-                    // `light submit` line between them names the frame it records for frame f.
+                    // With VELK_LIGHT_READ, the frame's bounds in the log, around the renderer's
+                    // `light read` lines for frame f.
                     if (light_read) VELK_LOG(I, "inspect: %s frame %ld begin", name, f);
                     if (!frame()) return 1;
                     if (light_read) VELK_LOG(I, "inspect: %s frame %ld end", name, f);
