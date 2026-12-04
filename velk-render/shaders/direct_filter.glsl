@@ -23,13 +23,102 @@ const float kNearPixels = 2.0;
 const float kClampSamples = 3.0;
 const float kClampSigma = 1.0;
 
-// A sample's weight at `q` for the pixel at `coord`: 1 without a history.
-float velk_direct_near(ivec2 q, ivec2 coord, bool history)
+// A sample's weight at `q` for the pixel at `coord`, a Gaussian of `sigma` pixels: 1 without a
+// history.
+float velk_direct_near(ivec2 q, ivec2 coord, bool history, float sigma)
 {
     if (!history) return 1.0;
     vec2 d = vec2(q - coord);
-    return exp(-dot(d, d) / (2.0 * kNearPixels * kNearPixels));
+    return exp(-dot(d, d) / (2.0 * sigma * sigma));
 }
+
+// Whether a receiver at `pq` facing `nq` is on a surface like the pixel's at `p` facing `N`,
+// `dist` from the camera: facing within about 45°, on its plane.
+bool velk_direct_alike(vec3 nq, vec3 pq, vec3 N, vec3 p, float dist)
+{
+    return !(dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist);
+}
+
+#ifdef VELK_DIRECT_SIZED
+// With a sized light in view (DeferredPath sets it): where a penumbra is wider than a block, the
+// gather reaches across it. Its half width comes from the blocks' penumbra words
+// (velk_direct_penumbra): the widest of those near the pixel, and of a ring of taps at 4 and 8
+// blocks, that reaches the pixel from a receiver on a surface like its own. Then kWideTaps more
+// blocks spread over that reach, weighed with a Gaussian of half of it.
+const uint kWideTaps = 16u;
+const ivec2 kPenumbraRing[12] = ivec2[12](ivec2(4, 0), ivec2(2, 3), ivec2(-2, 3), ivec2(-4, 0), ivec2(-2, -3), ivec2(2, -3),
+                                          ivec2(7, 4), ivec2(0, 8), ivec2(-7, 4), ivec2(-7, -4), ivec2(0, -8), ivec2(7, -4));
+
+// The block `b`, or the one beside it toward `own` when `b` does not trace this frame.
+ivec2 velk_direct_tracing_block(ivec2 b, ivec2 own)
+{
+    if (!velk_direct_block_active(uvec2(b))) b.x += b.x > own.x ? -1 : 1;
+    return b;
+}
+
+// The penumbra half width block `b` says for the pixel at `coord`: its word, where the block traced
+// this frame, sampled and had a light blocked (0 for a sharp shadow), its receiver is within that
+// half width and a block of the pixel and on a surface like the pixel's; else -1, no evidence.
+float velk_direct_penumbra_at(ivec2 b, uvec2 blocks, ivec2 coord, vec3 p, vec3 N, float dist)
+{
+    if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y) || !velk_direct_block_active(uvec2(b))) return -1.0;
+    uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+    if ((velk_light.data[word + 2u] & VELK_DIRECT_SAMPLED) == 0u) return -1.0;
+    float r = uintBitsToFloat(velk_light.data[word + 3u]);
+    if (!(r >= 0.0)) return -1.0;
+    ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), pc.width, pc.height);
+    if (length(vec2(q - coord)) > r + float(VELK_DIRECT_BLOCK_PIXELS)) return -1.0;
+    vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
+    vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+    return velk_direct_alike(nq, pq, N, p, dist) ? r : -1.0;
+}
+
+// Adds the wide taps over `wide` pixels around `coord` to the sums, those outside the `reach`
+// blocks around `own` the near gather took: the diffuse light and the highlights alike, or with
+// `fallback` only the highlights of the blocks alike for diffuse light. Returns the taps taken.
+uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, vec3 N, float dist, float roughness, float f0,
+                      bool before, float sigma, float wide, bool fallback, inout vec3 diffuse_sum, inout float diffuse_weight,
+                      inout float diffuse_count, inout vec3 diffuse_squares, inout vec3 specular_sum, inout float specular_weight,
+                      inout float specular_count, inout vec3 specular_squares)
+{
+    uint taken = 0u;
+    // Turned for each pixel and frame, spread evenly over the disc.
+    uint h = velk_direct_hash((uint(coord.y) * pc.width + uint(coord.x)) ^ velk_direct_hash(VELK_GLOBALS.present_counter));
+    float turn = float(h & 0xFFFFu) * (6.2831853 / 65536.0);
+    for (uint i = 0u; i < kWideTaps; ++i) {
+        float a = turn + float(i) * 2.3999632;
+        vec2 at = vec2(coord) + vec2(cos(a), sin(a)) * (wide * sqrt((float(i) + 0.5) / float(kWideTaps)));
+        ivec2 b = velk_direct_tracing_block(ivec2(floor(at / float(VELK_DIRECT_BLOCK_PIXELS))), own);
+        if (all(lessThanEqual(abs(b - own), ivec2(reach)))) continue;
+        if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
+        uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+        uint flags = velk_light.data[word + 2u];
+        if ((flags & VELK_DIRECT_SAMPLED) == 0u) continue;
+        ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), pc.width, pc.height);
+        vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
+        vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+        if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
+        float w = velk_direct_near(q, coord, before, sigma);
+        if (!fallback) {
+            vec3 d = velk_rgb9e5(velk_light.data[word]);
+            diffuse_sum += w * d;
+            diffuse_weight += w;
+            diffuse_count += 1.0;
+            diffuse_squares += w * d * d;
+        }
+        if (fallback || (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
+                         && abs(velk_direct_block_f0(flags) - f0) < 0.05)) {
+            vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
+            specular_sum += w * s;
+            specular_weight += w;
+            specular_count += 1.0;
+            specular_squares += w * s * s;
+        }
+        ++taken;
+    }
+    return taken;
+}
+#endif
 
 #ifdef VELK_DIRECT_TRACE
 #velk_include VELK_ARENA_DEBUG_GLSL
@@ -208,6 +297,34 @@ void velk_direct_filter_pixel(ivec2 coord)
     float specular_weight = 0.0;
     vec3 diffuse_squares = vec3(0.0);
     vec3 specular_squares = vec3(0.0);
+    float sigma = kNearPixels;
+#ifdef VELK_DIRECT_SIZED
+    // The penumbra's half width at the pixel: the widest that reaches it, from the blocks near and
+    // the ring.
+    float near_wide = -1.0;
+    for (int dy = -reach; dy <= reach; ++dy) {
+        for (int dx = -reach; dx <= reach; ++dx) {
+            near_wide = max(near_wide, velk_direct_penumbra_at(own + ivec2(dx, dy), blocks, coord, p, N, dist));
+        }
+    }
+    float ring_wide = -1.0;
+    for (uint k = 0u; k < 12u; ++k) {
+        ring_wide = max(ring_wide, velk_direct_penumbra_at(velk_direct_tracing_block(own + kPenumbraRing[k], own), blocks, coord, p, N, dist));
+    }
+    float wide = max(near_wide, ring_wide);
+#ifdef VELK_DIRECT_TRACE
+    // Where the half width came from: 0 nowhere, 1 the blocks near, 2 the ring; this frame's parity
+    // from bit 4.
+    velk_trace_float(170u, wide);
+    velk_trace_float(171u, velk_direct_penumbra_at(own, blocks, coord, p, N, dist));
+    velk_trace_put(172u, (wide < 0.0 ? 0u : near_wide >= ring_wide ? 1u : 2u) | ((g.present_counter & 1u) << 4u));
+#endif
+    wide = max(wide, 0.0);
+    wide = min(wide, VELK_DIRECT_PENUMBRA_PIXELS);
+    bool widens = wide > float(VELK_DIRECT_BLOCK_PIXELS);
+    if (widens) sigma = max(kNearPixels, 0.5 * wide);
+    uint wide_taken = 0u;
+#endif
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
@@ -242,8 +359,8 @@ void velk_direct_filter_pixel(ivec2 coord)
             velk_trace_put(at_block + 1u, uint(q.x) | (uint(q.y) << 16u));
             velk_trace_float(at_block + 4u, dot(nq, N));
 #endif
-            if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
-            float w = velk_direct_near(q, coord, before);
+            if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
+            float w = velk_direct_near(q, coord, before, sigma);
             vec3 d = velk_rgb9e5(velk_light.data[word]);
             diffuse_sum += w * d;
             diffuse_weight += w;
@@ -259,7 +376,18 @@ void velk_direct_filter_pixel(ivec2 coord)
             }
         }
     }
+#ifdef VELK_DIRECT_SIZED
+    if (widens) {
+        wide_taken = velk_direct_wide(coord, own, reach, blocks, p, N, dist, roughness, f0, before, sigma, wide, false, diffuse_sum,
+                                      diffuse_weight, diffuse_count, diffuse_squares, specular_sum, specular_weight,
+                                      specular_count, specular_squares);
+    }
+#endif
 #ifdef VELK_DIRECT_TRACE
+#ifdef VELK_DIRECT_SIZED
+    velk_trace_float(168u, wide);
+    velk_trace_put(169u, wide_taken);
+#endif
     velk_trace_put(23u, uint(reach));
     velk_trace_float(24u, diffuse_count);
     velk_trace_float(25u, specular_count);
@@ -285,8 +413,8 @@ void velk_direct_filter_pixel(ivec2 coord)
                 ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
                 vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
                 vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
-                if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
-                float w = velk_direct_near(q, coord, before);
+                if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
+                float w = velk_direct_near(q, coord, before, sigma);
                 vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
                 specular_sum += w * s;
                 specular_weight += w;
@@ -294,6 +422,13 @@ void velk_direct_filter_pixel(ivec2 coord)
                 specular_squares += w * s * s;
             }
         }
+#ifdef VELK_DIRECT_SIZED
+        if (widens) {
+            velk_direct_wide(coord, own, reach, blocks, p, N, dist, roughness, f0, before, sigma, wide, true, diffuse_sum,
+                             diffuse_weight, diffuse_count, diffuse_squares, specular_sum, specular_weight, specular_count,
+                             specular_squares);
+        }
+#endif
     }
 
     // The history within the samples' weighted mean and spread, where there are enough of them.

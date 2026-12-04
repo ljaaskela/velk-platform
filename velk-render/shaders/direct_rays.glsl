@@ -16,7 +16,8 @@
 // time the block traces (velk_light_sample_way: the centre of a light of no size), and a march on
 // screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
 // pc.spare0: the sum of those lights' diffuse light and highlight there, as far as each gets
-// through, the picked one's over its chance. pc.spare6 is the
+// through, the picked one's over its chance, and the half width of the penumbra the blocked ones
+// cast there (velk_direct_penumbra). pc.spare6 is the
 // specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it did:
 // pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words below.
 
@@ -68,6 +69,9 @@ void main()
     vec3 diffuse_out = vec3(0.0);
     vec3 specular_out = vec3(0.0);
     uint flags = 0u;
+    // The penumbra's half width over the blocked lights, each weighed by what it brings unshadowed.
+    float penumbra_sum = 0.0;
+    float penumbra_weight = 0.0;
     if (inside && pc.light_count != 0u) {
         uint h = velk_direct_block_hash(block, blocks.x);
         ivec2 coord = velk_direct_receiver(block, h, width, height);
@@ -151,6 +155,10 @@ void main()
                     vec3 way = velk_light_sample_way(light, p, velk_light_xi(place, i, sample_index), to_light);
                     bool hit = velk_points_blocked(p, nrm, lift, two_sided, way, to_light) > 0.0;
                     by_ray = by_ray || hit;
+                    // The ray's blocker gives the penumbra; one the march finds is within its reach
+                    // on screen of the receiver, a sharp shadow.
+                    float penumbra = hit ? velk_direct_penumbra(light.params.w, light.flags.x == 0u, p, velk_ray_blocker_t, to_light)
+                                         : 0.0;
                     if (!hit) {
                         // On screen right in front of it, toward the same place.
                         vec3 facing = dot(nrm, nrm) > 0.0 && two_sided && dot(nrm, way) < 0.0 ? -nrm : nrm;
@@ -158,6 +166,10 @@ void main()
                         by_contact = by_contact || hit;
                     }
                     if (hit) {
+                        // Its weight, negated once it was taken (above).
+                        float brings = abs(weights[chosen[c]]);
+                        penumbra_sum += brings * penumbra;
+                        penumbra_weight += brings;
                         ++blocked;
                         continue;
                     }
@@ -178,6 +190,7 @@ void main()
         velk_light.data[word] = velk_pack_rgb9e5(diffuse_out);
         velk_light.data[word + 1u] = velk_pack_rgb9e5(specular_out);
         velk_light.data[word + 2u] = flags;
+        velk_light.data[word + 3u] = floatBitsToUint(penumbra_weight > 0.0 ? penumbra_sum / penumbra_weight : -1.0);
     }
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_direct_add(VELK_DIRECT_BLOCKS, inside ? 1u : 0u);

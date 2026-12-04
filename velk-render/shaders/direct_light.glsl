@@ -5,7 +5,9 @@
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,
 // the diffuse light and the highlight its sampled light brings its receiver over the chance it
 // was picked with (RGB9E5), then whether it sampled one (VELK_DIRECT_SAMPLED) with its receiver's
-// roughness and F0's luminance (velk_direct_block_flags); then two histories, this frame's and the
+// roughness and F0's luminance (velk_direct_block_flags), then the half width of the penumbra its
+// blocked lights cast at its receiver, in pixels (a float, -1 for none blocked; velk_direct_penumbra);
+// then two histories, this frame's and the
 // last frame's, swapped each frame, of VELK_DIRECT_PIXEL_WORDS words a pixel, row by row: its
 // diffuse light and highlight (RGB9E5), its surface's distance from the camera (a float, 0 for no
 // surface), and its normal, its age and whether it has an estimate (velk_direct_surface).
@@ -15,7 +17,9 @@
 // A block's side in pixels: one receiver each, ceil(width / it) by ceil(height / it) blocks
 // (DeferredPath's kDirectBlockPixels, the same).
 #define VELK_DIRECT_BLOCK_PIXELS 2u
-#define VELK_DIRECT_BLOCK_WORDS 3u
+#define VELK_DIRECT_BLOCK_WORDS 4u
+// The widest a penumbra's half width counts on screen, in pixels: as far as the filter reaches.
+#define VELK_DIRECT_PENUMBRA_PIXELS 16.0
 #define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
 // What kept a sample's light from its receiver, for the trace: the ray through the scene, or the
@@ -83,6 +87,24 @@ bool velk_direct_contact(vec3 p, vec3 n, vec3 way, float reach, float lift, floa
         if (dq < ds && ds - dq < thickness) return true;
     }
     return false;
+}
+
+// The half width in pixels at `p` of the penumbra a blocker `blocker` along the way to a light of
+// `size` (Light.params.w), `to_light` away, casts: 0 for a light of no size or a blocker of no
+// distance. A blocker next to a local light gives a wide one, not an endless one. The filter
+// reaches at most VELK_DIRECT_PENUMBRA_PIXELS of it.
+float velk_direct_penumbra(float size, bool directional, vec3 p, float blocker, float to_light)
+{
+    if (size <= 0.0 || blocker <= 0.0) return 0.0;
+    float world = directional ? blocker * tan(min(size, 0.5))
+                              : size * blocker / max(to_light - blocker, 0.01 * to_light);
+    // Pixels a unit spans at `p`: by its clip w, its depth in a perspective view and 1 in an
+    // orthographic one.
+    GlobalData g = VELK_GLOBALS;
+    mat4 vp = g.view_projection;
+    float pixels_per_unit = length(vec3(vp[0][1], vp[1][1], vp[2][1])) * g.viewport.y * 0.5;
+    float w = (vp * vec4(p, 1.0)).w;
+    return world * pixels_per_unit / max(w, 1e-6);
 }
 
 // A block's flags word: sampled, with its receiver's roughness and F0's luminance, 8 bits each.

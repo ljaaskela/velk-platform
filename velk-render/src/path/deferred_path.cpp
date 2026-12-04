@@ -339,7 +339,7 @@ bool no_indirect_stand_in()
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
 constexpr uint32_t kDirectBlockPixels = 2;
-constexpr uint32_t kDirectBlockWords = 3;
+constexpr uint32_t kDirectBlockWords = 4;
 constexpr uint32_t kDirectPixelWords = 4;
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
 // two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
@@ -2466,17 +2466,21 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
         // Whether the history was held within its samples' range: too few samples, held and inside
         // it, held and moved into it.
         static const char* const kClamp[4] = {"off", "in", "?", "moved"};
+        // Where the penumbra's half width came from (direct_filter.glsl).
+        static const char* const kPenumbraFrom[4] = {"nowhere", "near", "ring", "?"};
         char line[4096];
         int n = std::snprintf(line, sizeof(line),
                               "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
                               "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
-                              "clamp D %s S %s | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | blocks",
+                              "clamp D %s S %s | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
+                              "penumbra %.2f px (found %.2f from %s, own block %.2f, parity %u) wide taps %u | blocks",
                               k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
                               kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
                               f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32),
                               kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], f(33), f(34),
-                              f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u);
+                              f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u, f(168), f(170), kPenumbraFrom[w[172] & 3u], f(171), (w[172] >> 4) & 1u,
+                              w[169]);
         const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
         for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {
             const uint32_t* e = w + 42 + b * 5;
@@ -2518,8 +2522,11 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     constexpr uint64_t kDirectFilterTag = 0x4449'5245'4354'4601ULL;
     // The rays evaluate the lights as the lighting does: area lights in closed form when there are any.
     bool has_area_light = false;
+    // A light with a size casts penumbras the filter reaches across (direct_filter.glsl).
+    bool has_sized_light = false;
     for (const auto& l : render_view.lights) {
         has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
+        has_sized_light = has_sized_light || l.params[3] > 0.f;
     }
     auto pipeline = counts ? compose_deferred_compute_pipeline(ctx, string_view("#define VELK_DIRECT_RAY_COUNTS\n"),
                                                                kDirectRaysTag ^ 0x434e'5400'0000'0000ULL, has_area_light, 5u,
@@ -2528,8 +2535,9 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     string filter_defines;
     if (tracing) filter_defines.append(string_view("#define VELK_DIRECT_TRACE\n"));
     if (counts) filter_defines.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
+    if (has_sized_light) filter_defines.append(string_view("#define VELK_DIRECT_SIZED\n"));
     const uint64_t filter_tag = kDirectFilterTag ^ (tracing ? 0x5452'4143'4500'0000ULL : 0ULL)
-                              ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL);
+                              ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL) ^ (has_sized_light ? 0x0000'5349'5a00'0000ULL : 0ULL);
     auto filter_pipeline = filter_defines.empty()
                              ? compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u)
                              : compose_deferred_compute_pipeline(ctx, string_view(filter_defines), filter_tag, false, 5u,

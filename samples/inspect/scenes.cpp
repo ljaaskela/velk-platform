@@ -739,6 +739,18 @@ void build_soft(SceneBuilder& b)
         {add_mesh(b, build_box(raw(b), {60.f, 60.f, 60.f}, 8, standard(0.75f, 0.75f, 0.75f)), from), from, {150.f, 0.f, 40.f}});
 }
 
+/// A post and a box on a plane under a sun of size 2 and a point light of no size, a cooler one:
+/// the point light's sharp shadows crossing the sun's penumbras.
+void build_mixed_lights(SceneBuilder& b)
+{
+    set_sky(b, "mixed_lights", 0.2f, 0.25f, 0.33f);
+    add_sun(b, {50.f, 30.f, 0.f}, 0.6f, 2.f);
+    add_point(b, {140.f, -150.f, 60.f}, velk::color{0.8f, 0.9f, 1.f, 1.f}, 1.f, 800.f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    add_mesh(b, build_box(raw(b), {12.f, 90.f, 12.f}, 4, standard(0.75f, 0.75f, 0.75f)), {-20.f, 0.f, -40.f});
+    add_mesh(b, build_box(raw(b), {60.f, 60.f, 60.f}, 8, standard(0.75f, 0.75f, 0.75f)), {90.f, 0.f, -90.f});
+}
+
 /// A rock of see-through glass, turned, stretched and set off to one side, on a ground under a
 /// point light and a dim sky: a blended mesh whose clusters rays see, claiming its light from its
 /// first frame.
@@ -1569,6 +1581,9 @@ const velk::vector<SceneSpec>& scenes()
         {"soft", "a row of posts and a box moving through their shadows under a wide sun: soft shadows following a mover",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_soft},
+        {"mixed_lights", "a post and a box under a wide sun and a point light of no size: sharp shadows crossing soft ones",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_mixed_lights},
         {"thin_local", "a fence of thin boards and a thin board moving before it under a sized point light: thin penumbras following a mover",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_thin_local},

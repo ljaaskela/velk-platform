@@ -104,6 +104,8 @@ vec2 velk_light_xi(uint place, uint light, uint n)
 float velk_points_blocked(vec3 p, vec3 n, float lift, bool two_sided, vec3 dir, float dist)
 {
     float t_max = dist < 1e29 ? dist * 0.999 : 1e30;
+    // The walk sets the blocker's distance only on a hit: 0 for none, this ray's alone.
+    velk_ray_blocker_t = 0.0;
     // Facing away, the surface is in its own way. A stand-in for small pieces (`n` of no length)
     // faces every way: its ray starts off it toward the light. One seen from both sides
     // (`two_sided`) is lit on the side the light is on, from that side.
