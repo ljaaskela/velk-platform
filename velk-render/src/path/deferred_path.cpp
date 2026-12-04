@@ -292,8 +292,13 @@ bool no_occlusion_culling() { return env_uint("VELK_NO_OCCLUSION", 1, 1) != 0u; 
 // frame F's in slot F % kDirectRaySlots. The shaders count only with VELK_DIRECT_RAY_COUNTS
 // defined.
 constexpr uint32_t kDirectRaySlots = 8;
-constexpr uint32_t kDirectRaySlotWords = 16;
+constexpr uint32_t kDirectRaySlotWords = 32;
 constexpr uint32_t kDirectRayCounts = 8;
+// In a frame's slot, what became of the lit pixels' histories in the filter, VELK_FILTER_COUNTS
+// words (direct_filter.glsl).
+constexpr uint32_t kDirectRayFilter = 16;
+constexpr uint32_t kDirectRayFilterCounts = 15;
+static_assert(kDirectRayFilter + kDirectRayFilterCounts <= kDirectRaySlotWords, "the filter's counts fit the slot");
 // In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
 // (transparent_lit_main.glsl).
 constexpr uint32_t kDirectRayTransparentRays = 12;
@@ -2481,10 +2486,15 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                                                                kDirectRaysTag ^ 0x434e'5400'0000'0000ULL, has_area_light, 5u,
                                                                direct_rays_main_src)
                            : compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u);
-    auto filter_pipeline = tracing ? compose_deferred_compute_pipeline(ctx, string_view("#define VELK_DIRECT_TRACE\n"),
-                                                                       kDirectFilterTag ^ 0x5452'4143'4500'0000ULL, false, 5u,
-                                                                       direct_filter_main_src)
-                                   : compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u);
+    string filter_defines;
+    if (tracing) filter_defines.append(string_view("#define VELK_DIRECT_TRACE\n"));
+    if (counts) filter_defines.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
+    const uint64_t filter_tag = kDirectFilterTag ^ (tracing ? 0x5452'4143'4500'0000ULL : 0ULL)
+                              ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL);
+    auto filter_pipeline = filter_defines.empty()
+                             ? compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u)
+                             : compose_deferred_compute_pipeline(ctx, string_view(filter_defines), filter_tag, false, 5u,
+                                                                 direct_filter_main_src);
     if (!pipeline || !filter_pipeline) return;
 
     const uint32_t width = vs.gbuffer_size.x;
@@ -2510,6 +2520,13 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                          w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
                          w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentRays + 1] * 16u,
                          w[kDirectRayStandIns] * 16u, w[kDirectRayStandIns + 1] * 16u);
+                const uint32_t* f = w + kDirectRayFilter;
+                VELK_LOG(I,
+                         "direct filter: frame %llu, lit pixels %u: no last frame %u, off screen then %u, no estimate there %u, "
+                         "another distance %u, another facing %u, history kept %u (of them no sample alike %u, samples "
+                         "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8: %u); no history and no sample %u",
+                         static_cast<unsigned long long>(vs.direct_ray_frame[slot]), f[0], f[1], f[2], f[3], f[4], f[5], f[6],
+                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[8]);
             }
             if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
         }
@@ -2592,6 +2609,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     DeferredComputePushC fpc = pc;
     fpc.spare1 = history_word;
     fpc.mode = last_word;
+    fpc.spare5 = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) + kDirectRayFilter : kLightNone;
     if (tracing) {
         fpc.spare3 = static_cast<uint32_t>(
             (vs.direct_trace_words.offset() + uint64_t(slot) * kDirectTracePixels * kDirectTraceWords * sizeof(uint32_t)) / sizeof(uint32_t));

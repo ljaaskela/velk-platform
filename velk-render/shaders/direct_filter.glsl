@@ -48,11 +48,55 @@ void velk_trace_vec3(uint word, vec3 value)
 }
 #endif
 
+#ifdef VELK_DIRECT_RAY_COUNTS
+#ifndef VELK_DIRECT_TRACE
+#velk_include VELK_ARENA_DEBUG_GLSL
+#endif
+// VELK_DIRECT_RAY_COUNTS=1 (debug): what became of each lit pixel's history, summed into the
+// frame's counts from pc.spare5 in the debug arena (DeferredPath::emit_direct_rays_pass logs them).
+#define VELK_FILTER_LIT 0u           // lit pixels
+#define VELK_FILTER_NO_LAST 1u       // no last frame to read
+#define VELK_FILTER_OFF_SCREEN 2u    // the place was off screen last frame
+#define VELK_FILTER_NOT_ESTIMATE 3u  // the pixel there had no estimate
+#define VELK_FILTER_DEPTH 4u         // there, but at another distance
+#define VELK_FILTER_NORMAL 5u        // at the distance, but facing another way
+#define VELK_FILTER_KEPT 6u          // its history kept
+#define VELK_FILTER_KEPT_NONE 7u     // kept, with no sample alike this frame
+#define VELK_FILTER_NOTHING 8u       // no history and no sample alike
+#define VELK_FILTER_AGE 9u           // kept, by the age it had: 1, 2, 3 to 4, 5 to 7, 8: five words
+#define VELK_FILTER_SAMPLES 14u      // the samples alike the kept pixels took, summed
+#define VELK_FILTER_COUNTS 15u
+
+shared uint s_filter_counts[VELK_FILTER_COUNTS];
+
+void velk_filter_add(uint word, uint value)
+{
+    if (value != 0u) atomicAdd(s_filter_counts[word], value);
+}
+#endif
+
+void velk_direct_filter_pixel(ivec2 coord);
+
 void main()
+{
+#ifdef VELK_DIRECT_RAY_COUNTS
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < VELK_FILTER_COUNTS) s_filter_counts[lane] = 0u;
+    barrier();
+#endif
+    velk_direct_filter_pixel(ivec2(gl_GlobalInvocationID.xy));
+#ifdef VELK_DIRECT_RAY_COUNTS
+    barrier();
+    if (lane < VELK_FILTER_COUNTS && s_filter_counts[lane] != 0u && pc.spare5 != VELK_LIGHT_NONE) {
+        atomicAdd(velk_debug.data[pc.spare5 + lane], s_filter_counts[lane]);
+    }
+#endif
+}
+
+void velk_direct_filter_pixel(ivec2 coord)
 {
     uint width = pc.width;
     uint height = pc.height;
-    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= int(width) || coord.y >= int(height)) return;
     uint out_word = pc.spare1 + (uint(coord.y) * width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
 
@@ -97,6 +141,10 @@ void main()
     vec3 before_specular = vec3(0.0);
     bool before = false;
     uint age = 0u;
+#ifdef VELK_DIRECT_RAY_COUNTS
+    velk_filter_add(VELK_FILTER_LIT, 1u);
+    uint fate = pc.mode != VELK_LIGHT_NONE ? VELK_FILTER_OFF_SCREEN : VELK_FILTER_NO_LAST;
+#endif
     if (pc.mode != VELK_LIGHT_NONE) {
         vec3 then_p = p + g.cam_moved;
         vec4 clip = g.prev_view_projection * vec4(then_p, 1.0);
@@ -106,6 +154,12 @@ void main()
                 uint was = pc.mode + (uint(at.y) * width + uint(at.x)) * VELK_DIRECT_PIXEL_WORDS;
                 uint surface = velk_light.data[was + 3u];
                 float then_dist = uintBitsToFloat(velk_light.data[was + 2u]);
+#ifdef VELK_DIRECT_RAY_COUNTS
+                fate = !velk_direct_estimated(surface) ? VELK_FILTER_NOT_ESTIMATE
+                     : !(then_dist > 0.0 && abs(then_dist - length(then_p)) < 0.05 * then_dist) ? VELK_FILTER_DEPTH
+                     : !(dot(velk_direct_normal(surface), N) > 0.9) ? VELK_FILTER_NORMAL
+                     : VELK_FILTER_KEPT;
+#endif
 #ifdef VELK_DIRECT_TRACE
                 velk_trace_put(10u, 2u);
                 velk_trace_float(11u, at.x);
@@ -219,6 +273,16 @@ void main()
             }
         }
     }
+#ifdef VELK_DIRECT_RAY_COUNTS
+    velk_filter_add(fate, 1u);
+    if (before) {
+        velk_filter_add(VELK_FILTER_AGE + (age <= 2u ? max(age, 1u) - 1u : age <= 4u ? 2u : age <= 7u ? 3u : 4u), 1u);
+        velk_filter_add(VELK_FILTER_SAMPLES, uint(diffuse_count));
+        if (diffuse_count == 0.0) velk_filter_add(VELK_FILTER_KEPT_NONE, 1u);
+    } else if (diffuse_count == 0.0) {
+        velk_filter_add(VELK_FILTER_NOTHING, 1u);
+    }
+#endif
     vec3 diffuse = before_diffuse;
     vec3 highlight = before_specular;
     bool estimate = before;
