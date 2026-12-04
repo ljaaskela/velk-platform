@@ -15,8 +15,7 @@
 // lights. For each a ray from the pixel to the light's centre through the scene, and a march on
 // screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
 // pc.spare0: the sum of those lights' diffuse light and highlight there, as far as each gets
-// through, the picked one's over its chance, and what all its lights would bring it unshadowed.
-// pc.spare6 is the
+// through, the picked one's over its chance. pc.spare6 is the
 // specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it did:
 // pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words below.
 
@@ -67,9 +66,6 @@ void main()
     bool by_contact = false;
     vec3 diffuse_out = vec3(0.0);
     vec3 specular_out = vec3(0.0);
-    // What all the receiver's lights would bring it unshadowed.
-    vec3 diffuse_open = vec3(0.0);
-    vec3 specular_open = vec3(0.0);
     uint flags = 0u;
     if (inside && pc.light_count != 0u) {
         uint h = velk_direct_block_hash(block, blocks.x);
@@ -107,8 +103,6 @@ void main()
                 velk_surface_light(slots[k], 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
                 weights[k] = dot(d + s + area_d + area_s, vec3(0.2126, 0.7152, 0.0722));
                 total += weights[k];
-                diffuse_open += d + area_d;
-                specular_open += s + area_s;
             }
             if (total > 0.0) {
                 receiver = 1u;
@@ -178,8 +172,6 @@ void main()
         velk_light.data[word] = velk_pack_rgb9e5(diffuse_out);
         velk_light.data[word + 1u] = velk_pack_rgb9e5(specular_out);
         velk_light.data[word + 2u] = flags;
-        velk_light.data[word + 3u] = velk_pack_rgb9e5(diffuse_open);
-        velk_light.data[word + 4u] = velk_pack_rgb9e5(specular_open);
     }
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_direct_add(VELK_DIRECT_BLOCKS, inside ? 1u : 0u);

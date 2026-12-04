@@ -23,16 +23,6 @@ const float kNearPixels = 2.0;
 const float kClampSamples = 3.0;
 const float kClampSigma = 1.0;
 
-// The least half width of the clamp's range: of the light the samples' surfaces would have
-// unshadowed (their weighted mean), the share n samples that all agree leave open, 1 / (n + 1),
-// n their effective count, (Σw)² / Σw². A few samples all in shadow, or all lit, do not prove the
-// pixel is.
-vec3 velk_direct_clamp_least(vec3 open_sum, float weight, float weight2)
-{
-    float n = weight * weight / max(weight2, 1e-12);
-    return open_sum / max(weight, 1e-12) / (n + 1.0);
-}
-
 // A sample's weight at `q` for the pixel at `coord`: 1 without a history.
 float velk_direct_near(ivec2 q, ivec2 coord, bool history)
 {
@@ -218,11 +208,6 @@ void velk_direct_filter_pixel(ivec2 coord)
     float specular_weight = 0.0;
     vec3 diffuse_squares = vec3(0.0);
     vec3 specular_squares = vec3(0.0);
-    // The samples' unshadowed light and their squared weights, for the clamp's least width.
-    vec3 diffuse_open = vec3(0.0);
-    vec3 specular_open = vec3(0.0);
-    float diffuse_weight2 = 0.0;
-    float specular_weight2 = 0.0;
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
@@ -264,8 +249,6 @@ void velk_direct_filter_pixel(ivec2 coord)
             diffuse_weight += w;
             diffuse_count += 1.0;
             diffuse_squares += w * d * d;
-            diffuse_open += w * velk_rgb9e5(velk_light.data[word + 3u]);
-            diffuse_weight2 += w * w;
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
                 vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
@@ -273,8 +256,6 @@ void velk_direct_filter_pixel(ivec2 coord)
                 specular_weight += w;
                 specular_count += 1.0;
                 specular_squares += w * s * s;
-                specular_open += w * velk_rgb9e5(velk_light.data[word + 4u]);
-                specular_weight2 += w * w;
             }
         }
     }
@@ -294,8 +275,6 @@ void velk_direct_filter_pixel(ivec2 coord)
         specular_sum = vec3(0.0);
         specular_weight = 0.0;
         specular_squares = vec3(0.0);
-        specular_open = vec3(0.0);
-        specular_weight2 = 0.0;
         for (int dy = -reach; dy <= reach; ++dy) {
             for (int dx = -reach; dx <= reach; ++dx) {
                 ivec2 b = own + ivec2(dx, dy);
@@ -313,8 +292,6 @@ void velk_direct_filter_pixel(ivec2 coord)
                 specular_weight += w;
                 specular_count += 1.0;
                 specular_squares += w * s * s;
-                specular_open += w * velk_rgb9e5(velk_light.data[word + 4u]);
-                specular_weight2 += w * w;
             }
         }
     }
@@ -327,13 +304,11 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (diffuse_clamps) {
         vec3 m = diffuse_sum / diffuse_weight;
         vec3 spread = kClampSigma * sqrt(max(diffuse_squares / diffuse_weight - m * m, vec3(0.0)));
-        spread = max(spread, velk_direct_clamp_least(diffuse_open, diffuse_weight, diffuse_weight2));
         held_diffuse = clamp(before_diffuse, max(m - spread, vec3(0.0)), m + spread);
     }
     if (specular_clamps) {
         vec3 m = specular_sum / specular_weight;
         vec3 spread = kClampSigma * sqrt(max(specular_squares / specular_weight - m * m, vec3(0.0)));
-        spread = max(spread, velk_direct_clamp_least(specular_open, specular_weight, specular_weight2));
         held_specular = clamp(before_specular, max(m - spread, vec3(0.0)), m + spread);
     }
     bool clamped = any(notEqual(held_diffuse, before_diffuse)) || any(notEqual(held_specular, before_specular));
