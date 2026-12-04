@@ -8,6 +8,12 @@
 #velk_include VELK_LIGHT_SLOTS_GLSL
 #velk_include VELK_LIGHT_READ_GLSL
 #velk_include VELK_PROBE_GLSL
+#ifdef VELK_LIGHTING_DIRECT_RAYS
+// VELK_DIRECT_RAYS=1: the probes' cells, the stand-in where the screen probes are not sure, and the
+// counts of how often a cell stood in.
+#velk_include VELK_PROBE_CELL_GLSL
+#velk_include VELK_ARENA_DEBUG_GLSL
+#endif
 #ifdef VELK_LIGHT_MAPS
 #velk_include VELK_LIGHT_MAP_FACE_GLSL
 #velk_include VELK_LIGHT_MAP_READ_GLSL
@@ -125,7 +131,8 @@ void velk_probe_indirect_read(ivec2 coord, vec3 pos, vec3 n, uint at)
 
 // Lights each pixel: each light's diffuse light and highlight, shadowed by the points of light
 // on the cut (pc.spare3 the pool, pc.spare4 and pc.spare2 the pixel ids' word and width,
-// pc.spare5 kLightPixels' bits), unshadowed until they are traced; indirect light from the
+// pc.spare5 kLightPixels' bits; VELK_LIGHTING_DIRECT_RAYS: spare3 VELK_LIGHT_NONE, spare4 the probes'
+// cells, spare2 the direct rays' counts), unshadowed until they are traced; indirect light from the
 // screen probes (velk_probe_indirect), or the environment; reflections from the environment;
 // area lights in closed form; emission. Writes the finished image.
 void main()
@@ -222,7 +229,7 @@ void main()
         // VELK_DIRECT_RAYS=1 (debug): the pixel's diffuse light and highlight as the filter found
         // them (direct_filter.glsl, its history's first word plus one in pc.mode, 0 for none), in
         // place of its lights, what the points keep, the soft shadows and the maps; with no
-        // estimate, its lights unshadowed. The points still give its record's indirect light.
+        // estimate, its lights unshadowed. The points are not read (pc.spare3 is VELK_LIGHT_NONE).
         bool direct_estimate = false;
         vec3 direct_diffuse = vec3(0.0);
         vec3 direct_highlight = vec3(0.0);
@@ -385,6 +392,24 @@ void main()
         }
 #ifdef VELK_NO_INDIRECT_STAND_IN
         if (!probed) indirect = env_diffuse;
+#elif defined(VELK_LIGHTING_DIRECT_RAYS)
+        // VELK_DIRECT_RAYS=1: where the probes are not sure, the probes' cell at the place and the
+        // way it faces (velk_cell_light_at, the table at pc.spare4, VELK_LIGHT_NONE for none), a
+        // dark one as dark; else the environment. Nothing is kept back for others. One pixel in 16
+        // counts itself and whether a cell stood in, into this frame's slot of the direct rays'
+        // counts (pc.spare2, words 14 and 15), which the log scales up.
+        if (!probed || sure < 1.0) {
+            uint cell = pc.spare4 != VELK_LIGHT_NONE ? velk_cell_light_at(pc.spare4, world_pos, N) : 0xFFFFFFFFu;
+            vec3 stand_in_light = cell != 0xFFFFFFFFu
+                                ? velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), N)
+                                : env_diffuse;
+            indirect = probed ? mix(stand_in_light, indirect, sure) : stand_in_light;
+            if (pc.spare2 != VELK_LIGHT_NONE && (uint(coord.x) & 3u) == 0u && (uint(coord.y) & 3u) == 0u) {
+                uint slot = pc.spare2 + (VELK_GLOBALS.present_counter % 8u) * 16u;
+                atomicAdd(velk_debug.data[slot + 14u], 1u);
+                if (cell != 0xFFFFFFFFu) atomicAdd(velk_debug.data[slot + 15u], 1u);
+            }
+        }
 #else
         if (!probed || sure < 1.0) {
             vec3 stand_in = kept != VELK_LIGHT_NONE ? velk_rgb9e5(kept) : env_diffuse;

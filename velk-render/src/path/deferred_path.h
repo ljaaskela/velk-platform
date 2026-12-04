@@ -38,10 +38,13 @@ struct TransparentLitPushC
     /// VELK_DIRECT_RAYS=1: the first word of the direct rays' counts in the debug arena, whose
     /// frame slots' words 12 and 13 take the transparent rays and lit fragments; 0xFFFFFFFF for none.
     uint32_t ray_counts;
+    /// VELK_DIRECT_RAYS=1: the probes' cells' first word in the light arena, the indirect light's
+    /// stand-in; 0xFFFFFFFF for none.
+    uint32_t probe_cells;
     uint32_t area;  ///< Not pushed: with the area lights' code.
     uint32_t lit;   ///< Not pushed: lit at all.
 };
-inline constexpr uint32_t kTransparentLitPushBytes = 11 * sizeof(uint32_t);
+inline constexpr uint32_t kTransparentLitPushBytes = 12 * sizeof(uint32_t);
 
 /// ViewState::light_changes_frame of a view that has made no change list yet.
 inline constexpr uint64_t kNoLightChangesFrame = ~0ull;

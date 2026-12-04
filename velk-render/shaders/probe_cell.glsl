@@ -89,8 +89,10 @@ uint velk_cell_light_at(uint table, vec3 pos, vec3 n)
     return velk_cell_lookup(table, key, check);
 }
 
+#if defined(VELK_LIGHT_WRITE) || defined(VELK_LIGHT_COHERENT)
 // The cell with `key` and `check` in the table at word `table`, or a free slot taken for it:
-// `claimed` when this call took it. 0xFFFFFFFF when its slots are all others'.
+// `claimed` when this call took it. 0xFFFFFFFF when its slots are all others'. Only where the
+// light arena is writable.
 uint velk_cell_find(uint table, uint key, uint check, out bool claimed)
 {
     claimed = false;
@@ -109,3 +111,4 @@ uint velk_cell_find(uint table, uint key, uint check, out bool claimed)
     }
     return 0xFFFFFFFFu;
 }
+#endif

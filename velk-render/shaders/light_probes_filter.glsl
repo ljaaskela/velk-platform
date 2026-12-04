@@ -1,4 +1,3 @@
-#define VELK_PROBE_PIXELS 16u
 #velk_include VELK_PROBE_GLSL
 #velk_include VELK_PROBE_WRITE_GLSL
 #velk_include VELK_PROBE_CELL_GLSL

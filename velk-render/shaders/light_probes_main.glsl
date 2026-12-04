@@ -1,6 +1,5 @@
 #define CELLS_HEADER pc.env.z
 #velk_include VELK_LIGHT_POOL_GLSL
-#define VELK_PROBE_PIXELS 16u
 #define VELK_PROBE_RAYS 4u
 // The most emission, in luminance, a probe ray counts from what it hits: so many times the mean
 // luminance of last frame's probes, and never less than the floor (velk_probe_emission_ceiling).
@@ -549,6 +548,8 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
         g_probe_source = 2u;
         return velk_probe_eval(velk_probe_read(before), then_n, n);
     }
+#ifndef VELK_PROBE_DIRECT_RAYS
+    // VELK_DIRECT_RAYS=1: no record's word; past last frame's probes, the sky.
     if (radiance != VELK_LIGHT_NONE) {
         uint kept = velk_light.data[radiance];
         bool facing = radiance_dir == VELK_LIGHT_NONE || dot(n, unpackSnorm4x8(velk_light.data[radiance_dir]).xyz) > 0.5;
@@ -557,6 +558,7 @@ vec3 velk_probe_hit_indirect(uint cells, vec3 at, vec3 n, uint radiance, uint ra
             return velk_rgb9e5(kept);
         }
     }
+#endif
     g_probe_source = 4u;
     return velk_probe_sky(n);
 }

@@ -56,6 +56,7 @@ void main()
         bool points = false;
         uint radiance = VELK_LIGHT_NONE;
         uint radiance_dir = VELK_LIGHT_NONE;
+#ifndef VELK_TRANSPARENT_DIRECT_RAYS
         if (pc.pool_word != VELK_LIGHT_NONE) {
             // Its triangle as visibility takes it (VELK_VISIBILITY_PRIMITIVE), chosen here, after the
             // driver's defines, which come after velk.glsl.
@@ -73,10 +74,10 @@ void main()
             points = velk_light_direct(pc.pool_word, ids, b, v_rel_pos, longest, pc.light_pixels, point_lights,
                                        point_through, radiance, radiance_dir);
         }
-#ifdef VELK_TRANSPARENT_DIRECT_RAYS
+#else
         // VELK_DIRECT_RAYS=1: its lights (velk_light_slots_at), each shadowed by a ray to it
-        // (velk_points_blocked), in place of its points; the record's kept radiance as before. A
-        // helper invocation, which writes nothing, casts no rays.
+        // (velk_points_blocked), in place of its points, which are not read. A helper
+        // invocation, which writes nothing, casts no rays.
         velk_light_slots_at(v_rel_pos, 0.0, point_lights);
         float lift = velk_point_lift(v_rel_pos);
         for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
@@ -108,8 +109,16 @@ void main()
         float env_max_lod = float(textureQueryLevels(velk_textures[nonuniformEXT(pc.env_texture_id)])) - 1.0;
         vec3 env_specular = env_miss_color_lod(reflect(-V, N), roughness * env_max_lod);
         // What its record keeps of the light other surfaces give it, where the pixels that showed
-        // it faced about as it does; else the environment around its normal.
+        // it faced about as it does; else the environment around its normal. VELK_DIRECT_RAYS=1:
+        // the probes' cell at the place and the way it faces, a dark one as dark, in place of the
+        // record's.
         vec3 indirect = env_miss_color_lod(N, env_max_lod);
+#ifdef VELK_TRANSPARENT_DIRECT_RAYS
+        if (pc.probe_cells != VELK_LIGHT_NONE) {
+            uint cell = velk_cell_light_at(pc.probe_cells, v_rel_pos, N);
+            if (cell != 0xFFFFFFFFu) indirect = velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), N);
+        }
+#endif
         if (radiance != VELK_LIGHT_NONE) {
             uint kept = velk_light.data[radiance];
             bool facing = radiance_dir == VELK_LIGHT_NONE

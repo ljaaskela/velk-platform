@@ -10,6 +10,7 @@ layout(push_constant, scalar) uniform VelkPC {
     uint ltc_matrix_id;
     uint ltc_magnitude_id;
     uint ray_counts;         // VELK_TRANSPARENT_DIRECT_RAYS: the direct rays' counts in the debug arena, VELK_LIGHT_NONE for none
+    uint probe_cells;        // VELK_TRANSPARENT_DIRECT_RAYS: the probes' cells in the light arena, VELK_LIGHT_NONE for none
 } pc;
 
 #define VELK_GLOBALS velk_globals.data[velk_draw_data.data[pc.draw_base].globals_base]

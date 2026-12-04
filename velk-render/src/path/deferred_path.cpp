@@ -360,6 +360,9 @@ constexpr uint32_t kDirectRayCounts = 8;
 // In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
 // (transparent_lit_main.glsl, VELK_TRANSPARENT_DIRECT_RAYS).
 constexpr uint32_t kDirectRayTransparentRays = 12;
+// In a frame's slot, the lighting's pixels the probes are not sure of and those a probe cell stood
+// in for, of one pixel in 16 (deferred_lighting_main.glsl, VELK_LIGHTING_DIRECT_RAYS).
+constexpr uint32_t kDirectRayStandIns = 14;
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 constexpr uint32_t kDirectBlockWords = 3;
 constexpr uint32_t kDirectPixelWords = 4;
@@ -3384,11 +3387,12 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         debug->read_at(slot_at, w, sizeof(w));
         VELK_LOG(I,
                  "direct rays: frame %llu (stamp %u), extent %ux%u, blocks %u dispatched %u, receivers %u, rays %u, blocked %u, "
-                 "steps %u, nodes top %u partition %u mesh %u; transparent rays %u, lit fragments %u (one pixel in 16 "
-                 "counted, times 16)",
+                 "steps %u, nodes top %u partition %u mesh %u; transparent rays %u, lit fragments %u; pixels the probes "
+                 "are not sure of %u, a cell stood in %u (one pixel in 16 counted, times 16)",
                  static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[0], w[1 + kDirectRayCounts],
                  w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
-                 w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentRays + 1] * 16u);
+                 w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentRays + 1] * 16u,
+                 w[kDirectRayStandIns] * 16u, w[kDirectRayStandIns + 1] * 16u);
         if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
     }
     if (tracing) {
@@ -3612,8 +3616,13 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     vs.lighting_shadow_word = shadow_word;
     // VELK_DIRECT_RAYS=1 (debug): the history the filter wrote this frame, its first word plus
     // one, 0 for none; it swaps each frame, so recorded again.
+    // The points are not read: the probes' cells stand in for the indirect light where the probes
+    // are not sure (spare4), and one pixel in 16 counts how often (spare2, the direct rays' counts).
     if (direct_rays_enabled()) {
         pc.mode = vs.direct_history_word != kLightNone ? vs.direct_history_word + 1u : 0u;
+        pc.spare3 = kLightNone;
+        pc.spare4 = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
+        pc.spare2 = vs.direct_ray_counts.valid() ? static_cast<uint32_t>(vs.direct_ray_counts.offset() / sizeof(uint32_t)) : kLightNone;
         vs.lighting_dirty = true;
     }
 
@@ -3715,6 +3724,8 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
     lit_pc.ray_counts = traced && vs.direct_ray_counts.valid()
                             ? static_cast<uint32_t>(vs.direct_ray_counts.offset() / sizeof(uint32_t))
                             : 0xFFFFFFFFu;
+    lit_pc.probe_cells = traced && vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t))
+                                                          : 0xFFFFFFFFu;
     if (traced_tag != vs.transparent_traced_tag) {
         vs.transparent_traced_tag = traced_tag;
         vs.transparent_dirty = true;
@@ -3752,8 +3763,8 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                 if (traced) {
                     // What the walk reads that the raster prelude does not declare
                     // (VELK_RAY_GEOMETRY_GLSL, as the compute preludes take it), the walk with its
-                    // stack its own, the ray to a light; after main, the frame's intersects
-                    // (compose_rt_trace).
+                    // stack its own, the ray to a light, the probes' cells for its indirect light;
+                    // after main, the frame's intersects (compose_rt_trace).
                     lit_driver.append(string_view("#define VELK_TRANSPARENT_DIRECT_RAYS\n"));
                     lit_driver.append(string_view(VELK_RAY_GEOMETRY_GLSL));
                     lit_driver.append(string_view(
@@ -3762,6 +3773,8 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
                         "#define VELK_TRACE_STACK_SIZE 48\n"
                         "#include \"velk_trace.glsl\"\n"));
                     lit_driver.append(string_view(VELK_LIGHT_RAY_GLSL));
+                    lit_driver.append(string_view(VELK_PROBE_GLSL));
+                    lit_driver.append(string_view(VELK_PROBE_CELL_GLSL));
                 }
                 lit_driver.append(transparent_lit_main_src);
                 if (traced) {

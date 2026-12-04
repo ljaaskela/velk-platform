@@ -139,8 +139,8 @@ inline constexpr string_view light_map_fragment_src = VELK_LIGHT_MAP_FRAGMENT_GL
 // arena writable (VELK_LIGHT_WRITE).
 #include <velk-render/glsl/probe_write.inc>
 
-// The probes' cells (kProbeCellSlots), for a shader with VELK_PROBE_GLSL and VELK_PROBE_WRITE_GLSL:
-// a cell's words, and finding one.
+// The probes' cells (kProbeCellSlots), for a shader with VELK_PROBE_GLSL: a cell's words, and
+// finding one; taking a slot for one only where the light arena is writable (VELK_LIGHT_WRITE).
 #include <velk-render/glsl/probe_cell.inc>
 
 /**

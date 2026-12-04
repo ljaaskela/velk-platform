@@ -1,5 +1,7 @@
 #velk_include VELK_ARENA_LIGHT_GLSL
 // The probes, their list and their cells are in the light arena (velk_light).
+// A probe's square on screen, in pixels a side (kLightProbePixels), which a cell's width follows.
+#define VELK_PROBE_PIXELS 16u
 // The probe list's words (kProbeListHeaderWords, kProbeListEntryWords): how many probes cast rays,
 // the trace's dispatch arguments (a group for each four); the luminance of what the probes' rays
 // found this frame, before any ceiling, summed in VELK_PROBE_SUM_SCALE steps, and how many probes
