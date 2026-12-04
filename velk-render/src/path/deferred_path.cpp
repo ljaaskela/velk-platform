@@ -316,6 +316,8 @@ bool direct_ray_counts_enabled()
     return on && on[0] == '1';
 }
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
+// A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
+constexpr uint32_t kDirectBlockPixels = 2;
 constexpr uint32_t kDirectBlockWords = 3;
 constexpr uint32_t kDirectPixelWords = 4;
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
@@ -681,7 +683,8 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
     // with no history.
     if (!vs.direct_words.valid() || vs.direct_size != size) {
         if (auto arena = light_arena(ctx)) {
-            const uint64_t blocks = uint64_t((size.x + 3u) / 4u) * ((size.y + 3u) / 4u);
+            const uint64_t blocks = uint64_t((size.x + kDirectBlockPixels - 1u) / kDirectBlockPixels)
+                                  * ((size.y + kDirectBlockPixels - 1u) / kDirectBlockPixels);
             const uint64_t pixels = uint64_t(size.x) * size.y;
             vs.direct_words = arena->alloc((blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords) * sizeof(uint32_t));
             vs.direct_size = size;
@@ -2508,8 +2511,8 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
 
     const uint32_t width = vs.gbuffer_size.x;
     const uint32_t height = vs.gbuffer_size.y;
-    const uint32_t blocks_x = (width + 3u) / 4u;
-    const uint32_t blocks_y = (height + 3u) / 4u;
+    const uint32_t blocks_x = (width + kDirectBlockPixels - 1u) / kDirectBlockPixels;
+    const uint32_t blocks_y = (height + kDirectBlockPixels - 1u) / kDirectBlockPixels;
     // This frame's slot of the counts and the trace. The frame it held is logged once that frame's
     // GPU work has finished; then the slot is this frame's, emptied before the frame is submitted.
     const uint32_t slot = static_cast<uint32_t>(ctx.present_counter % kDirectRaySlots);

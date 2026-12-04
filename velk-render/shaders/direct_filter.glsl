@@ -196,8 +196,8 @@ void velk_direct_filter_pixel(ivec2 coord)
     }
 
     // The blocks around: 3 by 3 with a history, 5 by 5 without.
-    uvec2 blocks = (uvec2(width, height) + 3u) / 4u;
-    ivec2 own = coord / 4;
+    uvec2 blocks = (uvec2(width, height) + VELK_DIRECT_BLOCK_PIXELS - 1u) / VELK_DIRECT_BLOCK_PIXELS;
+    ivec2 own = coord / int(VELK_DIRECT_BLOCK_PIXELS);
     int reach = before ? 1 : 2;
     vec3 diffuse_sum = vec3(0.0);
     vec3 specular_sum = vec3(0.0);

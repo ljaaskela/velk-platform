@@ -1,4 +1,4 @@
-// The direct light from one shadow ray per 4x4 pixel block, filtered
+// The direct light from shadow rays per block of VELK_DIRECT_BLOCK_PIXELS square, filtered
 // (direct_rays.glsl, direct_filter.glsl) and read by the lighting, for shaders built on the
 // deferred prelude after VELK_LIGHT_POOL_GLSL. Its words in the light arena
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,
@@ -11,6 +11,9 @@
 
 #velk_include VELK_DIRECT_SAMPLE_GLSL
 
+// A block's side in pixels: one receiver each, ceil(width / it) by ceil(height / it) blocks
+// (DeferredPath's kDirectBlockPixels, the same).
+#define VELK_DIRECT_BLOCK_PIXELS 2u
 #define VELK_DIRECT_BLOCK_WORDS 3u
 #define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
@@ -22,8 +25,8 @@
 #define VELK_DIRECT_AGE_MAX 8u
 #define VELK_DIRECT_ESTIMATE 0x10000000u
 
-// This frame's hash of `block`, of `blocks_x` a row: its low 4 bits the pixel its ray is cast
-// from, the rest which light it picks.
+// This frame's hash of `block`, of `blocks_x` a row: its low bits the pixel its ray is cast from,
+// from bit 8 which light it picks.
 uint velk_direct_block_hash(uvec2 block, uint blocks_x)
 {
     return velk_direct_hash((block.y * blocks_x + block.x) ^ velk_direct_hash(VELK_GLOBALS.present_counter));
@@ -32,7 +35,8 @@ uint velk_direct_block_hash(uvec2 block, uint blocks_x)
 // The pixel of `block` whose surface its ray is cast from, for hash `h`.
 ivec2 velk_direct_receiver(uvec2 block, uint h, uint width, uint height)
 {
-    return ivec2(min(block * 4u + uvec2(h & 3u, (h >> 2u) & 3u), uvec2(width - 1u, height - 1u)));
+    const uint s = VELK_DIRECT_BLOCK_PIXELS;
+    return ivec2(min(block * s + uvec2(h % s, (h / s) % s), uvec2(width - 1u, height - 1u)));
 }
 
 // The way from `p` to `light` and how far it is, 1e30 for a directional light.
