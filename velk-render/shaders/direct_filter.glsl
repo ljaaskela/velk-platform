@@ -19,6 +19,7 @@ const float kNearPixels = 2.0;
 // their weighted spread either side, each channel, when there are at least kClampSamples of them:
 // a change that the samples near the pixel agree on reaches it at once, and fewer samples are not
 // enough to say what is there. The weights are the mean's, so a far sample barely moves the range.
+// A diffuse history held this way counts its age from 1 again.
 const float kClampSamples = 3.0;
 const float kClampSigma = 1.0;
 
@@ -312,6 +313,9 @@ void velk_direct_filter_pixel(ivec2 coord)
     velk_trace_put(VELK_TRACE_CLAMP, (diffuse_clamps ? 1u : 0u) | (any(notEqual(held_diffuse, before_diffuse)) ? 2u : 0u)
                          | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u));
 #endif
+    // A diffuse history the clamp moved is stale: it counts from 1 again, so this frame's samples
+    // weigh 1/2, then 1/3 and on. A moved highlight alone keeps the age.
+    if (any(notEqual(held_diffuse, before_diffuse))) age = 1u;
     before_diffuse = held_diffuse;
     before_specular = held_specular;
 #ifdef VELK_DIRECT_RAY_COUNTS
