@@ -5,7 +5,8 @@
 // receiver is on a surface like the pixel's, with a history each weighted by how near its
 // receiver is to the pixel on screen (kNearPixels); the highlight: of those, the ones whose
 // receiver also faces within about 10° of it and has its roughness and reflectance; each blended into what
-// the pixel's surface had last frame, where it was on screen on the same surface. The blocks'
+// the pixel's surface had last frame, where it was on screen on the same surface, held within the
+// range of those samples (kClampSamples). The blocks'
 // words from pc.spare0, this frame's history from pc.spare1, the last frame's from pc.mode,
 // VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL). pc.spare6 is the specular attachment, as
 // the lighting reads it.
@@ -14,6 +15,10 @@
 // screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
 // stays where its nearest samples put it; the history smooths what one frame's few samples leave.
 const float kNearPixels = 2.0;
+// A history is held within the least and the most of the samples it is blended with, each channel,
+// when there are at least this many of them: a change all around reaches the pixel at once, and
+// fewer samples are not enough to say what is there.
+const float kClampSamples = 3.0;
 
 // A sample's weight at `q` for the pixel at `coord`: 1 without a history.
 float velk_direct_near(ivec2 q, ivec2 coord, bool history)
@@ -31,6 +36,7 @@ float velk_direct_near(ivec2 q, ivec2 coord, bool history)
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
 #define VELK_TRACE_WORDS 176u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
+#define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's
 uint g_trace = VELK_LIGHT_NONE;
 void velk_trace_put(uint word, uint value)
 {
@@ -65,7 +71,8 @@ void velk_trace_vec3(uint word, vec3 value)
 #define VELK_FILTER_NOTHING 8u       // no history and no sample alike
 #define VELK_FILTER_AGE 9u           // kept, by the age it had: 1, 2, 3 to 4, 5 to 7, 8: five words
 #define VELK_FILTER_SAMPLES 14u      // the samples alike the kept pixels took, summed
-#define VELK_FILTER_COUNTS 15u
+#define VELK_FILTER_CLAMPED 15u      // kept histories the samples' range moved
+#define VELK_FILTER_COUNTS 16u
 
 shared uint s_filter_counts[VELK_FILTER_COUNTS];
 
@@ -196,6 +203,8 @@ void velk_direct_filter_pixel(ivec2 coord)
     float specular_count = 0.0;
     float diffuse_weight = 0.0;
     float specular_weight = 0.0;
+    vec3 diffuse_least = vec3(1e30), diffuse_most = vec3(0.0);
+    vec3 specular_least = vec3(1e30), specular_most = vec3(0.0);
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
@@ -230,14 +239,20 @@ void velk_direct_filter_pixel(ivec2 coord)
 #endif
             if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
             float w = velk_direct_near(q, coord, before);
-            diffuse_sum += w * velk_rgb9e5(velk_light.data[word]);
+            vec3 d = velk_rgb9e5(velk_light.data[word]);
+            diffuse_sum += w * d;
             diffuse_weight += w;
             diffuse_count += 1.0;
+            diffuse_least = min(diffuse_least, d);
+            diffuse_most = max(diffuse_most, d);
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
-                specular_sum += w * velk_rgb9e5(velk_light.data[word + 1u]);
+                vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
+                specular_sum += w * s;
                 specular_weight += w;
                 specular_count += 1.0;
+                specular_least = min(specular_least, s);
+                specular_most = max(specular_most, s);
             }
         }
     }
@@ -267,18 +282,35 @@ void velk_direct_filter_pixel(ivec2 coord)
                 vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
                 if (dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist) continue;
                 float w = velk_direct_near(q, coord, before);
-                specular_sum += w * velk_rgb9e5(velk_light.data[word + 1u]);
+                vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
+                specular_sum += w * s;
                 specular_weight += w;
                 specular_count += 1.0;
+                specular_least = min(specular_least, s);
+                specular_most = max(specular_most, s);
             }
         }
     }
+
+    // The history within the samples' range, where there are enough of them.
+    bool diffuse_clamps = before && diffuse_count >= kClampSamples;
+    bool specular_clamps = before && specular_count >= kClampSamples;
+    vec3 held_diffuse = diffuse_clamps ? clamp(before_diffuse, diffuse_least, diffuse_most) : before_diffuse;
+    vec3 held_specular = specular_clamps ? clamp(before_specular, specular_least, specular_most) : before_specular;
+    bool clamped = any(notEqual(held_diffuse, before_diffuse)) || any(notEqual(held_specular, before_specular));
+#ifdef VELK_DIRECT_TRACE
+    velk_trace_put(VELK_TRACE_CLAMP, (diffuse_clamps ? 1u : 0u) | (any(notEqual(held_diffuse, before_diffuse)) ? 2u : 0u)
+                         | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u));
+#endif
+    before_diffuse = held_diffuse;
+    before_specular = held_specular;
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_filter_add(fate, 1u);
     if (before) {
         velk_filter_add(VELK_FILTER_AGE + (age <= 2u ? max(age, 1u) - 1u : age <= 4u ? 2u : age <= 7u ? 3u : 4u), 1u);
         velk_filter_add(VELK_FILTER_SAMPLES, uint(diffuse_count));
         if (diffuse_count == 0.0) velk_filter_add(VELK_FILTER_KEPT_NONE, 1u);
+        if (clamped) velk_filter_add(VELK_FILTER_CLAMPED, 1u);
     } else if (diffuse_count == 0.0) {
         velk_filter_add(VELK_FILTER_NOTHING, 1u);
     }

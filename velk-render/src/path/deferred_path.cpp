@@ -297,7 +297,7 @@ constexpr uint32_t kDirectRayCounts = 8;
 // In a frame's slot, what became of the lit pixels' histories in the filter, VELK_FILTER_COUNTS
 // words (direct_filter.glsl).
 constexpr uint32_t kDirectRayFilter = 16;
-constexpr uint32_t kDirectRayFilterCounts = 15;
+constexpr uint32_t kDirectRayFilterCounts = 16;
 static_assert(kDirectRayFilter + kDirectRayFilterCounts <= kDirectRaySlotWords, "the filter's counts fit the slot");
 // In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
 // (transparent_lit_main.glsl).
@@ -2433,15 +2433,19 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
             return v;
         };
         static const char* const kHistory[4] = {"none", "-", "rejected", "accepted"};
+        // Whether the history was held within its samples' range: too few samples, held and inside
+        // it, held and moved into it.
+        static const char* const kClamp[4] = {"off", "in", "?", "moved"};
         char line[4096];
         int n = std::snprintf(line, sizeof(line),
                               "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
                               "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
-                              "out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | blocks",
+                              "clamp D %s S %s | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | blocks",
                               k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
                               kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
-                              f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32), f(33), f(34),
+                              f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32),
+                              kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], f(33), f(34),
                               f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u);
         const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
         for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {
@@ -2529,9 +2533,10 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                 VELK_LOG(I,
                          "direct filter: frame %llu, lit pixels %u: no last frame %u, off screen then %u, no estimate there %u, "
                          "another distance %u, another facing %u, history kept %u (of them no sample alike %u, samples "
-                         "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8: %u); no history and no sample %u",
+                         "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8: %u; moved into the samples' range %u); "
+                         "no history and no sample %u",
                          static_cast<unsigned long long>(vs.direct_ray_frame[slot]), f[0], f[1], f[2], f[3], f[4], f[5], f[6],
-                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[8]);
+                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[15], f[8]);
             }
             if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
         }
