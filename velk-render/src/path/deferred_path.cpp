@@ -305,6 +305,11 @@ constexpr uint32_t kDirectRayTransparentRays = 12;
 // In a frame's slot, the lighting's pixels the probes are not sure of and those a probe cell stood
 // in for, of one pixel in 16 (deferred_lighting_main.glsl).
 constexpr uint32_t kDirectRayStandIns = 14;
+// The first word of frame `frame`'s slot of the counts made at `counts_offset`, in bytes.
+uint32_t direct_ray_slot_word(uint64_t counts_offset, uint64_t frame)
+{
+    return static_cast<uint32_t>(counts_offset / sizeof(uint32_t) + (frame % kDirectRaySlots) * kDirectRaySlotWords);
+}
 bool direct_ray_counts_enabled()
 {
     const char* on = std::getenv("VELK_DIRECT_RAY_COUNTS");
@@ -2741,7 +2746,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.mode = vs.direct_history_word != kLightNone ? vs.direct_history_word + 1u : 0u;
     pc.spare3 = vs.probe_reads.valid() ? probe_counts_word(vs) : kLightNone;
     pc.spare4 = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
-    pc.spare2 = vs.direct_ray_counts.valid() ? static_cast<uint32_t>(vs.direct_ray_counts.offset() / sizeof(uint32_t)) : kLightNone;
+    pc.spare2 = vs.direct_ray_counts.valid() ? direct_ray_slot_word(vs.direct_ray_counts.offset(), ctx.present_counter) : kLightNone;
     vs.lighting_dirty = true;
 
     // Writes the finished image and blits it to the target.
@@ -2839,9 +2844,7 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
         traced_tag = 0x5452'4143'4544'0001ULL ^ (counts ? 0x434e'5400'0000'0000ULL : 0ull);
         for (auto id : ctx.snippets->frame_intersects()) traced_tag = (traced_tag ^ static_cast<uint64_t>(id)) * 0x100000001b3ULL;
     }
-    lit_pc.ray_counts = counts
-                            ? static_cast<uint32_t>(vs.direct_ray_counts.offset() / sizeof(uint32_t))
-                            : 0xFFFFFFFFu;
+    lit_pc.ray_counts = counts ? direct_ray_slot_word(vs.direct_ray_counts.offset(), ctx.present_counter) : 0xFFFFFFFFu;
     lit_pc.probe_cells = traced && vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t))
                                                           : 0xFFFFFFFFu;
     if (traced_tag != vs.transparent_traced_tag) {

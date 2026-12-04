@@ -67,13 +67,12 @@ void main()
         points = true;
 #if defined(VELK_DIRECT_RAY_COUNTS) && defined(VELK_FRAGMENT_STORES)
         // One pixel in 16 counts its rays and itself into this frame's slot of the direct rays'
-        // counts (DeferredPath: kDirectRaySlots of kDirectRaySlotWords, these words 12 and 13),
-        // which the log scales up.
+        // counts (pc.ray_counts, the slot's first word; these words 12 and 13), which the log
+        // scales up.
         if (pc.ray_counts != VELK_LIGHT_NONE && !gl_HelperInvocation && (uint(gl_FragCoord.x) & 3u) == 0u
             && (uint(gl_FragCoord.y) & 3u) == 0u) {
-            uint slot = pc.ray_counts + (VELK_GLOBALS.present_counter % 8u) * 16u;
-            atomicAdd(velk_debug.data[slot + 12u], g_rays);
-            atomicAdd(velk_debug.data[slot + 13u], 1u);
+            atomicAdd(velk_debug.data[pc.ray_counts + 12u], g_rays);
+            atomicAdd(velk_debug.data[pc.ray_counts + 13u], 1u);
         }
 #endif
 #endif
