@@ -5,7 +5,8 @@
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,
 // the diffuse light and the highlight its sampled light brings its receiver over the chance it
 // was picked with (RGB9E5), then whether it sampled one (VELK_DIRECT_SAMPLED) with its receiver's
-// roughness and F0's luminance (velk_direct_block_flags); then two histories, this frame's and the
+// roughness and F0's luminance (velk_direct_block_flags), then the diffuse light and the highlight
+// all its lights would bring it unshadowed (RGB9E5); then two histories, this frame's and the
 // last frame's, swapped each frame, of VELK_DIRECT_PIXEL_WORDS words a pixel, row by row: its
 // diffuse light and highlight (RGB9E5), its surface's distance from the camera (a float, 0 for no
 // surface), and its normal, its age and whether it has an estimate (velk_direct_surface).
@@ -15,7 +16,8 @@
 // A block's side in pixels: one receiver each, ceil(width / it) by ceil(height / it) blocks
 // (DeferredPath's kDirectBlockPixels, the same).
 #define VELK_DIRECT_BLOCK_PIXELS 2u
-#define VELK_DIRECT_BLOCK_WORDS 3u
+// (DeferredPath's kDirectBlockWords, the same).
+#define VELK_DIRECT_BLOCK_WORDS 5u
 #define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
 // What kept a sample's light from its receiver, for the trace: the ray through the scene, or the

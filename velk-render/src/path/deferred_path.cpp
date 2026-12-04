@@ -318,7 +318,8 @@ bool direct_ray_counts_enabled()
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
 constexpr uint32_t kDirectBlockPixels = 2;
-constexpr uint32_t kDirectBlockWords = 3;
+// A block's words (direct_light.glsl's VELK_DIRECT_BLOCK_WORDS, the same).
+constexpr uint32_t kDirectBlockWords = 5;
 constexpr uint32_t kDirectPixelWords = 4;
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
 // two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
