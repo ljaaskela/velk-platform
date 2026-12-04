@@ -335,7 +335,8 @@ bool no_indirect_stand_in()
 {
     const char* on = std::getenv("VELK_NO_INDIRECT_STAND_IN");
     return on && on[0] == '1';
-}// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
+}
+// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
 constexpr uint32_t kDirectBlockPixels = 2;
 constexpr uint32_t kDirectBlockWords = 3;
