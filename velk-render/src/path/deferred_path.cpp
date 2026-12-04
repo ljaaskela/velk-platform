@@ -2553,7 +2553,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
             fresh[0] = static_cast<uint32_t>(ctx.present_counter);
             fresh[1 + kDirectRayCounts] = width;
             fresh[2 + kDirectRayCounts] = height;
-            fresh[3 + kDirectRayCounts] = blocks_x * blocks_y;
+            fresh[3 + kDirectRayCounts] = (blocks_x + 1u) / 2u * blocks_y;
             debug->write_at(slot_at, fresh, sizeof(fresh));
         }
         vs.direct_ray_frame[slot] = ctx.present_counter;
@@ -2603,7 +2603,8 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         cmd->push_label("DeferredPath: direct rays");
         DispatchCall dc{};
         dc.pipeline = pipeline.get();
-        dc.groups_x = (blocks_x + 7u) / 8u;
+        // Half a row's blocks trace a frame (direct_light.glsl's velk_direct_block_active).
+        dc.groups_x = ((blocks_x + 1u) / 2u + 7u) / 8u;
         dc.groups_y = (blocks_y + 7u) / 8u;
         dc.groups_z = 1;
         dc.root_constants_size = sizeof(pc);

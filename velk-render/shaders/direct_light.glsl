@@ -1,4 +1,5 @@
-// The direct light from shadow rays per block of VELK_DIRECT_BLOCK_PIXELS square, filtered
+// The direct light from shadow rays per block of VELK_DIRECT_BLOCK_PIXELS square, half the blocks
+// a frame (velk_direct_block_active), filtered
 // (direct_rays.glsl, direct_filter.glsl) and read by the lighting, for shaders built on the
 // deferred prelude after VELK_LIGHT_POOL_GLSL. Its words in the light arena
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,
@@ -30,6 +31,20 @@
 uint velk_direct_block_hash(uvec2 block, uint blocks_x)
 {
     return velk_direct_hash((block.y * blocks_x + block.x) ^ velk_direct_hash(VELK_GLOBALS.present_counter));
+}
+
+// Whether `block` traces this frame: half the blocks a frame, those whose column, row and frame
+// add up to an even number, so a block traces every other frame. The others' words are not
+// written this frame and are never read.
+bool velk_direct_block_active(uvec2 block)
+{
+    return ((block.x + block.y + VELK_GLOBALS.present_counter) & 1u) == 0u;
+}
+
+// The column of the `t`th block of row `y` that traces this frame (velk_direct_block_active).
+uint velk_direct_active_column(uint t, uint y)
+{
+    return 2u * t + ((y + VELK_GLOBALS.present_counter) & 1u);
 }
 
 // The pixel of `block` whose surface its ray is cast from, for hash `h`.

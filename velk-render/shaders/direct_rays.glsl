@@ -6,7 +6,8 @@
 #velk_include VELK_ARENA_DEBUG_GLSL
 #endif
 #velk_include VELK_DIRECT_LIGHT_GLSL
-// Shadow rays per block of VELK_DIRECT_BLOCK_PIXELS square. A thread a block: one pixel of it picked by a hash of the
+// Shadow rays per block of VELK_DIRECT_BLOCK_PIXELS square, the blocks that trace this frame
+// (velk_direct_block_active). A thread a block: one pixel of it picked by a hash of the
 // block and the frame (velk_direct_receiver), and of that pixel's lights (velk_light_slots_at),
 // weighed by what each brings it unshadowed (velk_surface_light, the luminance of all its terms),
 // those bringing at least kDirectShare of the most, up to kDirectTraced, and one of the rest
@@ -55,7 +56,8 @@ void main()
     uint width = pc.width;
     uint height = pc.height;
     uvec2 blocks = (uvec2(width, height) + VELK_DIRECT_BLOCK_PIXELS - 1u) / VELK_DIRECT_BLOCK_PIXELS;
-    uvec2 block = gl_GlobalInvocationID.xy;
+    // A thread a block that traces this frame: half a row's blocks.
+    uvec2 block = uvec2(velk_direct_active_column(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y), gl_GlobalInvocationID.y);
     // No lane returns: every one reaches the barrier below.
     bool inside = block.x < blocks.x && block.y < blocks.y;
     uint receiver = 0u;
