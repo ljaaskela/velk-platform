@@ -1428,13 +1428,8 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             // The pool's records and ray list entries; its tree nodes come last.
             const uint32_t record_pool = tables_word + pages * 2u;
             const uint32_t ray_pool = record_pool + cut.capacity * kCutRecordWords;
-            // The takeover table: an entry a record, by what it is, at least four slots each, so
-            // that lookups stay short.
-            uint32_t takeover_slots = 1;
-            while (takeover_slots < cut.capacity * 4u) takeover_slots <<= 1;
-            const uint32_t takeover_word = ray_pool + cut.capacity * kCutRayWords;
             // The ray marks, a bit a record of the pool.
-            const uint32_t marks_word = takeover_word + takeover_slots * kCutTakeoverWords;
+            const uint32_t marks_word = ray_pool + cut.capacity * kCutRayWords;
             // Which records rays took, a bit a record of the pool, as each tree for rays listed them.
             const uint32_t in_rays_word = marks_word + cut.capacity / 32u + 1u;
             // The runs the drawing walks, two words each.
@@ -1475,8 +1470,6 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
             initial[kCutChooseWord] = base + choose_word;
             initial[kCutStatesWord] = base + state_word;
             initial[kCutChunkCountsWord] = base + counts_word;
-            initial[kCutTakeoverWord] = base + takeover_word;
-            initial[kCutTakeoverSlots] = takeover_slots;
             initial[kCutRayMarksWord] = base + marks_word;
             initial[kCutInRaysWord] = base + in_rays_word;
             initial[kCutVisibleWord] = base + visible_word;
@@ -1507,10 +1500,6 @@ inline void reserve_instance_cull(InstanceCullPass& state, const vector<IBatch::
                 }
                 arena->write_at(cut.region.offset() + uint64_t(large_word) * sizeof(uint32_t), large, sizeof(large));
             }
-            // The takeover table starts empty: no slot of frame 0, which the begin pass leaves at once.
-            vector<uint32_t> empty_table(size_t(takeover_slots) * kCutTakeoverWords, 0u);
-            arena->write_at(cut.region.offset() + uint64_t(takeover_word) * sizeof(uint32_t), empty_table.data(),
-                            empty_table.size() * sizeof(uint32_t));
             kept.push_back(std::move(cut));
             // The total of the counts is not comparable with the last one any more.
             state.cut_log_frame = ctx.present_counter;

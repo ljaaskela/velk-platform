@@ -130,10 +130,8 @@ inline constexpr string_view instance_cut_pages_src = VELK_INSTANCE_CUT_PAGES_GL
 /**
  * Chooses the clusters of each instance in the chunks of the choose list, all round the camera,
  * from its partition's viewpoint. With `write` 0, counts them into the chunk's count and the
- * partition's, and lists the chunk's share of the partition's old records in the takeover table;
- * with 1, writes them from the chunk's first place in its partition's page table, which
- * instance_cut_place_src made of its count, counting those that were the same as an old record
- * (VELK_PART_OLD_COUNT, VELK_CUT_TOOK_OVER). A mesh without clusters gives one record for the
+ * partition's; with 1, writes them from the chunk's first place in its partition's page table,
+ * which instance_cut_place_src made of its count. A mesh without clusters gives one record for the
  * whole instance. A work group per chunk,
  * whose threads share the work of all its members' trees: their tops are expanded together,
  * then each thread walks a few of the smaller trees below, so that no thread walks a large

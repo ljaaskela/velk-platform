@@ -16,14 +16,8 @@ void main()
     velk_culling.data[cut + VELK_CUT_PAGES_TAKEN] = 0u;
     velk_culling.data[cut + VELK_CUT_KEPT_PAGES] = 0u;
     velk_culling.data[cut + VELK_CUT_PAGES_DEMAND] = 0u;
-    // A new frame of the takeover table: what it held is gone.
-    velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME] += 1u;
     velk_culling.data[cut + VELK_CUT_LAST_FOR_RAYS_RECORDS] = velk_culling.data[cut + VELK_CUT_FOR_RAYS_RECORDS];
     velk_culling.data[cut + VELK_CUT_FOR_RAYS_RECORDS] = 0u;
-    velk_culling.data[cut + VELK_CUT_LAST_REWRITTEN] = velk_culling.data[cut + VELK_CUT_REWRITTEN];
-    velk_culling.data[cut + VELK_CUT_LAST_TOOK_OVER] = velk_culling.data[cut + VELK_CUT_TOOK_OVER];
-    velk_culling.data[cut + VELK_CUT_REWRITTEN] = 0u;
-    velk_culling.data[cut + VELK_CUT_TOOK_OVER] = 0u;
     velk_culling.data[cut + VELK_CUT_LAST_LONGEST_WALK] = velk_culling.data[cut + VELK_CUT_LONGEST_WALK];
     velk_culling.data[cut + VELK_CUT_LAST_MOST_CHOSEN] = velk_culling.data[cut + VELK_CUT_MOST_CHOSEN];
     velk_culling.data[cut + VELK_CUT_LONGEST_WALK] = 0u;

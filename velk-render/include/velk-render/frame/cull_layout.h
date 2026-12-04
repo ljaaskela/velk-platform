@@ -270,15 +270,8 @@ namespace velk {
     X(cp, gp, Tables, TABLES, 24)               /* the two page tables' words, a page an entry */ \
     X(cp, gp, KeptPages, KEPT_PAGES, 26)        /* pages of partitions keeping their cut this frame */ \
     X(cp, gp, PagesDemand, PAGES_DEMAND, 27)    /* pages partitions choosing again asked for this frame, placed or not */ \
-    X(cp, gp, TakeoverFrame, TAKEOVER_FRAME, 29) /* the frame of the takeover table, counted by the begin pass */ \
-    X(cp, gp, TakeoverWord, TAKEOVER_WORD, 30)  /* the takeover table's word (VELK_TAKEOVER a slot) */ \
-    X(cp, gp, TakeoverSlots, TAKEOVER_SLOTS, 31) /* and its slots, a power of two */           \
     X(cp, gp, ForRaysRecords, FOR_RAYS_RECORDS, 32) /* records for rays only in the current store */  \
     X(cp, gp, LastForRaysRecords, LAST_FOR_RAYS_RECORDS, 33)                                   \
-    X(cp, gp, Rewritten, REWRITTEN, 34)         /* records written by partitions choosing again this frame */ \
-    X(cp, gp, TookOver, TOOK_OVER, 35)          /* of those, how many were the same as an old record */ \
-    X(cp, gp, LastRewritten, LAST_REWRITTEN, 36)                                               \
-    X(cp, gp, LastTookOver, LAST_TOOK_OVER, 37)                                                \
     X(cp, gp, LongestWalk, LONGEST_WALK, 40)    /* the most hierarchy nodes one thread walked choosing this frame */ \
     X(cp, gp, MostChosen, MOST_CHOSEN, 41)      /* the most records one walk chose */          \
     X(cp, gp, LastLongestWalk, LAST_LONGEST_WALK, 42)                                          \
@@ -396,13 +389,6 @@ namespace velk {
     X(cp, gp, QuadTree, QUAD_TREE, 2)   /* for a quad, the word of its partition's quad tree */    \
     X(cp, gp, End, END, 3)
 
-/// A slot of a kept cut's takeover table (kTakeover, VELK_TAKEOVER): the old records of the
-/// partitions choosing again, for each new record to find the one that was the same.
-#define VELK_TAKEOVER(X, cp, gp)                                                                   \
-    X(cp, gp, Frame, FRAME, 0)          /* the frame it was filled in; another frame's is empty */ \
-    X(cp, gp, Record, RECORD, 1)        /* the old record's word */                                \
-    X(cp, gp, End, END, 2)
-
 /// A visual's chosen list (kChosenList, VELK_CHOSEN_LIST): what it draws this frame by cluster.
 #define VELK_CHOSEN_LIST(X, cp, gp)                                                                \
     X(cp, gp, Count, COUNT, 0)          /* records added, past its room too */                     \
@@ -477,7 +463,6 @@ VELK_CUT_LARGE_LIST(VELK_LAYOUT_CPP_WORD, CutLargeList, CUT_LARGE_LIST)
 VELK_CUT_LARGE_BLOCK(VELK_LAYOUT_CPP_WORD, CutLargeBlock, CUT_LARGE_BLOCK)
 VELK_CUT_PAGE(VELK_LAYOUT_CPP_WORD, CutPage, CUT_PAGE)
 VELK_CUT_RECORD(VELK_LAYOUT_CPP_WORD, CutRecord, RECORD)
-VELK_TAKEOVER(VELK_LAYOUT_CPP_WORD, Takeover, TAKEOVER)
 VELK_CHOSEN_LIST(VELK_LAYOUT_CPP_WORD, ChosenList, CHOSEN_LIST)
 VELK_CHOSEN(VELK_LAYOUT_CPP_WORD, Chosen, CHOSEN)
 VELK_TINY_LIST(VELK_LAYOUT_CPP_WORD, TinyList, TINY_LIST)
@@ -514,7 +499,6 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_CUT_LARGE_BLOCK(VELK_LAYOUT_GLSL_WORD, CutLargeBlock, CUT_LARGE_BLOCK)                    \
     VELK_CUT_PAGE(VELK_LAYOUT_GLSL_WORD, CutPage, CUT_PAGE)                                        \
     VELK_CUT_RECORD(VELK_LAYOUT_GLSL_WORD, CutRecord, RECORD)                                      \
-    VELK_TAKEOVER(VELK_LAYOUT_GLSL_WORD, Takeover, TAKEOVER)                                       \
     VELK_CHOSEN_LIST(VELK_LAYOUT_GLSL_WORD, ChosenList, CHOSEN_LIST)                               \
     VELK_CHOSEN(VELK_LAYOUT_GLSL_WORD, Chosen, CHOSEN)                                             \
     VELK_TINY_LIST(VELK_LAYOUT_GLSL_WORD, TinyList, TINY_LIST)                                     \

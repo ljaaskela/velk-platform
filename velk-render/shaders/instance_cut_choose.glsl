@@ -47,8 +47,6 @@ uint g_state;
 uint g_table;     // the word of the partition's page table in the current one, while writing
 bool g_writing;
 uint g_at;        // its place in the partition's page table where this thread's next record goes, while writing
-bool g_takeover;  // writing records that look for the old ones that were the same (g_took)
-uint g_took;      // how many did
 bool g_no_rays;   // the records being made are of a member in a patch for rays (VELK_CUT_RAY_QUAD)
 // The partition's quad tree (kQuadNodeWords), or none, its leaves, and this member's leaf.
 uint g_tree;
@@ -79,66 +77,6 @@ shared uint s_counts[64];
 shared uint s_total;
 shared uint s_nodes;
 
-uint velk_takeover_hash(uint entry, uint cluster, uint slot)
-{
-    uint h = (entry * 0x9e3779b1u) ^ (cluster * 0x85ebca77u) ^ (slot * 0xc2b2ae3du);
-    h ^= h >> 16u; h *= 0x7feb352du;
-    h ^= h >> 15u; h *= 0x846ca68bu;
-    h ^= h >> 16u;
-    return h;
-}
-
-// The most slots a lookup in the takeover table tries.
-#define VELK_TAKEOVER_PROBES 64u
-
-// Puts the old record at word `was` in the takeover table under key `h`.
-void velk_takeover_insert(uint table, uint mask, uint stamp, uint h, uint was)
-{
-    for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
-        uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        uint seen = velk_culling.data[s + VELK_TAKEOVER_FRAME];
-        if (seen == stamp) continue;
-        if (atomicCompSwap(velk_culling.data[s + VELK_TAKEOVER_FRAME], seen, stamp) == seen) {
-            velk_culling.data[s + VELK_TAKEOVER_RECORD] = was;
-            return;
-        }
-    }
-}
-
-// Lists the old record at word `was` in the takeover table (kCutHeaderWords 30), for the
-// records chosen again to find by what they are.
-void velk_takeover_put(uint cut, uint was)
-{
-    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
-    uint entry = velk_culling.data[was + VELK_RECORD_ENTRY];
-    uint cluster = velk_culling.data[was + VELK_RECORD_CLUSTER];
-    uint slot = velk_culling.data[was + VELK_RECORD_SLOT];
-    velk_takeover_insert(table, mask, stamp, velk_takeover_hash(entry, cluster, slot), was);
-}
-
-// The word of the old record that is (entry, cluster, slot), or 0xFFFFFFFF.
-uint velk_takeover_find(uint cut, uint entry, uint cluster, uint slot)
-{
-    uint table = velk_culling.data[cut + VELK_CUT_TAKEOVER_WORD];
-    uint mask = velk_culling.data[cut + VELK_CUT_TAKEOVER_SLOTS] - 1u;
-    uint stamp = velk_culling.data[cut + VELK_CUT_TAKEOVER_FRAME];
-    uint h = velk_takeover_hash(entry, cluster, slot);
-    for (uint p = 0u; p < VELK_TAKEOVER_PROBES; ++p) {
-        uint s = table + ((h + p) & mask) * VELK_TAKEOVER_END;
-        if (velk_culling.data[s + VELK_TAKEOVER_FRAME] != stamp) return 0xFFFFFFFFu;
-        uint was = velk_culling.data[s + VELK_TAKEOVER_RECORD];
-        if (velk_culling.data[was + VELK_RECORD_ENTRY] == entry && velk_culling.data[was + VELK_RECORD_CLUSTER] == cluster
-            && velk_culling.data[was + VELK_RECORD_SLOT] == slot) {
-            return was;
-        }
-    }
-    return 0xFFFFFFFFu;
-}
-
-// Counts a record, or writes it at this thread's next place and counts it when an old record was
-// the same (g_took).
 // Whether a record this thread wrote differs from the old one in its place (velk_keep_compare),
 // noted in VELK_PART_DIFFER once, at the end of the thread's records.
 bool g_differs = false;
@@ -186,7 +124,6 @@ void velk_cut_record(uint entry, uint cluster, uint slot)
         if (g_no_rays) atomicOr(velk_culling.data[mark], bit);
         else atomicAnd(velk_culling.data[mark], ~bit);
         velk_keep_compare(entry, cluster, slot, at);
-        if (g_takeover && velk_takeover_find(pc.cut_word, entry, cluster, slot) != 0xFFFFFFFFu) ++g_took;
     }
     ++g_count;
 }
@@ -667,26 +604,12 @@ void main()
             velk_culling.data[chunk_word] = total;
             if (total != 0u) atomicAdd(velk_culling.data[state + VELK_PART_COUNT], total);
         }
-        // This chunk's share of the partition's old records goes in the takeover table, for its
-        // records written next to find: on its old pages, by its old page table in the last one
-        // (VELK_PART_LAST_TABLE_FIRST, OLD_COUNT).
-        uint old = velk_culling.data[state + VELK_PART_OLD_COUNT];
-        if (old != 0u) {
-            uint chunks = velk_culling.data[state + VELK_PART_CHUNKS];
-            uint per = (old + chunks - 1u) / chunks;
-            uint from = (chunk_index - velk_culling.data[state + VELK_PART_CHUNK_START]) * per;
-            uint to = min(from + per, old);
-            uint old_table = velk_cut_table(cut, false) + velk_culling.data[state + VELK_PART_LAST_TABLE_FIRST];
-            for (uint i = from + lane; i < to; i += 64u) velk_takeover_put(cut, velk_cut_record_word(cut, velk_cut_place(old_table, i)));
-        }
         return;
     }
 
     // Written: each item from its place in the chunk's range, then the members alone.
     uint first = velk_culling.data[chunk_word];
     g_writing = true;
-    g_takeover = velk_culling.data[state + VELK_PART_OLD_COUNT] != 0u;
-    g_took = 0u;
     g_count = 0u;
     for (uint i = lane; i < items; i += 64u) {
         uint w = (from_list * VELK_CHOOSE_ITEMS + i) * 4u;
@@ -703,7 +626,5 @@ void main()
         g_at = first + alone_at;
         velk_cut_member(member, viewpoint);
     }
-    if (g_count != 0u) atomicAdd(velk_culling.data[cut + VELK_CUT_REWRITTEN], g_count);
-    if (g_took != 0u) atomicAdd(velk_culling.data[cut + VELK_CUT_TOOK_OVER], g_took);
     if (g_differs) atomicOr(velk_culling.data[state + VELK_PART_DIFFER], 1u);
 }
