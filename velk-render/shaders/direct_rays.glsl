@@ -6,24 +6,30 @@
 #velk_include VELK_ARENA_DEBUG_GLSL
 #endif
 #velk_include VELK_DIRECT_LIGHT_GLSL
-// One shadow ray per 4x4 pixel block. A thread a block: one pixel of it picked by a hash of the
-// block and the frame (velk_direct_receiver), and one of that pixel's lights
-// (velk_light_slots_at), picked by the hash with a chance in proportion to what it brings the
-// pixel unshadowed (velk_surface_light, the luminance of all its terms); a ray from the pixel to
-// the light's centre through the scene, and a march on screen toward it (velk_direct_contact).
-// Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from pc.spare0: the picked light's diffuse
-// light and highlight there, as far as it gets through, over its chance. pc.spare6 is the
+// Shadow rays per 4x4 pixel block. A thread a block: one pixel of it picked by a hash of the
+// block and the frame (velk_direct_receiver), and of that pixel's lights (velk_light_slots_at),
+// weighed by what each brings it unshadowed (velk_surface_light, the luminance of all its terms),
+// those bringing at least kDirectShare of the most, up to kDirectTraced, and one of the rest
+// picked by the hash in proportion to what it brings among them: at most kDirectTraced + 1
+// lights. For each a ray from the pixel to the light's centre through the scene, and a march on
+// screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
+// pc.spare0: the sum of those lights' diffuse light and highlight there, as far as each gets
+// through, the picked one's over its chance. pc.spare6 is the
 // specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it did:
 // pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words below.
 
 // The contact march's reach on screen, in pixels.
 const float kContactPixels = 24.0;
+// A light bringing at least this share of what the most a light brings is traced, up to
+// kDirectTraced of them; the rest share one picked ray.
+const float kDirectShare = 0.25;
+const uint kDirectTraced = 3u;
 
 #ifdef VELK_DIRECT_RAY_COUNTS
 #define VELK_DIRECT_BLOCKS 1u     // blocks inside the image
 #define VELK_DIRECT_RECEIVERS 2u  // of those, with a lit surface at the picked pixel that a light reaches
 #define VELK_DIRECT_RAYS 3u       // rays cast through the scene
-#define VELK_DIRECT_BLOCKED 4u    // receivers whose light was kept from them
+#define VELK_DIRECT_BLOCKED 4u    // lights kept from their receivers
 #define VELK_DIRECT_STEPS 5u      // the rays' walk steps
 #define VELK_DIRECT_TOP 6u        // top tree nodes visited
 #define VELK_DIRECT_PARTITION 7u  // partition tree nodes visited
@@ -55,6 +61,7 @@ void main()
     uint receiver = 0u;
     uint blocked = 0u;
     bool by_ray = false;
+    bool by_contact = false;
     vec3 diffuse_out = vec3(0.0);
     vec3 specular_out = vec3(0.0);
     uint flags = 0u;
@@ -97,32 +104,65 @@ void main()
             }
             if (total > 0.0) {
                 receiver = 1u;
-                float chance;
-                uint picked = velk_direct_pick(weights, total, h, chance);
-                uint i = slots[picked];
-                Light light = velk_light_at(pc.lights_base + i);
-                float lift = velk_point_lift(p);
-                bool hit = velk_points_blocked(light, p, nrm, lift, two_sided) > 0.0;
-                by_ray = hit;
-                if (!hit) {
-                    // On screen right in front of it, toward the same light.
-                    float to_light;
-                    vec3 way = velk_direct_way(light, p, to_light);
-                    vec3 facing = dot(nrm, nrm) > 0.0 && two_sided && dot(nrm, way) < 0.0 ? -nrm : nrm;
-                    hit = velk_direct_contact(p, facing, way, to_light * 0.999, lift, kContactPixels);
+                // The lights it traces: those bringing at least kDirectShare of the most any
+                // brings, the most first and equal ones in slot order, up to kDirectTraced, each at
+                // chance 1; then one of the rest, picked in proportion to what it brings among them.
+                float most = 0.0;
+                for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) most = max(most, weights[k]);
+                uint chosen[kDirectTraced + 1u];
+                float chances[kDirectTraced + 1u];
+                uint count = 0u;
+                for (uint n = 0u; n < kDirectTraced; ++n) {
+                    uint best = VELK_LIGHT_NONE;
+                    for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
+                        if (weights[k] < kDirectShare * most || weights[k] <= 0.0) continue;
+                        if (best == VELK_LIGHT_NONE || weights[k] > weights[best]) best = k;
+                    }
+                    if (best == VELK_LIGHT_NONE) break;
+                    chosen[count] = best;
+                    chances[count] = 1.0;
+                    ++count;
+                    // Taken: out of the rest.
+                    weights[best] = -weights[best];
                 }
-                blocked = hit ? 1u : 0u;
-                if (!hit) {
+                float rest = 0.0;
+                for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) rest += max(weights[k], 0.0);
+                if (rest > 0.0) {
+                    float rest_weights[VELK_LIGHT_SLOTS];
+                    for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) rest_weights[k] = max(weights[k], 0.0);
+                    float chance;
+                    chosen[count] = velk_direct_pick(rest_weights, rest, h, chance);
+                    chances[count] = chance;
+                    ++count;
+                }
+                float lift = velk_point_lift(p);
+                for (uint c = 0u; c < count; ++c) {
+                    uint i = slots[chosen[c]];
+                    Light light = velk_light_at(pc.lights_base + i);
+                    bool hit = velk_points_blocked(light, p, nrm, lift, two_sided) > 0.0;
+                    by_ray = by_ray || hit;
+                    if (!hit) {
+                        // On screen right in front of it, toward the same light.
+                        float to_light;
+                        vec3 way = velk_direct_way(light, p, to_light);
+                        vec3 facing = dot(nrm, nrm) > 0.0 && two_sided && dot(nrm, way) < 0.0 ? -nrm : nrm;
+                        hit = velk_direct_contact(p, facing, way, to_light * 0.999, lift, kContactPixels);
+                        by_contact = by_contact || hit;
+                    }
+                    if (hit) {
+                        ++blocked;
+                        continue;
+                    }
                     vec3 d = vec3(0.0), s = vec3(0.0), area_d = vec3(0.0), area_s = vec3(0.0);
                     velk_surface_light(i, 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
-                    diffuse_out = (d + area_d) / chance;
-                    specular_out = (s + area_s) / chance;
+                    diffuse_out += (d + area_d) / chances[c];
+                    specular_out += (s + area_s) / chances[c];
                 }
             }
-            // A lit surface is a sample: what its light brings it, nothing when it was blocked or
+            // A lit surface is a sample: what its lights bring it, nothing when all were blocked or
             // no light reaches it. Only sky and unlit surfaces are not.
             flags = velk_direct_block_flags(true, roughness, dot(F0, vec3(0.2126, 0.7152, 0.0722)))
-                  | (blocked != 0u ? (by_ray ? VELK_DIRECT_BY_RAY : VELK_DIRECT_BY_CONTACT) : 0u);
+                  | (by_ray ? VELK_DIRECT_BY_RAY : 0u) | (by_contact ? VELK_DIRECT_BY_CONTACT : 0u);
         }
     }
     if (inside) {
