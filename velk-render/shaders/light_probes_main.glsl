@@ -202,6 +202,9 @@ shared float s_uncapped[VELK_RT_GROUP_THREADS];
 
 // The most frames of rays the last frame's probe counts for in an unsettled cell's light as shown.
 #define VELK_PROBE_PRIOR 16.0
+#ifdef VELK_PROBE_COUNTING
+// With VELK_PROBE_COUNTING (VELK_PROBE_COUNTS=1), the probes and reflections count what they did
+// for the log into the counts at pc.shapes_base (VELK_PROBE_COUNTS).
 // The deepest any thread's walk stack got, for one write to the log's word a group.
 shared uint s_deepest;
 // What the group's walks did, for the log (VELK_PROBE_COUNT_WALK_PROBES, VELK_PROBE_COUNT_WALK_REFLECT):
@@ -233,6 +236,7 @@ void velk_walk_counts_flush(uint lane, uint word)
     uint count = lane == 0u || lane == 2u ? s_walk[lane] : (s_walk[lane] + 15u) / 16u;
     atomicAdd(velk_light.data[pc.shapes_base + word + lane], count);
 }
+#endif
 // A probe's rays alone, its cell read without rays, or its rays added to its cell.
 #define VELK_CELL_OWN 0u
 #define VELK_CELL_READ_ONLY 1u
@@ -488,14 +492,18 @@ void velk_probes_decide(uint probe)
             } else if (samples > 0u) {
                 mode = VELK_CELL_READ_ONLY;
             }
+#ifdef VELK_PROBE_COUNTING
             if (woken && samples >= VELK_CELL_SETTLED && pc.shapes_base != 0xFFFFFFFFu) {
                 atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_PROBES_READ + 3u], 1u);
             }
+#endif
         }
     }
+#ifdef VELK_PROBE_COUNTING
     if (pc.shapes_base != 0xFFFFFFFFu) {
         atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_PROBES_READ + (mode == VELK_CELL_READ_ONLY ? 0u : mode == VELK_CELL_ADD ? 1u : 2u)], 1u);
     }
+#endif
     uint read_block = velk_probe_read_block(square);
     if (read_block != 0xFFFFFFFFu) {
         uint d = read_block + VELK_PROBE_READ_DECIDE;
@@ -559,10 +567,12 @@ void velk_probes_trace(uint lane)
     vec3 n = vec3(0.0, 1.0, 0.0);
     if (live) live = velk_probe_place(square, width, height, pos, n);
 
+#ifdef VELK_PROBE_COUNTING
     if (lane == 0u) s_deepest = 0u;
     velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
+#endif
 
     vec3 light = vec3(0.0);
     vec3 dir = n;
@@ -633,6 +643,7 @@ void velk_probes_trace(uint lane)
     s_light[lane] = light;
     s_dir[lane] = dir;
     s_uncapped[lane] = uncapped;
+#ifdef VELK_PROBE_COUNTING
     velk_walk_counts_add(live ? 1u : 0u);
     // The deepest the walk's stack got, for the log (VELK_PROBE_COUNT_DEEPEST_PROBES): the group's
     // deepest, written once.
@@ -640,12 +651,15 @@ void velk_probes_trace(uint lane)
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
         atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_WALK_DROPPED], velk_ray_dropped);
     }
+#endif
     memoryBarrierShared();
     barrier();
+#ifdef VELK_PROBE_COUNTING
     velk_walk_counts_flush(lane, VELK_PROBE_COUNT_WALK_PROBES);
     if (lane == 0u && pc.shapes_base != 0xFFFFFFFFu && s_deepest > 0u) {
         atomicMax(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_DEEPEST_PROBES], s_deepest);
     }
+#endif
     if (!live || ray != 0u) return;
 
     // By cosine: the mean radiance weighted by cosine, as the lighting pass takes it, is the mean
@@ -1021,19 +1035,24 @@ uint velk_reflect_trace(uint lane)
     return did;
 }
 
+#ifdef VELK_PROBE_COUNTING
 // What the group's threads did (velk_reflect_trace), summed into the log once a group.
 shared uint s_reflect[7];
+#endif
 #endif
 
 void main()
 {
 #ifdef VELK_REFLECT
     uint lane = gl_LocalInvocationIndex;
+#ifdef VELK_PROBE_COUNTING
     if (lane < 7u) s_reflect[lane] = 0u;
     velk_walk_counts_clear(lane);
     memoryBarrierShared();
     barrier();
+#endif
     uint did = velk_reflect_trace(lane);
+#ifdef VELK_PROBE_COUNTING
     // A ray the screen answered walked no BVH.
     velk_walk_counts_add((did & 2u) != 0u && (did & 64u) == 0u ? 1u : 0u);
     for (uint b = 0u; b < 7u; ++b) {
@@ -1049,6 +1068,7 @@ void main()
     if (velk_ray_dropped != 0u && pc.shapes_base != 0xFFFFFFFFu) {
         atomicAdd(velk_light.data[pc.shapes_base + VELK_PROBE_COUNT_WALK_DROPPED], velk_ray_dropped);
     }
+#endif
 #else
     if ((pc.more.w & 0x80000000u) != 0u) {
         velk_probes_trace(gl_LocalInvocationIndex);

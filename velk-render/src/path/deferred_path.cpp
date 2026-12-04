@@ -315,7 +315,20 @@ bool direct_ray_counts_enabled()
     const char* on = std::getenv("VELK_DIRECT_RAY_COUNTS");
     return on && on[0] == '1';
 }
-// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
+// VELK_PROBE_COUNTS=1: the probes and reflections count what they did for the log
+// (VELK_PROBE_COUNTING); otherwise that code is not built in.
+bool probe_counts_enabled()
+{
+    const char* on = std::getenv("VELK_PROBE_COUNTS");
+    return on && on[0] == '1';
+}
+// VELK_PROBE_PRIOR_COUNTS=1: the probes count for the log how often they found the last frame's
+// probe and a cell the next width up (VELK_PROBE_PRIOR_COUNTS).
+bool probe_prior_counts_enabled()
+{
+    const char* on = std::getenv("VELK_PROBE_PRIOR_COUNTS");
+    return on && on[0] == '1';
+}// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
 constexpr uint32_t kDirectBlockPixels = 2;
 constexpr uint32_t kDirectBlockWords = 3;
@@ -731,8 +744,9 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         }
     }
     // The probes' and reflections' counts (VELK_PROBE_COUNTS), all zero, the probe reads' word in
-    // its DEBUG word.
-    if (!vs.probe_counts.valid()) {
+    // its DEBUG word: while they count, or VELK_LIGHT_READ names pixels.
+    const bool want_counts = probe_counts_enabled() || probe_prior_counts_enabled() || vs.probe_reads.valid();
+    if (want_counts && !vs.probe_counts.valid()) {
         vs.probe_counts = light->alloc(uint64_t(kProbeCountWords) * sizeof(uint32_t));
         if (vs.probe_counts.valid()) {
             uint32_t counts[kProbeCountWords] = {};
@@ -1034,7 +1048,11 @@ void DeferredPath::reserve(IViewEntry& entry, const RenderView& render_view, Fra
     vs.instance_cull.trace_entry = trace_entry_from_env();
     reserve_instance_cull(vs.instance_cull, render_view.batches, ctx, render_view.bvh.plain_partitions,
                           render_view.bvh.plain_partition_count);
-    log_light(vs.instance_cull, vs.probe_counts, vs.probe_reads, vs.light_log_frame, ctx);
+    // The probes' counts are logged while they count; VELK_LIGHT_READ alone keeps the region for
+    // its DEBUG word.
+    const bool counted = probe_counts_enabled() || probe_prior_counts_enabled();
+    const ArenaRegion none{};
+    log_light(vs.instance_cull, counted ? vs.probe_counts : none, vs.probe_reads, vs.light_log_frame, ctx);
 }
 
 void DeferredPath::build_passes(IViewEntry& entry,
@@ -1711,12 +1729,11 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     // last frame's probe at its place (VELK_NO_PROBE_PRIOR).
     const char* no_prior_env = std::getenv("VELK_NO_PROBE_PRIOR");
     const bool no_prior = no_prior_env && no_prior_env[0] == '1';
-    // VELK_PROBE_PRIOR_COUNTS=1: the probes count for the log how often they found the last frame's
-    // probe and a cell the next width up (VELK_PROBE_PRIOR_COUNTS).
-    const char* prior_counts_env = std::getenv("VELK_PROBE_PRIOR_COUNTS");
-    const bool prior_counts = prior_counts_env && prior_counts_env[0] == '1';
+    const bool prior_counts = probe_prior_counts_enabled();
+    const bool counting = probe_counts_enabled();
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0003ULL ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull)
-                 ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull) ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull);
+                 ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull) ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull)
+                 ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -1725,6 +1742,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         if (reads) main_src += "#define VELK_PROBE_READS\n";
         if (no_prior) main_src += "#define VELK_NO_PROBE_PRIOR\n";
         if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";
+        if (counting) main_src += "#define VELK_PROBE_COUNTING\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kLightProbeGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
@@ -1880,13 +1898,15 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
 
     // The trace is the probes' shader with VELK_REFLECT: their hit shading, no material code.
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
-    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0002ULL;
+    const bool counting = probe_counts_enabled();
+    uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0002ULL ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
     if (!pipeline) {
         string main_src;
         main_src += "#define VELK_REFLECT 1\n";
+        if (counting) main_src += "#define VELK_PROBE_COUNTING\n";
         main_src += light_probes_main_src;
         pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(compose_rt_trace(*ctx.snippets, string_view(main_src), kReflectGroupThreads, "#define VELK_LIGHT_WRITE\n")), key);
     }
