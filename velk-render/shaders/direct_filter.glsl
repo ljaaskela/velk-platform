@@ -5,8 +5,8 @@
 // receiver is on a surface like the pixel's, with a history each weighted by how near its
 // receiver is to the pixel on screen (kNearPixels); the highlight: of those, the ones whose
 // receiver also faces within about 10° of it and has its roughness and reflectance; each blended into what
-// the pixel's surface had last frame, where it was on screen on the same surface, held within the
-// range of those samples (kClampSamples). The blocks'
+// the pixel's surface had last frame, where it was on screen on the same surface, held near what
+// those samples say (kClampSigma). The blocks'
 // words from pc.spare0, this frame's history from pc.spare1, the last frame's from pc.mode,
 // VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL). pc.spare6 is the specular attachment, as
 // the lighting reads it.
@@ -15,10 +15,12 @@
 // screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
 // stays where its nearest samples put it; the history smooths what one frame's few samples leave.
 const float kNearPixels = 2.0;
-// A history is held within the least and the most of the samples it is blended with, each channel,
-// when there are at least this many of them: a change all around reaches the pixel at once, and
-// fewer samples are not enough to say what is there.
+// A history is held within the weighted mean of the samples it is blended with, kClampSigma of
+// their weighted spread either side, each channel, when there are at least kClampSamples of them:
+// a change that the samples near the pixel agree on reaches it at once, and fewer samples are not
+// enough to say what is there. The weights are the mean's, so a far sample barely moves the range.
 const float kClampSamples = 3.0;
+const float kClampSigma = 1.0;
 
 // A sample's weight at `q` for the pixel at `coord`: 1 without a history.
 float velk_direct_near(ivec2 q, ivec2 coord, bool history)
@@ -203,8 +205,8 @@ void velk_direct_filter_pixel(ivec2 coord)
     float specular_count = 0.0;
     float diffuse_weight = 0.0;
     float specular_weight = 0.0;
-    vec3 diffuse_least = vec3(1e30), diffuse_most = vec3(0.0);
-    vec3 specular_least = vec3(1e30), specular_most = vec3(0.0);
+    vec3 diffuse_squares = vec3(0.0);
+    vec3 specular_squares = vec3(0.0);
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
@@ -243,16 +245,14 @@ void velk_direct_filter_pixel(ivec2 coord)
             diffuse_sum += w * d;
             diffuse_weight += w;
             diffuse_count += 1.0;
-            diffuse_least = min(diffuse_least, d);
-            diffuse_most = max(diffuse_most, d);
+            diffuse_squares += w * d * d;
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
                 vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
                 specular_sum += w * s;
                 specular_weight += w;
                 specular_count += 1.0;
-                specular_least = min(specular_least, s);
-                specular_most = max(specular_most, s);
+                specular_squares += w * s * s;
             }
         }
     }
@@ -271,6 +271,7 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (specular_count == 0.0 && diffuse_count > 0.0) {
         specular_sum = vec3(0.0);
         specular_weight = 0.0;
+        specular_squares = vec3(0.0);
         for (int dy = -reach; dy <= reach; ++dy) {
             for (int dx = -reach; dx <= reach; ++dx) {
                 ivec2 b = own + ivec2(dx, dy);
@@ -286,17 +287,26 @@ void velk_direct_filter_pixel(ivec2 coord)
                 specular_sum += w * s;
                 specular_weight += w;
                 specular_count += 1.0;
-                specular_least = min(specular_least, s);
-                specular_most = max(specular_most, s);
+                specular_squares += w * s * s;
             }
         }
     }
 
-    // The history within the samples' range, where there are enough of them.
+    // The history within the samples' weighted mean and spread, where there are enough of them.
     bool diffuse_clamps = before && diffuse_count >= kClampSamples;
     bool specular_clamps = before && specular_count >= kClampSamples;
-    vec3 held_diffuse = diffuse_clamps ? clamp(before_diffuse, diffuse_least, diffuse_most) : before_diffuse;
-    vec3 held_specular = specular_clamps ? clamp(before_specular, specular_least, specular_most) : before_specular;
+    vec3 held_diffuse = before_diffuse;
+    vec3 held_specular = before_specular;
+    if (diffuse_clamps) {
+        vec3 m = diffuse_sum / diffuse_weight;
+        vec3 spread = kClampSigma * sqrt(max(diffuse_squares / diffuse_weight - m * m, vec3(0.0)));
+        held_diffuse = clamp(before_diffuse, max(m - spread, vec3(0.0)), m + spread);
+    }
+    if (specular_clamps) {
+        vec3 m = specular_sum / specular_weight;
+        vec3 spread = kClampSigma * sqrt(max(specular_squares / specular_weight - m * m, vec3(0.0)));
+        held_specular = clamp(before_specular, max(m - spread, vec3(0.0)), m + spread);
+    }
     bool clamped = any(notEqual(held_diffuse, before_diffuse)) || any(notEqual(held_specular, before_specular));
 #ifdef VELK_DIRECT_TRACE
     velk_trace_put(VELK_TRACE_CLAMP, (diffuse_clamps ? 1u : 0u) | (any(notEqual(held_diffuse, before_diffuse)) ? 2u : 0u)
