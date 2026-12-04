@@ -328,6 +328,13 @@ bool probe_prior_counts_enabled()
 {
     const char* on = std::getenv("VELK_PROBE_PRIOR_COUNTS");
     return on && on[0] == '1';
+}
+// VELK_NO_INDIRECT_STAND_IN=1: no probe cell stands in for indirect light where the probes are
+// not sure, in the lighting and on transparent surfaces.
+bool no_indirect_stand_in()
+{
+    const char* on = std::getenv("VELK_NO_INDIRECT_STAND_IN");
+    return on && on[0] == '1';
 }// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
 constexpr uint32_t kDirectBlockPixels = 2;
@@ -477,8 +484,7 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     // VELK_NO_INDIRECT_STAND_IN=1: the probes' indirect light as they have it where they are not
     // sure, the environment in place of the probes' cell, to tell what the stand-in shows from the
     // rest.
-    const char* no_stand_in_env = std::getenv("VELK_NO_INDIRECT_STAND_IN");
-    const bool no_stand_in = no_stand_in_env && no_stand_in_env[0] == '1';
+    const bool no_stand_in = no_indirect_stand_in();
     string head;
     if (reads) head.append(string_view("#define VELK_PROBE_READS\n"));
     if (no_stand_in) head.append(string_view("#define VELK_NO_INDIRECT_STAND_IN\n"));
@@ -2874,8 +2880,10 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
         for (auto id : ctx.snippets->frame_intersects()) traced_tag = (traced_tag ^ static_cast<uint64_t>(id)) * 0x100000001b3ULL;
     }
     lit_pc.ray_counts = counts ? direct_ray_slot_word(vs.direct_ray_counts.offset(), ctx.present_counter) : 0xFFFFFFFFu;
-    lit_pc.probe_cells = traced && vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t))
-                                                          : 0xFFFFFFFFu;
+    // With VELK_NO_INDIRECT_STAND_IN=1 no cell stands in: the environment, as in the lighting.
+    lit_pc.probe_cells = traced && vs.probe_cells.valid() && !no_indirect_stand_in()
+                       ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t))
+                       : 0xFFFFFFFFu;
     if (traced_tag != vs.transparent_traced_tag) {
         vs.transparent_traced_tag = traced_tag;
         vs.transparent_dirty = true;
