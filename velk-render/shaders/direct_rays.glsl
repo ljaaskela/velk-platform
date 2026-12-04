@@ -12,7 +12,8 @@
 // weighed by what each brings it unshadowed (velk_surface_light, the luminance of all its terms),
 // those bringing at least kDirectShare of the most, up to kDirectTraced, and one of the rest
 // picked by the hash in proportion to what it brings among them: at most kDirectTraced + 1
-// lights. For each a ray from the pixel to the light's centre through the scene, and a march on
+// lights. For each a ray from the pixel through the scene to a place on the light, a new one each
+// time the block traces (velk_light_sample_way: the centre of a light of no size), and a march on
 // screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
 // pc.spare0: the sum of those lights' diffuse light and highlight there, as far as each gets
 // through, the picked one's over its chance. pc.spare6 is the
@@ -138,15 +139,20 @@ void main()
                     ++count;
                 }
                 float lift = velk_point_lift(p);
+                // This block's sample count: it traces every other frame (velk_direct_block_active).
+                uint sample_index = VELK_GLOBALS.present_counter >> 1u;
+                uint place = block.y * blocks.x + block.x;
                 for (uint c = 0u; c < count; ++c) {
                     uint i = slots[chosen[c]];
                     Light light = velk_light_at(pc.lights_base + i);
-                    bool hit = velk_points_blocked(light, p, nrm, lift, two_sided) > 0.0;
+                    // A place on the light, a new one each time the block traces, for its penumbra;
+                    // the ray and the march on screen both toward it.
+                    float to_light;
+                    vec3 way = velk_light_sample_way(light, p, velk_light_xi(place, i, sample_index), to_light);
+                    bool hit = velk_points_blocked(p, nrm, lift, two_sided, way, to_light) > 0.0;
                     by_ray = by_ray || hit;
                     if (!hit) {
-                        // On screen right in front of it, toward the same light.
-                        float to_light;
-                        vec3 way = velk_direct_way(light, p, to_light);
+                        // On screen right in front of it, toward the same place.
                         vec3 facing = dot(nrm, nrm) > 0.0 && two_sided && dot(nrm, way) < 0.0 ? -nrm : nrm;
                         hit = velk_direct_contact(p, facing, way, to_light * 0.999, lift, kContactPixels);
                         by_contact = by_contact || hit;

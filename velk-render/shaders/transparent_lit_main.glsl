@@ -62,7 +62,10 @@ void main()
             point_through[k] = 1.0;
             if (point_lights[k] == VELK_LIGHT_NONE || gl_HelperInvocation) continue;
             Light light = velk_light_at(pc.lights_base + point_lights[k]);
-            point_through[k] = 1.0 - velk_points_blocked(light, v_rel_pos, N, lift, transmission > 0.0);
+            // Its centre: a fragment has no history to make a penumbra of samples.
+            float dist;
+            vec3 way = velk_light_centre_way(light, v_rel_pos, dist);
+            point_through[k] = 1.0 - velk_points_blocked(v_rel_pos, N, lift, transmission > 0.0, way, dist);
         }
         points = true;
 #if defined(VELK_DIRECT_RAY_COUNTS) && defined(VELK_FRAGMENT_STORES)

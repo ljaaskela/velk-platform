@@ -298,11 +298,12 @@ vec3 velk_probe_light(uint index, vec3 at, vec3 n, float stand_in, vec3 to_viewe
 
 // The direct light a hit at `at` facing `n` gets, sampled, as velk_probe_light brings it (no
 // albedo): one of its lights (velk_light_slots_at) picked by `h` with a chance in proportion to
-// what it brings unshadowed, through a ray to it (velk_points_blocked), over that chance.
-// `to_viewer` points back along the ray that hit it, for a stand-in (RayHit::stand_in). A thin
-// sheet passing `transmission` takes that share from behind it. The hit's own walk counts
-// (velk_ray_*) are kept as the hit's ray left them.
-vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, float transmission, uint h)
+// what it brings unshadowed, through a ray to it (velk_points_blocked), over that chance. The ray
+// aims at a place on the light (velk_light_sample_way): the frame's of the hit's ray `place`
+// (velk_light_xi), apart from `h`. `to_viewer` points back along the ray that hit it, for a
+// stand-in (RayHit::stand_in). A thin sheet passing `transmission` takes that share from behind
+// it. The hit's own walk counts (velk_ray_*) are kept as the hit's ray left them.
+vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, float transmission, uint h, uint place)
 {
     g_probe_top_light = 0xFFFFFFFFu;
     g_probe_top = 0.0;
@@ -327,7 +328,9 @@ vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, floa
     uvec2 walked_more = uvec2(velk_ray_tris, velk_ray_steps);
     // A stand-in for small pieces faces every way (velk_points_blocked).
     vec3 nrm = hit.stand_in >= 0.0 ? vec3(0.0) : n;
-    bool blocked = velk_points_blocked(light, at, nrm, velk_point_lift(at), transmission > 0.0) > 0.0;
+    float dist;
+    vec3 way = velk_light_sample_way(light, at, velk_light_xi(place, slots[picked], VELK_GLOBALS.present_counter), dist);
+    bool blocked = velk_points_blocked(at, nrm, velk_point_lift(at), transmission > 0.0, way, dist) > 0.0;
     velk_ray_top_nodes = walked.x;
     velk_ray_partitions = walked.y;
     velk_ray_partition_nodes = walked.z;
@@ -607,7 +610,7 @@ void velk_probes_trace(uint lane)
             // ray to a light, and its indirect light.
             vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.x, at, hn, width, height, across) : vec3(0.0);
             uint h = velk_direct_hash((probe * VELK_PROBE_RAYS + ray) ^ velk_direct_hash(g.present_counter ^ 0x50524f42u));
-            vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h);
+            vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h, probe * VELK_PROBE_RAYS + ray);
             // Emission at most the ceiling, its colour kept: a small, very bright surface one ray
             // of four happens to hit would otherwise make the probe a blotch.
             float emission_lum = dot(emission, vec3(0.2126, 0.7152, 0.0722));
@@ -1020,7 +1023,7 @@ uint velk_reflect_trace(uint lane)
         velk_probe_surface(hit, albedo, metal, emission, lit, transmission);
         vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.w, at, hn, width, height, across) : vec3(0.0);
         uint h = velk_direct_hash((uint(pixel.y) * width + uint(pixel.x)) ^ velk_direct_hash(g.present_counter ^ 0x5245464cu));
-        vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h);
+        vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h, uint(pixel.y) * width + uint(pixel.x));
         // Its metal: what it mirrors of the environment, half blurred, its own roughness not known.
         light = albedo * (direct + indirect)
               + emission

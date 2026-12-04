@@ -54,18 +54,6 @@ ivec2 velk_direct_receiver(uvec2 block, uint h, uint width, uint height)
     return ivec2(min(block * s + uvec2(h % s, (h / s) % s), uvec2(width - 1u, height - 1u)));
 }
 
-// The way from `p` to `light` and how far it is, 1e30 for a directional light.
-vec3 velk_direct_way(Light light, vec3 p, out float dist)
-{
-    if (light.flags.x == 0u) {
-        dist = 1e30;
-        return normalize(-light.direction.xyz);
-    }
-    vec3 to = light.position.xyz - p;
-    dist = length(to);
-    return to / max(dist, 1e-6);
-}
-
 // Whether a surface on screen is between `p`, lifted by `lift` off its surface facing `n` (none
 // for no length: lifted toward the light), and the light the way `way`, within `pixels` of it on
 // screen or `reach` if that is nearer: 16 steps, a step hitting where the surface on screen is
