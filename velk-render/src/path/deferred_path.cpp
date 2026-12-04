@@ -292,13 +292,29 @@ bool no_occlusion_culling() { return env_uint("VELK_NO_OCCLUSION", 1, 1) != 0u; 
 // frame F's in slot F % kDirectRaySlots. The shaders count only with VELK_DIRECT_RAY_COUNTS
 // defined.
 constexpr uint32_t kDirectRaySlots = 8;
-constexpr uint32_t kDirectRaySlotWords = 32;
+constexpr uint32_t kDirectRaySlotWords = 48;
 constexpr uint32_t kDirectRayCounts = 8;
 // In a frame's slot, what became of the lit pixels' histories in the filter, VELK_FILTER_COUNTS
 // words (direct_filter.glsl).
 constexpr uint32_t kDirectRayFilter = 16;
 constexpr uint32_t kDirectRayFilterCounts = 16;
 static_assert(kDirectRayFilter + kDirectRayFilterCounts <= kDirectRaySlotWords, "the filter's counts fit the slot");
+// In a frame's slot, the direct rays through the scene by whether they were blocked: rays, steps
+// and nodes each (direct_rays.glsl's VELK_DIRECT_SPLIT).
+constexpr uint32_t kDirectRaySplit = 32;
+static_assert(kDirectRaySplit >= kDirectRayFilter + kDirectRayFilterCounts && kDirectRaySplit + 6 <= kDirectRaySlotWords,
+              "the split counts fit the slot");
+// Past the split, the filter's lit pixels with a sample and the moving ones of them
+// (direct_filter.glsl's VELK_FILTER_SAMPLED and VELK_FILTER_MOVING, from kDirectRayFilter).
+static_assert(kDirectRayFilter + 23 >= kDirectRaySplit + 6 && kDirectRayFilter + 25 <= kDirectRaySlotWords,
+              "the filter's moving counts fit the slot past the split");
+// VELK_DIRECT_CLOSEST=1 (debug, design-notes/direct_occlusion_reuse_trial.md): the direct rays ask
+// for the nearest blocker instead of the first the walk meets, to measure what that costs.
+bool direct_closest_enabled()
+{
+    const char* on = std::getenv("VELK_DIRECT_CLOSEST");
+    return on && on[0] == '1';
+}
 // In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
 // (transparent_lit_main.glsl).
 constexpr uint32_t kDirectRayTransparentRays = 12;
@@ -341,6 +357,114 @@ bool no_indirect_stand_in()
 constexpr uint32_t kDirectBlockPixels = 2;
 constexpr uint32_t kDirectBlockWords = 4;
 constexpr uint32_t kDirectPixelWords = 4;
+// VELK_DIRECT_GRADIENT=1 (debug, design-notes/direct_gradient_trial.md): each traced block replays
+// the sample it traced last time toward its strongest light, from a record a block after the
+// histories (direct_light.glsl), and the log counts what the replays found, per frame, within
+// VELK_DIRECT_GRADIENT_RECT=x0,y0,x1,y1 if given.
+constexpr uint32_t kDirectRecordWords = 7;
+// A frame's slot: the counts (direct_rays.glsl's VELK_GRADIENT_* and VELK_D1_*), then the
+// still-view diagnostic's details.
+constexpr uint32_t kDirectGradientWords = 1024;
+constexpr uint32_t kDirectD1Logged = 65;
+constexpr uint32_t kDirectD1Detail = 96;
+constexpr uint32_t kDirectD1DetailWords = 24;
+constexpr uint32_t kDirectD1Details = 32;
+static_assert(kDirectD1Detail + kDirectD1Details * kDirectD1DetailWords <= kDirectGradientWords, "the details fit the slot");
+bool direct_gradient_enabled()
+{
+    const char* on = std::getenv("VELK_DIRECT_GRADIENT");
+    return on && on[0] == '1';
+}
+// The rectangle in environment variable `name`, x0,y0,x1,y1, as its corners x | y << 16,
+// kLightNone for the whole image.
+void direct_rect(const char* name, uint32_t& lo, uint32_t& hi)
+{
+    lo = hi = 0xFFFFFFFFu;
+    const char* at = std::getenv(name);
+    unsigned x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (at && std::sscanf(at, "%u,%u,%u,%u", &x0, &y0, &x1, &y1) == 4) {
+        lo = x0 | (y0 << 16);
+        hi = x1 | (y1 << 16);
+    }
+}
+void direct_gradient_rect(uint32_t& lo, uint32_t& hi)
+{
+    direct_rect("VELK_DIRECT_GRADIENT_RECT", lo, hi);
+}
+// VELK_DIRECT_REUSE=1 (debug, design-notes/direct_occlusion_reuse_trial.md, T4b): the rays pass
+// judges estimates of what receivers see of the sun against a reference (direct_rays.glsl's
+// VELK_REUSE_*), within VELK_DIRECT_REUSE_RECT=x0,y0,x1,y1 if given; the log sums them over the
+// frames from VELK_DIRECT_REUSE_FROM (60 if not given), every 50 frames. Not with
+// VELK_DIRECT_GRADIENT, whose words it shares.
+constexpr uint32_t kDirectReuseWords = 2560;
+constexpr uint32_t kDirectReuseEstimators = 6;
+constexpr uint32_t kDirectReuseBins = 129;
+bool direct_reuse_enabled()
+{
+    const char* on = std::getenv("VELK_DIRECT_REUSE");
+    return on && on[0] == '1';
+}
+uint64_t direct_reuse_from()
+{
+    const char* at = std::getenv("VELK_DIRECT_REUSE_FROM");
+    return at ? std::strtoull(at, nullptr, 10) : 60u;
+}
+// Logs the summed counts `t` of `frames` frames (direct_rays.glsl's VELK_REUSE_* words).
+void log_direct_reuse(const int64_t* t, uint64_t frames)
+{
+    const double scale = 1024.0;
+    const double receivers = double(t[1] > 0 ? t[1] : 1);
+    VELK_LOG(I,
+             "direct reuse: frames %llu, receivers %lld, excluded %lld, own below surface %lld, early-out only blocked %lld, "
+             "nearest only blocked %lld, N=1 differs %lld, own density 0 %lld, all blocked N=2 %lld N=4 %lld; group sizes "
+             "N=2 %lld/%lld/%lld, N=4 %lld/%lld/%lld/%lld/%lld; steps a receiver: early-out %.1f, nearest %.1f, 3 more early-out "
+             "%.1f; lit %lld umbra %lld penumbra %lld",
+             static_cast<unsigned long long>(frames), static_cast<long long>(t[1]), static_cast<long long>(t[2]),
+             static_cast<long long>(t[3]), static_cast<long long>(t[4]), static_cast<long long>(t[5]),
+             static_cast<long long>(t[6]), static_cast<long long>(t[7]), static_cast<long long>(t[8]),
+             static_cast<long long>(t[9]), static_cast<long long>(t[10]), static_cast<long long>(t[11]),
+             static_cast<long long>(t[12]), static_cast<long long>(t[13]), static_cast<long long>(t[14]),
+             static_cast<long long>(t[15]), static_cast<long long>(t[16]), static_cast<long long>(t[17]),
+             double(t[18]) / receivers, double(t[19]) / receivers, double(t[20]) / receivers, static_cast<long long>(t[22]),
+             static_cast<long long>(t[23]), static_cast<long long>(t[24]));
+    static const char* const kNames[kDirectReuseEstimators] = {"early-out 1", "early-out 2", "early-out 3",
+                                                               "early-out 4", "reuse N=2",   "reuse N=4"};
+    static const char* const kClasses[3] = {"lit", "umbra", "penumbra"};
+    for (uint32_t e = 0; e < kDirectReuseEstimators; ++e) {
+        for (uint32_t c = 0; c < 3; ++c) {
+            const int64_t n = t[22 + c];
+            if (n <= 0) continue;
+            const int64_t* s = t + 32 + (e * 3 + c) * 3;
+            const int64_t* h = t + 128 + (e * 3 + c) * kDirectReuseBins;
+            // The error's size below which a share of the receivers is: the upper edge of its bin.
+            auto percentile = [&](double share) {
+                const double want = share * double(n);
+                int64_t seen = 0;
+                for (uint32_t b = 0; b < kDirectReuseBins; ++b) {
+                    seen += h[b];
+                    if (double(seen) >= want) return double(b + 1) / 128.0;
+                }
+                return 2.0;
+            };
+            const double bias = double(s[0]) / scale / double(n);
+            const double mse = double(s[1]) / scale / double(n);
+            VELK_LOG(I, "direct reuse %s %s: %lld, bias %+.4f, rmse %.4f, |error| p50 %.3f p90 %.3f p99 %.3f p99.9 %.3f, below 0 %.3f%%",
+                     kNames[e], kClasses[c], static_cast<long long>(n), bias, std::sqrt(mse > 0.0 ? mse : 0.0), percentile(0.5),
+                     percentile(0.9), percentile(0.99), percentile(0.999), 100.0 * double(s[2]) / double(n));
+        }
+    }
+    static const char* const kPairNames[3] = {"early-out 1", "reuse N=2", "reuse N=4"};
+    for (uint32_t a = 0; a < 3; ++a) {
+        const int64_t* in = t + 96 + (a * 2) * 4;
+        const int64_t* out = t + 96 + (a * 2 + 1) * 4;
+        auto correlation = [&](const int64_t* p) {
+            const double d = std::sqrt(double(p[1]) * double(p[2]));
+            return d > 0.0 ? double(p[0]) / d : 0.0;
+        };
+        VELK_LOG(I, "direct reuse %s: error correlation of horizontal neighbours in one group %.4f (%lld pairs), across two %.4f (%lld)",
+                 kPairNames[a], correlation(in), static_cast<long long>(in[3]), correlation(out), static_cast<long long>(out[3]));
+    }
+}
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
 // two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
 // each as the counts have). The pixels as x | y << 16, 0xFFFFFFFF for none.
@@ -687,6 +811,28 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             }
         }
     }
+    if (direct_gradient_enabled() && !vs.direct_gradient_counts.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.direct_gradient_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectGradientWords * sizeof(uint32_t));
+            if (vs.direct_gradient_counts.valid()) {
+                vector<uint32_t> zero(kDirectRaySlots * kDirectGradientWords, 0u);
+                debug->write_at(vs.direct_gradient_counts.offset(), zero.data(), zero.size() * sizeof(uint32_t));
+            }
+        }
+    }
+    if (direct_reuse_enabled() && !vs.direct_reuse_counts.valid()) {
+        if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
+            vs.direct_reuse_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectReuseWords * sizeof(uint32_t));
+            if (vs.direct_reuse_counts.valid()) {
+                vector<uint32_t> zero(kDirectReuseWords, 0u);
+                for (uint32_t slot = 0; slot < kDirectRaySlots; ++slot) {
+                    debug->write_at(vs.direct_reuse_counts.offset() + uint64_t(slot) * kDirectReuseWords * sizeof(uint32_t),
+                                    zero.data(), kDirectReuseWords * sizeof(uint32_t));
+                }
+                vs.direct_reuse_totals.resize(kDirectReuseWords, 0);
+            }
+        }
+    }
     uint32_t trace_pixels[kDirectTracePixels];
     if (direct_trace_pixels(trace_pixels) && !vs.direct_trace_words.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
@@ -706,16 +852,28 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             const uint64_t blocks = uint64_t((size.x + kDirectBlockPixels - 1u) / kDirectBlockPixels)
                                   * ((size.y + kDirectBlockPixels - 1u) / kDirectBlockPixels);
             const uint64_t pixels = uint64_t(size.x) * size.y;
-            vs.direct_words = arena->alloc((blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords) * sizeof(uint32_t));
+            // With VELK_DIRECT_GRADIENT, the records after the histories, cleared: none is valid.
+            const uint64_t records = direct_gradient_enabled() ? blocks * kDirectRecordWords : 0u;
+            vs.direct_words = arena->alloc((blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords + records) * sizeof(uint32_t));
             vs.direct_size = size;
             vs.direct_frames = 0;
+            if (records != 0u && vs.direct_words.valid()) {
+                static constexpr uint32_t kZeroWords = 4096;
+                const uint32_t zero[kZeroWords] = {};
+                const uint64_t first = vs.direct_words.offset()
+                                     + (blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords) * sizeof(uint32_t);
+                for (uint64_t done = 0; done < records; done += kZeroWords) {
+                    const uint64_t words = std::min<uint64_t>(kZeroWords, records - done);
+                    arena->write_at(first + done * sizeof(uint32_t), zero, words * sizeof(uint32_t));
+                }
+            }
         }
     }
     auto arena = ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t));
     auto light = light_arena(ctx);
     if (!arena || !light) return;
-    if (!vs.light_changes.valid()) {
-        vs.light_changes = light->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
+    for (auto& list : vs.light_changes) {
+        if (!list.valid()) list = light->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
     }
     // A development aid: VELK_LIGHT_READ=x,y;x,y;... names up to kLightReadPixels pixels whose
     // probes the lighting and the probes' passes write and the log prints, in a block of its own
@@ -935,6 +1093,44 @@ void DeferredPath::emit_tiny_cluster_pass(ViewState& vs, FrameContext& ctx, IRen
         rec.declare(GpuWork::Compute | GpuWork::Indirect,
                     {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Indirect}});
     });
+}
+
+bool DeferredPath::ensure_direct_fast_table(FrameContext& ctx)
+{
+    if (direct_fast_table_.valid()) return true;
+    if (direct_fast_tried_) return false;
+    direct_fast_tried_ = true;
+    const char* path = std::getenv("VELK_DIRECT_FAST");
+    if (!path || !path[0]) return false;
+    // The file: width, height, depth, then a word a sample (direct_rays.glsl's velk_direct_xi).
+    std::FILE* file = std::fopen(path, "rb");
+    if (!file) {
+        VELK_LOG(W, "VELK_DIRECT_FAST: cannot open %s; the direct rays keep R2", path);
+        return false;
+    }
+    uint32_t size[3] = {};
+    vector<uint32_t> words;
+    bool read = std::fread(size, sizeof(uint32_t), 3, file) == 3 && size[0] != 0 && size[1] != 0 && size[2] != 0
+             && uint64_t(size[0]) * size[1] * size[2] <= (64u << 20);
+    if (read) {
+        const size_t samples = size_t(size[0]) * size[1] * size[2];
+        words.resize(3 + samples);
+        words[0] = size[0];
+        words[1] = size[1];
+        words[2] = size[2];
+        read = std::fread(words.data() + 3, sizeof(uint32_t), samples, file) == samples;
+    }
+    std::fclose(file);
+    auto arena = light_arena(ctx);
+    if (!read || !arena) {
+        VELK_LOG(W, "VELK_DIRECT_FAST: %s is not a table; the direct rays keep R2", path);
+        return false;
+    }
+    direct_fast_table_ = arena->alloc(words.size() * sizeof(uint32_t));
+    if (!direct_fast_table_.valid()) return false;
+    arena->write_at(direct_fast_table_.offset(), words.data(), words.size() * sizeof(uint32_t));
+    VELK_LOG(I, "VELK_DIRECT_FAST: %ux%ux%u samples from %s", size[0], size[1], size[2], path);
+    return true;
 }
 
 bool DeferredPath::ensure_ltc_tables(FrameContext& ctx, IRenderGraph& graph)
@@ -1515,7 +1711,8 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     vs.lights_moved = false;
     vs.light_changes_all = false;
     vs.light_changes_listed = false;
-    if (!vs.light_changes.valid() || !vs.light_header.valid()) return;
+    ArenaRegion& list = vs.light_changes[ctx.present_counter & 1u];
+    if (!list.valid() || !vs.light_header.valid()) return;
     // The change list is in the light arena.
     auto arena = light_arena(ctx);
     if (!arena) return;
@@ -1703,13 +1900,13 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     // those near it.
     vs.light_changes_all = all;
     vs.light_changes_listed = !all && count != 0;
-    if (!all && count == 0) return;
+    // Written every frame, nothing changed too: the direct light reads this frame's and last
+    // frame's.
     words[kChangeListCount] = all ? 0u : count;
     words[kChangeListAll] = all ? 1u : 0u;
     if (all) words.resize(kLightChangeHeaderWords);
-    if (vs.light_changes.valid()) {
-        arena->update_at(vs.light_changes.offset(), words.data(), words.size() * sizeof(uint32_t));
-    }
+    arena->update_at(list.offset(), words.data(), words.size() * sizeof(uint32_t));
+    vs.light_changes_made[ctx.present_counter & 1u] = ctx.present_counter;
 }
 
 void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
@@ -1790,7 +1987,8 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     const char* own_rays = std::getenv("VELK_PROBES_OWN_RAYS");
     pc.more[0] = own_rays && own_rays[0] == '1' ? kLightNone : cells_word;
     pc.more[1] = vs.probe_cells_woken;
-    pc.more[2] = vs.light_changes_listed ? static_cast<uint32_t>(vs.light_changes.offset() / sizeof(uint32_t)) : kLightNone;
+    pc.more[2] = vs.light_changes_listed ? static_cast<uint32_t>(vs.light_changes[ctx.present_counter & 1u].offset() / sizeof(uint32_t))
+                                         : kLightNone;
     // The probes that cast rays (more.w), which the decide fills and the trace (bit 31) reads.
     const uint32_t list_word = static_cast<uint32_t>(vs.light_probe_list.offset() / sizeof(uint32_t));
     pc.more[3] = list_word;
@@ -2468,19 +2666,25 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
         static const char* const kClamp[4] = {"off", "in", "?", "moved"};
         // Where the penumbra's half width came from (direct_filter.glsl).
         static const char* const kPenumbraFrom[4] = {"nowhere", "near", "ring", "?"};
+        // What the gradient trial's replay found (direct_light.glsl's VELK_DIRECT_REPLAY_*).
+        static const char* const kReplay[4] = {"missing", "changed receiver", "stable", "changed"};
         char line[4096];
         int n = std::snprintf(line, sizeof(line),
                               "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
                               "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "clamp D %s S %s | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
-                              "penumbra %.2f px (found %.2f from %s, own block %.2f, parity %u) wide taps %u | blocks",
+                              "penumbra %.2f px (found %.2f from %s, own block %.2f, parity %u) wide taps %u (near %u, off %u, "
+                              "unsampled %u, other surface %u, taken %u, distinct %u) | gradient own %s%s, tile changed %u, "
+                              "pick %s | blocks",
                               k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
                               kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
                               f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32),
                               kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], f(33), f(34),
                               f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u, f(168), f(170), kPenumbraFrom[w[172] & 3u], f(171), (w[172] >> 4) & 1u,
-                              w[169]);
+                              w[169], w[173] & 63u, (w[173] >> 6) & 63u, (w[173] >> 12) & 63u, (w[173] >> 18) & 63u,
+                              (w[173] >> 24) & 63u, w[174], (w[175] & 8u) ? kReplay[w[175] & 3u] : "idle",
+                              (w[175] & 4u) ? " (pick)" : "", (w[175] >> 4) & 1u, (w[175] & 128u) ? kReplay[(w[175] >> 5) & 3u] : "none");
         const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
         for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {
             const uint32_t* e = w + 42 + b * 5;
@@ -2515,9 +2719,14 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     const bool counts = vs.direct_ray_counts.valid();
     uint32_t trace_pixels[kDirectTracePixels];
     const bool tracing = direct_trace_pixels(trace_pixels) && vs.direct_trace_words.valid();
-    auto debug = counts || tracing ? ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))
-                                   : IGpuArena::Ptr{};
-    if ((counts || tracing) && !debug) return;
+    // The records are made with the words only while the switch is on (ensure_arena_words).
+    const bool gradient = vs.direct_gradient_counts.valid() && direct_gradient_enabled();
+    // The trial uses the gradient's push constants: not with it.
+    const bool reuse = vs.direct_reuse_counts.valid() && !gradient;
+    auto debug = counts || tracing || gradient || reuse
+                   ? ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))
+                   : IGpuArena::Ptr{};
+    if ((counts || tracing || gradient || reuse) && !debug) return;
     constexpr uint64_t kDirectRaysTag = 0x4449'5245'4354'5202ULL;
     constexpr uint64_t kDirectFilterTag = 0x4449'5245'4354'4601ULL;
     // The rays evaluate the lights as the lighting does: area lights in closed form when there are any.
@@ -2528,16 +2737,42 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
         has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
         has_sized_light = has_sized_light || l.params[3] > 0.f;
     }
-    auto pipeline = counts ? compose_deferred_compute_pipeline(ctx, string_view("#define VELK_DIRECT_RAY_COUNTS\n"),
-                                                               kDirectRaysTag ^ 0x434e'5400'0000'0000ULL, has_area_light, 5u,
-                                                               direct_rays_main_src)
-                           : compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u);
+    constexpr uint64_t kGradientTag = 0x0047'5241'4400'0000ULL;
+    constexpr uint64_t kFastTag = 0x0000'0046'4153'5400ULL;
+    // Without the table the rays keep R2.
+    const bool fast = ensure_direct_fast_table(ctx);
+    string rays_defines;
+    if (counts) rays_defines.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
+    if (gradient) rays_defines.append(string_view("#define VELK_DIRECT_GRADIENT\n"));
+    // VELK_D1_CAMERA_PLACE=1 (debug, with the gradient, a still camera only): records keep their
+    // place relative to the camera.
+    const char* camera_place_env = std::getenv("VELK_D1_CAMERA_PLACE");
+    const bool camera_place = gradient && camera_place_env && camera_place_env[0] == '1';
+    if (camera_place) rays_defines.append(string_view("#define VELK_D1_CAMERA_PLACE\n"));
+    if (fast) rays_defines.append(string_view("#define VELK_DIRECT_FAST\n"));
+    const bool closest = direct_closest_enabled();
+    if (closest) rays_defines.append(string_view("#define VELK_DIRECT_CLOSEST\n"));
+    if (reuse) rays_defines.append(string_view("#define VELK_DIRECT_REUSE\n"));
+    const uint64_t rays_tag = kDirectRaysTag ^ (counts ? 0x434e'5400'0000'0000ULL : 0ULL) ^ (gradient ? kGradientTag : 0ULL)
+                            ^ (fast ? kFastTag : 0ULL) ^ (closest ? 0x0000'0000'434c'4f53ULL : 0ULL)
+                            ^ (reuse ? 0x0000'5255'0000'0000ULL : 0ULL) ^ (camera_place ? 0x4350'0000'0000'0000ULL : 0ULL);
+    auto pipeline = rays_defines.empty()
+                      ? compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u)
+                      : compose_deferred_compute_pipeline(ctx, string_view(rays_defines), rays_tag, has_area_light, 5u,
+                                                          direct_rays_main_src);
     string filter_defines;
     if (tracing) filter_defines.append(string_view("#define VELK_DIRECT_TRACE\n"));
     if (counts) filter_defines.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
     if (has_sized_light) filter_defines.append(string_view("#define VELK_DIRECT_SIZED\n"));
+    if (gradient) filter_defines.append(string_view("#define VELK_DIRECT_GRADIENT\n"));
+    // VELK_DIRECT_ALL_MOVING=1 (debug): the filter takes every pixel as moving, its history as
+    // before the static history (design-notes/direct_static_history.md).
+    const char* all_moving_env = std::getenv("VELK_DIRECT_ALL_MOVING");
+    const bool all_moving = all_moving_env && all_moving_env[0] == '1';
+    if (all_moving) filter_defines.append(string_view("#define VELK_DIRECT_ALL_MOVING\n"));
     const uint64_t filter_tag = kDirectFilterTag ^ (tracing ? 0x5452'4143'4500'0000ULL : 0ULL)
-                              ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL) ^ (has_sized_light ? 0x0000'5349'5a00'0000ULL : 0ULL);
+                              ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL) ^ (has_sized_light ? 0x0000'5349'5a00'0000ULL : 0ULL)
+                              ^ (gradient ? kGradientTag : 0ULL) ^ (all_moving ? 0x414d'0000'0000'0000ULL : 0ULL);
     auto filter_pipeline = filter_defines.empty()
                              ? compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u)
                              : compose_deferred_compute_pipeline(ctx, string_view(filter_defines), filter_tag, false, 5u,
@@ -2571,12 +2806,84 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                 VELK_LOG(I,
                          "direct filter: frame %llu, lit pixels %u: no last frame %u, off screen then %u, no estimate there %u, "
                          "another distance %u, another facing %u, history kept %u (of them no sample alike %u, samples "
-                         "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8: %u; moved into the samples' range %u); "
-                         "no history and no sample %u",
+                         "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8 and more: %u; moved into the samples' range %u); "
+                         "no history and no sample %u; with a sample %u, of them moving %u",
                          static_cast<unsigned long long>(vs.direct_ray_frame[slot]), f[0], f[1], f[2], f[3], f[4], f[5], f[6],
-                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[15], f[8]);
+                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[15], f[8], f[23], f[24]);
+                const uint32_t* s = w + kDirectRaySplit;
+                VELK_LOG(I,
+                         "direct rays split: frame %llu, blocked rays %u steps %u nodes %u; open rays %u steps %u nodes %u",
+                         static_cast<unsigned long long>(vs.direct_ray_frame[slot]), s[0], s[1], s[2], s[3], s[4], s[5]);
             }
             if (tracing) log_direct_trace(*debug, vs.direct_trace_words.offset(), slot, vs.direct_ray_frame[slot]);
+            if (gradient) {
+                vector<uint32_t> words(kDirectGradientWords, 0u);
+                debug->read_at(vs.direct_gradient_counts.offset() + uint64_t(slot) * kDirectGradientWords * sizeof(uint32_t),
+                               words.data(), kDirectGradientWords * sizeof(uint32_t));
+                const uint32_t* w = words.data();
+                VELK_LOG(I,
+                         "direct gradient: frame %llu (stamp %u), records %u: missing %u, changed receiver %u, stable %u, "
+                         "changed %u; recorded %u; replay rays %u blocked %u | tiles %u, changed %u; pick changed %u, "
+                         "missed %u, no pair %u (of them changed %u)",
+                         static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[0], w[1], w[2], w[3], w[4], w[5], w[14],
+                         w[12], w[13], w[6], w[7], w[8], w[9], w[10], w[11]);
+                VELK_LOG(I,
+                         "direct gradient flips: frame %llu, other light %u; same light: agree stable %u, agree changed %u, "
+                         "flip stable %u, flip changed %u; arrivals %u, no flip %u; tiles changed %u, a flip shows %u",
+                         static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[16], w[17], w[18], w[19], w[20], w[21],
+                         w[22], w[23], w[24]);
+                // The still-view diagnostic (direct_rays.glsl's VELK_D1_*).
+                const uint32_t logged = w[kDirectD1Logged];
+                VELK_LOG(I,
+                         "direct d1: frame %llu, rebuilt now unlike original %u, met motion %u; matched replays like original "
+                         "and rebuilt %u, unlike rebuilt only %u, unlike original only %u, unlike both %u; unlike rebuilt: "
+                         "segment %u cone %u light %u all %u motion %u, any with segment %u, any with cone %u, lists unknown "
+                         "%u, rebuilt open %u, block moving %u; like rebuilt: segment %u cone %u light %u all %u motion %u, "
+                         "any with segment %u, any with cone %u, lists unknown %u, block moving %u; logged %u, details of %u",
+                         static_cast<unsigned long long>(vs.direct_ray_frame[slot]), w[32], w[33], w[34], w[35], w[36], w[37],
+                         w[40], w[41], w[42], w[43], w[44], w[45], w[46], w[47], w[48], w[49], w[50], w[51], w[52], w[53],
+                         w[54], w[55], w[56], w[57], w[59], logged, std::min(logged, kDirectD1Details));
+                for (uint32_t d = 0; d < std::min(logged, kDirectD1Details); ++d) {
+                    const uint32_t* e = w + kDirectD1Detail + d * kDirectD1DetailWords;
+                    float f[13];
+                    std::memcpy(f, e, sizeof(f));
+                    const uint32_t bits = e[1];
+                    const uint32_t flags = bits >> 24;
+                    VELK_LOG(I,
+                             "direct d1 detail: frame %llu (written %u, stamp %u), block %u,%u, light %u, original %u rebuilt %u "
+                             "replay %u, own %u (same light %u), motion replay %u original %u, flags segment %u cone %u light "
+                             "%u all %u motion %u unknown %u, place %.4f,%.4f,%.4f lift %.5f normal 0x%08x, way %.6f,%.6f,%.6f, "
+                             "blocker %.4f, to light %.4g, walk patches %u quads %u clusters %u meshes %u dropped %u steps %u",
+                             static_cast<unsigned long long>(vs.direct_ray_frame[slot]), e[19], e[2], e[0] & 0xFFFFu, e[0] >> 16,
+                             bits & 0xFFFFu, (bits >> 16) & 1u, (bits >> 17) & 1u, (bits >> 18) & 1u, (bits >> 19) & 1u,
+                             (bits >> 20) & 1u, (bits >> 21) & 1u, (bits >> 22) & 1u, flags & 1u, (flags >> 1) & 1u,
+                             (flags >> 2) & 1u, (flags >> 3) & 1u, (flags >> 4) & 1u, (flags >> 5) & 1u, f[3], f[4], f[5], f[6],
+                             e[7], f[8], f[9], f[10], f[11], f[12], e[13], e[14], e[15], e[16], e[17], e[18]);
+                }
+            }
+            if (reuse && vs.direct_ray_frame[slot] >= direct_reuse_from()) {
+                vector<uint32_t> w(kDirectReuseWords, 0u);
+                debug->read_at(vs.direct_reuse_counts.offset() + uint64_t(slot) * kDirectReuseWords * sizeof(uint32_t), w.data(),
+                               kDirectReuseWords * sizeof(uint32_t));
+                // The sums of errors and their products are signed.
+                for (uint32_t k = 1; k < kDirectReuseWords; ++k) {
+                    const bool is_signed = (k >= 32 && k < 128 && (k < 96 ? (k - 32) % 3 != 2 : (k - 96) % 4 != 3));
+                    vs.direct_reuse_totals[k] += is_signed ? int64_t(static_cast<int32_t>(w[k])) : int64_t(w[k]);
+                }
+                if (++vs.direct_reuse_frames % 50u == 0u) log_direct_reuse(vs.direct_reuse_totals.data(), vs.direct_reuse_frames);
+            }
+        }
+        if (reuse) {
+            vector<uint32_t> fresh(kDirectReuseWords, 0u);
+            fresh[0] = static_cast<uint32_t>(ctx.present_counter);
+            debug->write_at(vs.direct_reuse_counts.offset() + uint64_t(slot) * kDirectReuseWords * sizeof(uint32_t), fresh.data(),
+                            kDirectReuseWords * sizeof(uint32_t));
+        }
+        if (gradient) {
+            vector<uint32_t> fresh(kDirectGradientWords, 0u);
+            fresh[0] = static_cast<uint32_t>(ctx.present_counter);
+            debug->write_at(vs.direct_gradient_counts.offset() + uint64_t(slot) * kDirectGradientWords * sizeof(uint32_t),
+                            fresh.data(), kDirectGradientWords * sizeof(uint32_t));
         }
         if (tracing) {
             const uint32_t zero[kDirectTracePixels * kDirectTraceWords] = {};
@@ -2627,6 +2934,30 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     ++vs.direct_frames;
     vs.direct_history_word = history_word;
     pc.spare0 = blocks_word;
+    // The change lists (emit_light_changes_pass) of this frame (mode) and the last
+    // (output_image_id), kLightNone for one the view did not make: every block then counts as
+    // moving.
+    const uint64_t now = ctx.present_counter;
+    const auto list_word = [&](uint64_t frame) {
+        const uint32_t k = static_cast<uint32_t>(frame & 1u);
+        return vs.light_changes[k].valid() && vs.light_changes_made[k] == frame
+                   ? static_cast<uint32_t>(vs.light_changes[k].offset() / sizeof(uint32_t))
+                   : kLightNone;
+    };
+    pc.mode = list_word(now);
+    pc.output_image_id = now != 0 ? list_word(now - 1u) : kLightNone;
+    static_assert(kChangeListCount == 0 && kChangeListAll == 1 && kLightChangeHeaderWords == 4 && kLightChangeWords == 8
+                      && kLightChanges == 128,
+                  "direct_rays.glsl's velk_direct_list reads the change list so");
+    if (fast) pc.spare5 = static_cast<uint32_t>(direct_fast_table_.offset() / sizeof(uint32_t));
+    if (gradient) {
+        pc.spare2 = static_cast<uint32_t>(vs.direct_gradient_counts.offset() / sizeof(uint32_t)) + slot * kDirectGradientWords;
+        direct_gradient_rect(pc.spare3, pc.spare4);
+    }
+    if (reuse) {
+        pc.spare2 = static_cast<uint32_t>(vs.direct_reuse_counts.offset() / sizeof(uint32_t)) + slot * kDirectReuseWords;
+        direct_rect("VELK_DIRECT_REUSE_RECT", pc.spare3, pc.spare4);
+    }
 
     bool dirty = true;
     emit_cached_view_pass(vs.direct_rays_pass, dirty,
@@ -2658,6 +2989,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     DeferredComputePushC fpc = pc;
     fpc.spare1 = history_word;
     fpc.mode = last_word;
+    fpc.output_image_id = 0;
     fpc.spare5 = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) + kDirectRayFilter : kLightNone;
     if (tracing) {
         fpc.spare3 = static_cast<uint32_t>(

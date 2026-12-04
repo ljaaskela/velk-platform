@@ -135,9 +135,12 @@ public:
         size_t draw_buffer_sizes[2] = {};
         /// What the view's culling left for draws, which the visibility pass was recorded with.
         CutDrawWords cut_draw_words;
-        /// What changed this frame for the light (kLightChangeWords a change), and the lights as
-        /// each was when last listed as changed. The probes wake their cells by it.
-        ArenaRegion light_changes;
+        /// What changed for the light (kLightChangeWords a change), two lists: frame f's in
+        /// [f & 1], written each frame the view makes one, and the frame each was made for. The
+        /// probes wake their cells by this frame's; the direct light reads it and last frame's.
+        /// Then the lights as each was when last listed as changed.
+        ArenaRegion light_changes[2];
+        uint64_t light_changes_made[2] = {kNoLightChangesFrame, kNoLightChangesFrame};
         vector<GpuLight> light_changes_lights;
         /// Whether a light was listed as changed this frame; whether everything changed this
         /// frame, or the change list names what did; and the frame everything last changed, from
@@ -278,6 +281,14 @@ public:
         /// VELK_DIRECT_TRACE (debug): the filter's records of the traced pixels, a frame slot each
         /// as the counts have.
         ArenaRegion direct_trace_words;
+        /// VELK_DIRECT_GRADIENT=1 (debug): the replay's counts, a frame slot each as the counts
+        /// have; the records are after the histories in `direct_words`.
+        ArenaRegion direct_gradient_counts;
+        /// VELK_DIRECT_REUSE=1 (debug): the trial's counts, a frame slot each as the counts have,
+        /// and their sums over the frames counted so far.
+        ArenaRegion direct_reuse_counts;
+        vector<int64_t> direct_reuse_totals;
+        uint64_t direct_reuse_frames = 0;
         /// Render test measurements in the debug arena, while VELK_TEST_DIAGNOSTICS is set.
         ArenaRegion test_words;
         IRenderTarget::Ptr test_view;
@@ -303,6 +314,12 @@ private:
     IRenderTarget::Ptr ltc_matrix_;
     IRenderTarget::Ptr ltc_magnitude_;
     bool ltc_upload_failed_ = false;
+    /// VELK_DIRECT_FAST=path (debug, design-notes/direct_fast_trial.md): the table of the direct
+    /// rays' sample places, read once from the file into the light arena, shared by every view;
+    /// whether the read was tried, so that a failure falls back to R2 without retrying.
+    ArenaRegion direct_fast_table_;
+    bool direct_fast_tried_ = false;
+    bool ensure_direct_fast_table(FrameContext& ctx);
 
     /// Creates and uploads the LTC tables once. Returns false if they are
     /// unavailable, in which case area lights fall back to diffuse only.

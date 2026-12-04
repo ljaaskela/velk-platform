@@ -5,7 +5,8 @@
 // (DeferredPath::ensure_arena_words): for each block, row by row, VELK_DIRECT_BLOCK_WORDS words,
 // the diffuse light and the highlight its sampled light brings its receiver over the chance it
 // was picked with (RGB9E5), then whether it sampled one (VELK_DIRECT_SAMPLED) with its receiver's
-// roughness and F0's luminance (velk_direct_block_flags), then the half width of the penumbra its
+// roughness and F0's luminance (velk_direct_block_flags) and whether it is moving
+// (VELK_DIRECT_MOVING), then the half width of the penumbra its
 // blocked lights cast at its receiver, in pixels (a float, -1 for none blocked; velk_direct_penumbra);
 // then two histories, this frame's and the
 // last frame's, swapped each frame, of VELK_DIRECT_PIXEL_WORDS words a pixel, row by row: its
@@ -26,9 +27,15 @@
 // march on screen.
 #define VELK_DIRECT_BY_RAY 2u
 #define VELK_DIRECT_BY_CONTACT 4u
-// The most frames a history counts; a sample is blended in at 1 / (age + 1), then 1 / this.
+// What a light it traced brings can have changed since the block last traced: a light or something
+// that moved in the change list near its shadow, or its rays met instances a motion function
+// moves (direct_rays.glsl's velk_direct_moved).
+#define VELK_DIRECT_MOVING 0x1000000u
+// The most frames a history counts; a sample is blended in at 1 / (age + 1), then 1 / this. A
+// diffuse light where nothing moved counts up to VELK_DIRECT_STATIC_AGE.
 #define VELK_DIRECT_AGE_MAX 8u
-#define VELK_DIRECT_ESTIMATE 0x10000000u
+#define VELK_DIRECT_STATIC_AGE 32u
+#define VELK_DIRECT_ESTIMATE 0x40000000u
 
 // This frame's hash of `block`, of `blocks_x` a row: its low bits the pixel its ray is cast from,
 // from bit 8 which light it picks.
@@ -107,6 +114,35 @@ float velk_direct_penumbra(float size, bool directional, vec3 p, float blocker, 
     return world * pixels_per_unit / max(w, 1e-6);
 }
 
+// VELK_DIRECT_GRADIENT=1 (debug, design-notes/direct_gradient_trial.md): after the two histories,
+// a record a block of its last traced sample of its strongest light, VELK_DIRECT_RECORD_WORDS
+// words: the receiver's world place (3 floats); its normal (24 bit octahedral) with the ray's
+// result (blocked), stand-in, two-sided and valid bits; the light's pool index, with what the
+// replay of the record before it found (VELK_DIRECT_REPLAY_*) and whether its block was its
+// tile's pick; the frame it was written; and the ray's lift (a float). With the normal also:
+// whether the ray met instances a motion function moves (velk_ray_met_motion), and the result of
+// the same ray traced again right away as the replay rebuilds it from the record.
+#define VELK_DIRECT_RECORD_WORDS 7u
+#define VELK_DIRECT_RECORD_BLOCKED 0x1000000u
+#define VELK_DIRECT_RECORD_STAND_IN 0x2000000u
+#define VELK_DIRECT_RECORD_TWO_SIDED 0x4000000u
+#define VELK_DIRECT_RECORD_VALID 0x8000000u
+#define VELK_DIRECT_RECORD_MOTION 0x10000000u
+#define VELK_DIRECT_RECORD_REBUILT 0x20000000u
+#define VELK_DIRECT_REPLAY_MISSING 0u
+#define VELK_DIRECT_REPLAY_RECEIVER 1u
+#define VELK_DIRECT_REPLAY_STABLE 2u
+#define VELK_DIRECT_REPLAY_CHANGED 3u
+#define VELK_DIRECT_RECORD_PICKED 0x40000u
+// A tile of this many blocks square, for the sparse pick.
+#define VELK_DIRECT_TILE_BLOCKS 4u
+
+// The first word of the records, from the blocks' word `blocks_word` for `blocks` blocks.
+uint velk_direct_records(uint blocks_word, uvec2 blocks, uint width, uint height)
+{
+    return blocks_word + blocks.x * blocks.y * VELK_DIRECT_BLOCK_WORDS + 2u * width * height * VELK_DIRECT_PIXEL_WORDS;
+}
+
 // A block's flags word: sampled, with its receiver's roughness and F0's luminance, 8 bits each.
 uint velk_direct_block_flags(bool sampled, float roughness, float f0)
 {
@@ -132,7 +168,7 @@ uint velk_direct_surface(vec3 n, uint age, bool estimate)
     n /= abs(n.x) + abs(n.y) + abs(n.z);
     vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
     uvec2 q = uvec2(clamp(e * 0.5 + 0.5, 0.0, 1.0) * 4095.0 + 0.5);
-    return q.x | (q.y << 12u) | (min(age, 15u) << 24u) | (estimate ? VELK_DIRECT_ESTIMATE : 0u);
+    return q.x | (q.y << 12u) | (min(age, 63u) << 24u) | (estimate ? VELK_DIRECT_ESTIMATE : 0u);
 }
 
 vec3 velk_direct_normal(uint word)
@@ -145,7 +181,7 @@ vec3 velk_direct_normal(uint word)
 
 uint velk_direct_age(uint word)
 {
-    return (word >> 24u) & 0xFu;
+    return (word >> 24u) & 0x3Fu;
 }
 
 bool velk_direct_estimated(uint word)

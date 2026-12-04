@@ -19,7 +19,8 @@ const float kNearPixels = 2.0;
 // their weighted spread either side, each channel, when there are at least kClampSamples of them:
 // a change that the samples near the pixel agree on reaches it at once, and fewer samples are not
 // enough to say what is there. The weights are the mean's, so a far sample barely moves the range.
-// A diffuse history held this way counts its age from 1 again.
+// A diffuse history held this way counts its age from 1 again. Only a pixel with a sample from a
+// moving block (VELK_DIRECT_MOVING) holds its diffuse history; its highlight is always held.
 const float kClampSamples = 3.0;
 const float kClampSigma = 1.0;
 
@@ -73,13 +74,25 @@ float velk_direct_penumbra_at(ivec2 b, uvec2 blocks, ivec2 coord, vec3 p, vec3 N
     return velk_direct_alike(nq, pq, N, p, dist) ? r : -1.0;
 }
 
+#ifdef VELK_DIRECT_TRACE
+// For the trace: the diffuse gather's wide taps by what became of them, 6 bits each: in the near
+// blocks (from bit 0), off the image (6), not sampled (12), on another surface (18), taken (24);
+// and the distinct blocks taken.
+uint g_wide_why = 0u;
+uint g_wide_ids[16];
+uint g_wide_distinct = 0u;
+#define VELK_WIDE_WHY(shift) if (!fallback) g_wide_why += 1u << (shift)
+#else
+#define VELK_WIDE_WHY(shift)
+#endif
+
 // Adds the wide taps over `wide` pixels around `coord` to the sums, those outside the `reach`
 // blocks around `own` the near gather took: the diffuse light and the highlights alike, or with
 // `fallback` only the highlights of the blocks alike for diffuse light. Returns the taps taken.
 uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, vec3 N, float dist, float roughness, float f0,
                       bool before, float sigma, float wide, bool fallback, inout vec3 diffuse_sum, inout float diffuse_weight,
                       inout float diffuse_count, inout vec3 diffuse_squares, inout vec3 specular_sum, inout float specular_weight,
-                      inout float specular_count, inout vec3 specular_squares)
+                      inout float specular_count, inout vec3 specular_squares, inout bool moving)
 {
     uint taken = 0u;
     // Turned for each pixel and frame, spread evenly over the disc.
@@ -89,15 +102,36 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
         float a = turn + float(i) * 2.3999632;
         vec2 at = vec2(coord) + vec2(cos(a), sin(a)) * (wide * sqrt((float(i) + 0.5) / float(kWideTaps)));
         ivec2 b = velk_direct_tracing_block(ivec2(floor(at / float(VELK_DIRECT_BLOCK_PIXELS))), own);
-        if (all(lessThanEqual(abs(b - own), ivec2(reach)))) continue;
-        if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
+        if (all(lessThanEqual(abs(b - own), ivec2(reach)))) {
+            VELK_WIDE_WHY(0u);
+            continue;
+        }
+        if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) {
+            VELK_WIDE_WHY(6u);
+            continue;
+        }
         uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
         uint flags = velk_light.data[word + 2u];
-        if ((flags & VELK_DIRECT_SAMPLED) == 0u) continue;
+        if ((flags & VELK_DIRECT_SAMPLED) == 0u) {
+            VELK_WIDE_WHY(12u);
+            continue;
+        }
         ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), pc.width, pc.height);
         vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
         vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
-        if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
+        if (!velk_direct_alike(nq, pq, N, p, dist)) {
+            VELK_WIDE_WHY(18u);
+            continue;
+        }
+        VELK_WIDE_WHY(24u);
+#ifdef VELK_DIRECT_TRACE
+        if (!fallback) {
+            uint id = uint(b.y) * blocks.x + uint(b.x);
+            bool seen = false;
+            for (uint k = 0u; k < g_wide_distinct; ++k) seen = seen || g_wide_ids[k] == id;
+            if (!seen) g_wide_ids[g_wide_distinct++] = id;
+        }
+#endif
         float w = velk_direct_near(q, coord, before, sigma);
         if (!fallback) {
             vec3 d = velk_rgb9e5(velk_light.data[word]);
@@ -105,6 +139,7 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
             diffuse_weight += w;
             diffuse_count += 1.0;
             diffuse_squares += w * d * d;
+            moving = moving || (w > 0.0 && (flags & VELK_DIRECT_MOVING) != 0u);
         }
         if (fallback || (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                          && abs(velk_direct_block_f0(flags) - f0) < 0.05)) {
@@ -161,10 +196,14 @@ void velk_trace_vec3(uint word, vec3 value)
 #define VELK_FILTER_KEPT 6u          // its history kept
 #define VELK_FILTER_KEPT_NONE 7u     // kept, with no sample alike this frame
 #define VELK_FILTER_NOTHING 8u       // no history and no sample alike
-#define VELK_FILTER_AGE 9u           // kept, by the age it had: 1, 2, 3 to 4, 5 to 7, 8: five words
+#define VELK_FILTER_AGE 9u           // kept, by the age it had: 1, 2, 3 to 4, 5 to 7, 8 and more: five words
 #define VELK_FILTER_SAMPLES 14u      // the samples alike the kept pixels took, summed
 #define VELK_FILTER_CLAMPED 15u      // kept histories the samples' range moved
-#define VELK_FILTER_COUNTS 16u
+// Past the ray pass's split counts (the slot's word 40): lit pixels with a sample, and of them
+// the moving ones (VELK_DIRECT_MOVING).
+#define VELK_FILTER_SAMPLED 23u
+#define VELK_FILTER_MOVING 24u
+#define VELK_FILTER_COUNTS 25u
 
 shared uint s_filter_counts[VELK_FILTER_COUNTS];
 
@@ -328,6 +367,8 @@ void velk_direct_filter_pixel(ivec2 coord)
 #ifdef VELK_DIRECT_TRACE
     uint traced = 0u;
 #endif
+    // Whether a sample the diffuse light takes is from a moving block (VELK_DIRECT_MOVING).
+    bool moving = false;
     for (int dy = -reach; dy <= reach; ++dy) {
         for (int dx = -reach; dx <= reach; ++dx) {
             ivec2 b = own + ivec2(dx, dy);
@@ -366,6 +407,7 @@ void velk_direct_filter_pixel(ivec2 coord)
             diffuse_weight += w;
             diffuse_count += 1.0;
             diffuse_squares += w * d * d;
+            moving = moving || (w > 0.0 && (flags & VELK_DIRECT_MOVING) != 0u);
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
                 vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
@@ -380,13 +422,40 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (widens) {
         wide_taken = velk_direct_wide(coord, own, reach, blocks, p, N, dist, roughness, f0, before, sigma, wide, false, diffuse_sum,
                                       diffuse_weight, diffuse_count, diffuse_squares, specular_sum, specular_weight,
-                                      specular_count, specular_squares);
+                                      specular_count, specular_squares, moving);
     }
 #endif
 #ifdef VELK_DIRECT_TRACE
 #ifdef VELK_DIRECT_SIZED
     velk_trace_float(168u, wide);
     velk_trace_put(169u, wide_taken);
+    velk_trace_put(173u, g_wide_why);
+    velk_trace_put(174u, g_wide_distinct);
+#endif
+#if defined(VELK_DIRECT_TRACE) && defined(VELK_DIRECT_GRADIENT)
+    {
+        // The gradient trial: what the replay of the pixel's own block found and whether it was
+        // its tile's pick (bits 0 to 2, bit 3 when it traced this frame); whether any block of
+        // the tile changed (bit 4); what the pick's replay found (bits 5 and 6, bit 7 when found).
+        uint records = velk_direct_records(pc.spare0, blocks, width, height);
+        uint frame = g.present_counter;
+        uint record = records + (uint(own.y) * blocks.x + uint(own.x)) * VELK_DIRECT_RECORD_WORDS;
+        uint w4 = velk_light.data[record + 4u];
+        uint word = velk_light.data[record + 5u] == frame ? ((w4 >> 16u) & 7u) | 8u : 0u;
+        ivec2 tile = own / int(VELK_DIRECT_TILE_BLOCKS) * int(VELK_DIRECT_TILE_BLOCKS);
+        for (int ty = 0; ty < int(VELK_DIRECT_TILE_BLOCKS); ++ty) {
+            for (int tx = 0; tx < int(VELK_DIRECT_TILE_BLOCKS); ++tx) {
+                ivec2 b = tile + ivec2(tx, ty);
+                if (b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
+                uint at = records + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_RECORD_WORDS;
+                if (velk_light.data[at + 5u] != frame) continue;
+                uint found = velk_light.data[at + 4u];
+                if (((found >> 16u) & 3u) == VELK_DIRECT_REPLAY_CHANGED) word |= 16u;
+                if ((found & VELK_DIRECT_RECORD_PICKED) != 0u) word |= (((found >> 16u) & 3u) << 5u) | 128u;
+            }
+        }
+        velk_trace_put(175u, word);
+    }
 #endif
     velk_trace_put(23u, uint(reach));
     velk_trace_float(24u, diffuse_count);
@@ -397,7 +466,7 @@ void velk_direct_filter_pixel(ivec2 coord)
     velk_trace_put(40u, traced);
 #endif
 
-    // Blended in at 1 / (age + 1), then 1 / VELK_DIRECT_AGE_MAX. A highlight with no sample
+    // Blended in at 1 / (age + 1), up to a most (below). A highlight with no sample
     // alike enough takes the diffuse samples' surfaces' highlights.
     if (specular_count == 0.0 && diffuse_count > 0.0) {
         specular_sum = vec3(0.0);
@@ -426,13 +495,18 @@ void velk_direct_filter_pixel(ivec2 coord)
         if (widens) {
             velk_direct_wide(coord, own, reach, blocks, p, N, dist, roughness, f0, before, sigma, wide, true, diffuse_sum,
                              diffuse_weight, diffuse_count, diffuse_squares, specular_sum, specular_weight, specular_count,
-                             specular_squares);
+                             specular_squares, moving);
         }
 #endif
     }
 
-    // The history within the samples' weighted mean and spread, where there are enough of them.
-    bool diffuse_clamps = before && diffuse_count >= kClampSamples;
+#ifdef VELK_DIRECT_ALL_MOVING
+    // VELK_DIRECT_ALL_MOVING=1 (debug): every pixel as moving, the history as before the split.
+    moving = true;
+#endif
+    // The history within the samples' weighted mean and spread, where there are enough of them. A
+    // diffuse light where nothing moved is not held: its samples change only by chance.
+    bool diffuse_clamps = before && diffuse_count >= kClampSamples && moving;
     bool specular_clamps = before && specular_count >= kClampSamples;
     vec3 held_diffuse = before_diffuse;
     vec3 held_specular = before_specular;
@@ -458,6 +532,10 @@ void velk_direct_filter_pixel(ivec2 coord)
     before_specular = held_specular;
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_filter_add(fate, 1u);
+    if (diffuse_count > 0.0) {
+        velk_filter_add(VELK_FILTER_SAMPLED, 1u);
+        velk_filter_add(VELK_FILTER_MOVING, moving ? 1u : 0u);
+    }
     if (before) {
         velk_filter_add(VELK_FILTER_AGE + (age <= 2u ? max(age, 1u) - 1u : age <= 4u ? 2u : age <= 7u ? 3u : 4u), 1u);
         velk_filter_add(VELK_FILTER_SAMPLES, uint(diffuse_count));
@@ -471,10 +549,14 @@ void velk_direct_filter_pixel(ivec2 coord)
     vec3 highlight = before_specular;
     bool estimate = before;
     if (diffuse_count > 0.0) {
-        float blend = before ? 1.0 / float(min(age + 1u, VELK_DIRECT_AGE_MAX)) : 1.0;
+        // Where nothing moved, the diffuse light counts up to VELK_DIRECT_STATIC_AGE frames; the
+        // highlight, which changes with the view, up to VELK_DIRECT_AGE_MAX either way.
+        uint most = moving ? VELK_DIRECT_AGE_MAX : VELK_DIRECT_STATIC_AGE;
+        float blend = before ? 1.0 / float(min(age + 1u, most)) : 1.0;
+        float highlight_blend = before ? 1.0 / float(min(age + 1u, VELK_DIRECT_AGE_MAX)) : 1.0;
         diffuse = mix(before_diffuse, diffuse_sum / diffuse_weight, blend);
-        highlight = mix(before_specular, specular_sum / specular_weight, blend);
-        age = min(age + 1u, VELK_DIRECT_AGE_MAX);
+        highlight = mix(before_specular, specular_sum / specular_weight, highlight_blend);
+        age = min(age + 1u, most);
         estimate = true;
     }
 

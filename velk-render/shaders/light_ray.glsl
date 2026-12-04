@@ -116,7 +116,19 @@ float velk_points_blocked(vec3 p, vec3 n, float lift, bool two_sided, vec3 dir, 
     ray.origin = p + (faces ? n : dir) * lift;
     ray.dir = dir;
     ++g_rays;
+#ifdef VELK_DIRECT_CLOSEST
+    // VELK_DIRECT_CLOSEST=1 (debug, design-notes/direct_occlusion_reuse_trial.md), in the direct
+    // rays only: the nearest blocker, as occlusion-point reuse needs, instead of the first the
+    // walk meets. It passes patches that are mostly clear, which the visibility walk counts.
+    RayHit nearest;
+    if (trace_closest_hit(ray, max(t_max - lift, 0.0), nearest)) {
+        velk_ray_blocker_t = nearest.t;
+        return 1.0;
+    }
+    return 0.0;
+#else
     return trace_visibility(ray, max(t_max - lift, 0.0)) > 0.5 ? 0.0 : 1.0;
+#endif
 }
 
 // How far off a surface at `p`, relative to the camera, its rays start: a share of the light
