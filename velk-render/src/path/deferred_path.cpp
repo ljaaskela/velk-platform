@@ -1635,23 +1635,25 @@ void DeferredPath::ensure_deferred_output(ViewState& vs, int w, int h, IRenderGr
 
 void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
 {
-    // The table of VELK_DIRECT_FAST's sample places and the LTC tables for area lights, the
-    // path's own, made once and shared by every view.
-    const bool fast = ensure_direct_fast_table(ctx);
-    bool has_area_light = false;
-    for (const auto& l : render_view.lights) {
-        has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
-    }
-    const bool ltc_ready = has_area_light && ensure_ltc_tables(ctx, graph);
     DirectLight::Inputs in;
     in.gbuffer = vs.gbuffer;
     in.gbuffer_size = vs.gbuffer_size;
     in.light_header = &vs.light_header;
     in.changes = &vs.light_changes;
     in.chosen_by_other = vs.instance_cull.chosen_by_other;
-    in.fast_table = fast ? static_cast<uint32_t>(direct_fast_table_.offset() / sizeof(uint32_t)) : kLightNone;
-    in.ltc_matrix_id = ltc_ready ? get_texture_id(ltc_matrix_) : 0u;
-    in.ltc_magnitude_id = ltc_ready ? get_texture_id(ltc_magnitude_) : 0u;
+    for (const auto& l : render_view.lights) {
+        in.has_area_light = in.has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
+        in.has_sized_light = in.has_sized_light || l.params[3] > 0.f;
+    }
+    // The table of VELK_DIRECT_FAST's sample places and the LTC tables for area lights, the
+    // path's own, made once and shared by every view: only once the direct light can record.
+    if (vs.direct.ready(in)) {
+        if (ensure_direct_fast_table(ctx)) in.fast_table = static_cast<uint32_t>(direct_fast_table_.offset() / sizeof(uint32_t));
+        if (in.has_area_light && ensure_ltc_tables(ctx, graph)) {
+            in.ltc_matrix_id = get_texture_id(ltc_matrix_);
+            in.ltc_magnitude_id = get_texture_id(ltc_magnitude_);
+        }
+    }
     vs.direct.emit(in, render_view, ctx, graph, switches_);
 }
 

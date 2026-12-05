@@ -28,7 +28,7 @@ VELK_GPU_STRUCT DeferredComputePushC {
     uint32_t height;
     uint32_t light_count;
     uint32_t env_texture_id;
-    uint32_t cells_header;     // word of the light header in the culling arena
+    uint32_t cells_header;     // word of the light header in the light arena
     uint32_t ltc_matrix_id;    // LTC transform table; 0 = area specular off
     uint32_t lights_base;      // light array index (set = 1 slot 5)
     uint32_t ltc_magnitude_id; // LTC energy / Fresnel table

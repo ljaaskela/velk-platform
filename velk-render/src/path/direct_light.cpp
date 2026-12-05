@@ -311,14 +311,17 @@ void DirectLight::ensure_words(FrameContext& ctx, uvec2 size, const DeferredSwit
     }
 }
 
+bool DirectLight::ready(const Inputs& in) const
+{
+    return in.gbuffer && in.gbuffer_size.x != 0 && in.gbuffer_size.y != 0 && in.light_header && in.light_header->valid()
+           && in.changes && words_.valid() && size_ == in.gbuffer_size;
+}
+
 void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
                        const DeferredSwitches& switches)
 {
     history_word_ = kLightNone;
-    if (!in.gbuffer || in.gbuffer_size.x == 0 || in.gbuffer_size.y == 0 || !in.light_header || !in.light_header->valid()
-        || !in.changes || !words_.valid() || size_ != in.gbuffer_size) {
-        return;
-    }
+    if (!ready(in)) return;
     // The counts and the trace, debug aids, in the debug arena.
     const bool counts = ray_counts_.valid();
     const uint32_t (&trace_pixels)[kDirectTracePixels] = switches.direct_trace_pixels;
@@ -333,14 +336,8 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     if ((counts || tracing || gradient || reuse) && !debug) return;
     constexpr uint64_t kDirectRaysTag = 0x4449'5245'4354'5202ULL;
     constexpr uint64_t kDirectFilterTag = 0x4449'5245'4354'4601ULL;
-    // The rays evaluate the lights as the lighting does: area lights in closed form when there are any.
-    bool has_area_light = false;
-    // A light with a size casts penumbras the filter reaches across (direct_filter.glsl).
-    bool has_sized_light = false;
-    for (const auto& l : render_view.lights) {
-        has_area_light = has_area_light || l.flags[0] == static_cast<uint32_t>(LightType::Area);
-        has_sized_light = has_sized_light || l.params[3] > 0.f;
-    }
+    const bool has_area_light = in.has_area_light;
+    const bool has_sized_light = in.has_sized_light;
     constexpr uint64_t kGradientTag = 0x0047'5241'4400'0000ULL;
     constexpr uint64_t kFastTag = 0x0000'0046'4153'5400ULL;
     // Without the table the rays keep R2.

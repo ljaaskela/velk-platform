@@ -42,14 +42,21 @@ public:
         const LightChangeList* changes = nullptr;
         /// Whether the view is chosen as another camera, for the passes' names.
         bool chosen_by_other = false;
+        /// Whether the view has an area light, which the rays evaluate in closed form as the
+        /// lighting does, and a light with a size, whose penumbras the filter reaches across.
+        bool has_area_light = false;
+        bool has_sized_light = false;
         /// VELK_DIRECT_FAST's table of sample places in the light arena, kLightNone without.
         uint32_t fast_table = 0xFFFFFFFFu;
         /// The LTC tables for area lights, 0 without.
         uint32_t ltc_matrix_id = 0;
         uint32_t ltc_magnitude_id = 0;
     };
-    /// Records the rays and the filter. Without what they need, records nothing and gives no
-    /// history this frame (history_word).
+    /// Whether the passes have what they need: the G-buffer, the light header, the change list,
+    /// and the words made for the G-buffer's size.
+    bool ready(const Inputs& in) const;
+    /// Records the rays and the filter. Without what they need (ready), records nothing and gives
+    /// no history this frame (history_word).
     void emit(const Inputs& in, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph,
               const DeferredSwitches& switches);
 
