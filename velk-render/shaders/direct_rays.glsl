@@ -110,7 +110,12 @@ uint velk_direct_list(uint list, vec3 o, vec3 way, uint light_index, vec3 centre
     far = min(far, 1e7);
     float tan_half = tan(spread);
     float cos_half = cos(spread);
+#ifdef VELK_DIRECT_GRADIENT
     for (uint k = 0u; k < count; ++k) {
+#else
+    // Any flag makes the block moving (VELK_DIRECT_LIST_MOVES): the walk stops at the first.
+    for (uint k = 0u; k < count && flags == 0u; ++k) {
+#endif
         uint w = list + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS;
         uint light = velk_light.data[w + VELK_CHANGE_LIGHT];
         if (light != VELK_LIGHT_NONE) {
@@ -163,8 +168,12 @@ uint velk_direct_moved(Light light, uint light_index, vec3 o, vec3 way)
     float far;
     vec3 centre = velk_light_centre_way(light, o, far);
     float spread = velk_direct_spread(light, far);
-    return velk_direct_list(pc.mode, o, way, light_index, centre, far, spread)
-         | velk_direct_list(pc.output_image_id, o, way, light_index, centre, far, spread);
+    uint flags = velk_direct_list(pc.mode, o, way, light_index, centre, far, spread);
+#ifndef VELK_DIRECT_GRADIENT
+    // Without the gradient's counts any flag makes the block moving: last frame's list is not read.
+    if (flags != 0u) return flags;
+#endif
+    return flags | velk_direct_list(pc.output_image_id, o, way, light_index, centre, far, spread);
 }
 
 // The flags of velk_direct_moved that make a block moving.

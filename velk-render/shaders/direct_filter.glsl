@@ -439,11 +439,11 @@ void velk_direct_filter_pixel(ivec2 coord)
     // Whether a sample the diffuse light takes is from a moving block (VELK_DIRECT_MOVING).
     bool moving = false;
     for (int dy = -reach; dy <= reach; ++dy) {
-        for (int dx = -reach; dx <= reach; ++dx) {
+        // Only this frame's blocks, every other one along the row: the others hold an older
+        // frame's words.
+        for (int dx = velk_direct_first_active(own + ivec2(-reach, dy)) - own.x; dx <= reach; dx += 2) {
             ivec2 b = own + ivec2(dx, dy);
             if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
-            // Only this frame's blocks: the others hold an older frame's words.
-            if (!velk_direct_block_active(uvec2(b))) continue;
             uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
             uint flags = velk_light.data[word + 2u];
 #ifdef VELK_DIRECT_TRACE
@@ -545,10 +545,9 @@ void velk_direct_filter_pixel(ivec2 coord)
         specular_weight = 0.0;
         specular_squares = vec3(0.0);
         for (int dy = -reach; dy <= reach; ++dy) {
-            for (int dx = -reach; dx <= reach; ++dx) {
+            for (int dx = velk_direct_first_active(own + ivec2(-reach, dy)) - own.x; dx <= reach; dx += 2) {
                 ivec2 b = own + ivec2(dx, dy);
                 if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
-                if (!velk_direct_block_active(uvec2(b))) continue;
                 uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
                 if ((velk_light.data[word + 2u] & VELK_DIRECT_SAMPLED) == 0u) continue;
                 ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);

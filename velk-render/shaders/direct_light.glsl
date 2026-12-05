@@ -52,6 +52,13 @@ bool velk_direct_block_active(uvec2 block)
     return ((block.x + block.y + VELK_GLOBALS.present_counter) & 1u) == 0u;
 }
 
+// The column of `b` if it traces this frame, else the next one along its row
+// (velk_direct_block_active); `b` may be off the grid.
+int velk_direct_first_active(ivec2 b)
+{
+    return b.x + int((uint(b.x + b.y) + VELK_GLOBALS.present_counter) & 1u);
+}
+
 // The column of the `t`th block of row `y` that traces this frame (velk_direct_block_active).
 uint velk_direct_active_column(uint t, uint y)
 {
