@@ -125,6 +125,9 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 //   - Shadow modulation lands in a later slice (B.3.d) alongside the
 //     shared `velk_eval_shadow` composer.
 #include <velk-render/glsl/deferred_push_constants.inc>
+// The direct light's passes' own push constants, which the prelude takes in place of the shared
+// ones with VELK_DIRECT_RAYS_PC or VELK_DIRECT_FILTER_PC.
+#include <velk-render/glsl/direct_push_constants.inc>
 #include <velk-render/glsl/deferred_compute_prelude.inc>
 [[maybe_unused]] constexpr string_view deferred_compute_prelude_src = VELK_DEFERRED_COMPUTE_PRELUDE_GLSL;
 

@@ -7,9 +7,9 @@
 // receiver also faces within about 10° of it and has its roughness and reflectance; each blended into what
 // the pixel's surface had last frame, where it was on screen on the same surface, held near what
 // those samples say (kClampSigma). The blocks'
-// words from pc.spare0, this frame's history from pc.spare1, the last frame's from pc.mode,
-// VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL). pc.spare6 is the specular attachment, as
-// the lighting reads it.
+// words from pc.blocks_word, this frame's history from pc.history_out, the last frame's from
+// pc.history_last, VELK_LIGHT_NONE for none (VELK_DIRECT_LIGHT_GLSL), all in the light arena.
+// pc.specular_tex_id is the specular attachment, as the lighting reads it.
 
 // With a history, a sample's weight falls off with its receiver's distance from the pixel on
 // screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
@@ -72,7 +72,7 @@ ivec2 velk_direct_tracing_block(ivec2 b, ivec2 own)
 float velk_direct_penumbra_at(ivec2 b, uvec2 blocks, ivec2 coord, vec3 p, vec3 N, float dist)
 {
     if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y) || !velk_direct_block_active(uvec2(b))) return -1.0;
-    uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+    uint word = pc.blocks_word + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
     if ((velk_light.data[word + 2u] & VELK_DIRECT_SAMPLED) == 0u) return -1.0;
     float r = uintBitsToFloat(velk_light.data[word + 3u]);
     if (!(r >= 0.0)) return -1.0;
@@ -119,7 +119,7 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
             VELK_WIDE_WHY(6u);
             continue;
         }
-        uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+        uint word = pc.blocks_word + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
         uint flags = velk_light.data[word + 2u];
         if ((flags & VELK_DIRECT_SAMPLED) == 0u) {
             VELK_WIDE_WHY(12u);
@@ -167,8 +167,8 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
 #ifdef VELK_DIRECT_TRACE
 #velk_include VELK_ARENA_DEBUG_GLSL
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): everything the filter read and found at up to two pixels,
-// pc.spare4 and pc.spare2 (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS
-// each from pc.spare3 in the debug arena (DeferredPath::emit_direct_rays_pass logs them): its
+// pc.trace_pixels (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS each from
+// pc.trace_word in the debug arena (DirectLight::emit logs them): its
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
 #define VELK_TRACE_WORDS 195u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
@@ -198,7 +198,7 @@ void velk_trace_vec3(uint word, vec3 value)
 #velk_include VELK_ARENA_DEBUG_GLSL
 #endif
 // VELK_DIRECT_RAY_COUNTS=1 (debug): what became of each lit pixel's history, summed into the
-// frame's counts from pc.spare5 in the debug arena (DeferredPath::emit_direct_rays_pass logs them).
+// frame's counts from pc.counts_word in the debug arena (DirectLight::emit logs them).
 #define VELK_FILTER_LIT 0u           // lit pixels
 #define VELK_FILTER_NO_LAST 1u       // no last frame to read
 #define VELK_FILTER_OFF_SCREEN 2u    // the place was off screen last frame
@@ -237,8 +237,8 @@ void main()
     velk_direct_filter_pixel(ivec2(gl_GlobalInvocationID.xy));
 #ifdef VELK_DIRECT_RAY_COUNTS
     barrier();
-    if (lane < VELK_FILTER_COUNTS && s_filter_counts[lane] != 0u && pc.spare5 != VELK_LIGHT_NONE) {
-        atomicAdd(velk_debug.data[pc.spare5 + lane], s_filter_counts[lane]);
+    if (lane < VELK_FILTER_COUNTS && s_filter_counts[lane] != 0u && pc.counts_word != VELK_LIGHT_NONE) {
+        atomicAdd(velk_debug.data[pc.counts_word + lane], s_filter_counts[lane]);
     }
 #endif
 }
@@ -248,7 +248,7 @@ void velk_direct_filter_pixel(ivec2 coord)
     uint width = pc.width;
     uint height = pc.height;
     if (coord.x >= int(width) || coord.y >= int(height)) return;
-    uint out_word = pc.spare1 + (uint(coord.y) * width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
+    uint out_word = pc.history_out +(uint(coord.y) * width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
 
     vec3 n3 = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], coord, 0).xyz;
     vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.material_tex_id)], coord, 0);
@@ -269,13 +269,13 @@ void velk_direct_filter_pixel(ivec2 coord)
     float stand_in = velk_stand_in_unpack(mat.a);
     if (stand_in >= 0.0) roughness = mix(1.0, roughness, stand_in);
     vec4 albedo = texelFetch(velk_textures[nonuniformEXT(pc.albedo_tex_id)], coord, 0);
-    vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.spare6)], coord, 0);
+    vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.specular_tex_id)], coord, 0);
     float f0 = dot(mix(specular.rgb * specular.rgb, albedo.rgb, metallic), vec3(0.2126, 0.7152, 0.0722));
     GlobalData g = VELK_GLOBALS;
 #ifdef VELK_DIRECT_TRACE
     uint packed = uint(coord.x) | (uint(coord.y) << 16u);
-    if (packed == pc.spare4) g_trace = pc.spare3;
-    if (packed == pc.spare2) g_trace = pc.spare3 + VELK_TRACE_WORDS;
+    if (packed == pc.trace_pixels[0]) g_trace = pc.trace_word;
+    if (packed == pc.trace_pixels[1]) g_trace = pc.trace_word + VELK_TRACE_WORDS;
     velk_trace_put(0u, 1u);
     velk_trace_vec3(1u, p);
     velk_trace_vec3(4u, N);
@@ -298,9 +298,9 @@ void velk_direct_filter_pixel(ivec2 coord)
     bool footprint = false;
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_filter_add(VELK_FILTER_LIT, 1u);
-    uint fate = pc.mode != VELK_LIGHT_NONE ? VELK_FILTER_OFF_SCREEN : VELK_FILTER_NO_LAST;
+    uint fate = pc.history_last != VELK_LIGHT_NONE ? VELK_FILTER_OFF_SCREEN : VELK_FILTER_NO_LAST;
 #endif
-    if (pc.mode != VELK_LIGHT_NONE) {
+    if (pc.history_last != VELK_LIGHT_NONE) {
         vec3 then_p = p + g.cam_moved;
         vec4 clip = g.prev_view_projection * vec4(then_p, 1.0);
         vec2 at = clip.w > 1e-5 ? (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(width), float(height)) : vec2(-2.0);
@@ -328,7 +328,7 @@ void velk_direct_filter_pixel(ivec2 coord)
                 float w = ((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y);
                 if (w < 1e-4) continue;
                 if (t.x < 0 || t.y < 0 || t.x >= int(width) || t.y >= int(height)) continue;
-                uint was = pc.mode + (uint(t.y) * width + uint(t.x)) * VELK_DIRECT_PIXEL_WORDS;
+                uint was = pc.history_last +(uint(t.y) * width + uint(t.x)) * VELK_DIRECT_PIXEL_WORDS;
                 uint surface = velk_light.data[was + 3u];
                 float then_dist = uintBitsToFloat(velk_light.data[was + 2u]);
                 bool kept = velk_direct_estimated(surface) && then_dist > 0.0 && abs(then_dist - then_length) < 0.05 * then_dist
@@ -444,7 +444,7 @@ void velk_direct_filter_pixel(ivec2 coord)
         for (int dx = velk_direct_first_active(own + ivec2(-reach, dy)) - own.x; dx <= reach; dx += 2) {
             ivec2 b = own + ivec2(dx, dy);
             if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
-            uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+            uint word = pc.blocks_word + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
             uint flags = velk_light.data[word + 2u];
 #ifdef VELK_DIRECT_TRACE
             uint at_block = VELK_TRACE_BLOCKS + traced * 5u;
@@ -507,7 +507,7 @@ void velk_direct_filter_pixel(ivec2 coord)
         // The gradient trial: what the replay of the pixel's own block found and whether it was
         // its tile's pick (bits 0 to 2, bit 3 when it traced this frame); whether any block of
         // the tile changed (bit 4); what the pick's replay found (bits 5 and 6, bit 7 when found).
-        uint records = velk_direct_records(pc.spare0, blocks, width, height);
+        uint records = velk_direct_records(pc.blocks_word, blocks, width, height);
         uint frame = g.present_counter;
         uint record = records + (uint(own.y) * blocks.x + uint(own.x)) * VELK_DIRECT_RECORD_WORDS;
         uint w4 = velk_light.data[record + 4u];
@@ -548,7 +548,7 @@ void velk_direct_filter_pixel(ivec2 coord)
             for (int dx = velk_direct_first_active(own + ivec2(-reach, dy)) - own.x; dx <= reach; dx += 2) {
                 ivec2 b = own + ivec2(dx, dy);
                 if (b.x < 0 || b.y < 0 || b.x >= int(blocks.x) || b.y >= int(blocks.y)) continue;
-                uint word = pc.spare0 + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
+                uint word = pc.blocks_word + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
                 if ((velk_light.data[word + 2u] & VELK_DIRECT_SAMPLED) == 0u) continue;
                 ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
                 vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);

@@ -215,10 +215,13 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
                                                     uint64_t variant_tag,
                                                     bool with_area_lights,
                                                     uint32_t cells,
-                                                    string_view main_tail)
+                                                    string_view main_tail,
+                                                    string_view push_constants)
 {
     // `main_tail` follows `main_src`, for a main past what one string literal may hold.
     // `cells` 5 builds the shader with the light grid's code (light_grid_src); 0 without it.
+    // `push_constants`, defines put before the prelude, picks a pass's own push constants
+    // (VELK_DIRECT_RAYS_PC, VELK_DIRECT_FILTER_PC); empty for the shared ones.
     if (!ctx.render_ctx || !ctx.snippets) return {};
 
     const auto& intersect_ids = ctx.snippets->frame_intersects();
@@ -243,6 +246,10 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
     // cache entry.
     key = (key ^ (with_area_lights ? 0x41726561ULL : 0x4e6f6e65ULL)) * kFnvPrime;
     key = (key ^ (0x43656c6cULL + cells)) * kFnvPrime;
+    // The push constants chosen are part of the source too.
+    for (char c : push_constants) {
+        key = (key ^ static_cast<uint64_t>(static_cast<unsigned char>(c))) * kFnvPrime;
+    }
     key |= 0x4000000000000000ULL;
 
     // The weak pipeline cache is the source of truth: if the pipeline for
@@ -255,7 +262,10 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
 
     // Its users are the light passes (lighting, direct rays and filter), which write the light
     // arena.
-    string src = with_defines(deferred_compute_prelude_src, "#define VELK_LIGHT_WRITE\n");
+    string defines;
+    defines.append(string_view("#define VELK_LIGHT_WRITE\n"));
+    defines.append(push_constants);
+    string src = with_defines(deferred_compute_prelude_src, string_view(defines));
     // The analytic area-light path is compiled in only for views that have an
     // area light. It never executes elsewhere, but its polygon arrays claim
     // registers in every branch the compiler must allocate for, and the lost

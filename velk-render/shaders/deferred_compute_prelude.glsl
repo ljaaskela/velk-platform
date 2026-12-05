@@ -23,7 +23,13 @@ layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D gStorageImagesF1
 // RtShape comes from velk.glsl. View-level globals (inverse_view_projection, the
 // view's top tree for rays, present_counter) are read through VELK_GLOBALS.
 
+// The push constants: the direct light's passes each their own (direct_push_constants.glsl, by
+// VELK_DIRECT_RAYS_PC or VELK_DIRECT_FILTER_PC), every other pass on this prelude the shared ones.
+#if defined(VELK_DIRECT_RAYS_PC) || defined(VELK_DIRECT_FILTER_PC)
+#velk_include VELK_DIRECT_PUSH_CONSTANTS_GLSL
+#else
 #velk_include VELK_DEFERRED_PUSH_CONSTANTS_GLSL
+#endif
 #velk_include VELK_SURFACE_LIGHT_GLSL
 #include "velk_intersect.glsl"
 

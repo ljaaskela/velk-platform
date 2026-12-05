@@ -356,10 +356,13 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     const uint64_t rays_tag = kDirectRaysTag ^ (counts ? 0x434e'5400'0000'0000ULL : 0ULL) ^ (gradient ? kGradientTag : 0ULL)
                             ^ (fast ? kFastTag : 0ULL) ^ (closest ? 0x0000'0000'434c'4f53ULL : 0ULL)
                             ^ (reuse ? 0x0000'5255'0000'0000ULL : 0ULL) ^ (camera_place ? 0x4350'0000'0000'0000ULL : 0ULL);
+    // Each pass on its own push constants (DirectRaysPushC, DirectFilterPushC).
+    const string_view rays_pc("#define VELK_DIRECT_RAYS_PC\n");
+    const string_view filter_pc("#define VELK_DIRECT_FILTER_PC\n");
     auto pipeline = rays_defines.empty()
-                      ? compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u)
+                      ? compose_deferred_compute_pipeline(ctx, direct_rays_main_src, kDirectRaysTag, has_area_light, 5u, {}, rays_pc)
                       : compose_deferred_compute_pipeline(ctx, string_view(rays_defines), rays_tag, has_area_light, 5u,
-                                                          direct_rays_main_src);
+                                                          direct_rays_main_src, rays_pc);
     string filter_defines;
     if (tracing) filter_defines.append(string_view("#define VELK_DIRECT_TRACE\n"));
     if (counts) filter_defines.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
@@ -372,10 +375,11 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     const uint64_t filter_tag = kDirectFilterTag ^ (tracing ? 0x5452'4143'4500'0000ULL : 0ULL)
                               ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL) ^ (has_sized_light ? 0x0000'5349'5a00'0000ULL : 0ULL)
                               ^ (gradient ? kGradientTag : 0ULL) ^ (all_moving ? 0x414d'0000'0000'0000ULL : 0ULL);
+    // The filter reads no light grid.
     auto filter_pipeline = filter_defines.empty()
-                             ? compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 5u)
-                             : compose_deferred_compute_pipeline(ctx, string_view(filter_defines), filter_tag, false, 5u,
-                                                                 direct_filter_main_src);
+                             ? compose_deferred_compute_pipeline(ctx, direct_filter_main_src, kDirectFilterTag, false, 0u, {}, filter_pc)
+                             : compose_deferred_compute_pipeline(ctx, string_view(filter_defines), filter_tag, false, 0u,
+                                                                 direct_filter_main_src, filter_pc);
     if (!pipeline || !filter_pipeline) return;
 
     const uint32_t width = in.gbuffer_size.x;
@@ -501,19 +505,16 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
         ray_marker_[slot] = ctx.defer_marker;
     }
 
-    DeferredComputePushC pc{};
+    DirectRaysPushC pc{};
     pc.globals_base = render_view.view_globals_base;
-    pc.spare1 = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) : kLightNone;
-    pc.cam_pos[0] = render_view.cam_pos.x;
-    pc.cam_pos[1] = render_view.cam_pos.y;
-    pc.cam_pos[2] = render_view.cam_pos.z;
+    pc.counts_word = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) : kLightNone;
     pc.normal_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Normal));
     pc.worldpos_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos));
     pc.material_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::MaterialParams));
     pc.emissive_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Emissive));
     pc.albedo_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Albedo));
     // The reflectance, as the lighting reads it.
-    pc.spare6 = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Specular));
+    pc.specular_tex_id = in.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Specular));
     pc.ltc_matrix_id = has_area_light ? in.ltc_matrix_id : 0u;
     pc.ltc_magnitude_id = has_area_light ? in.ltc_magnitude_id : 0u;
     pc.width = width;
@@ -531,25 +532,26 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     const uint32_t last_word = frames_ != 0 ? first_history + (parity_ ^ 1u) * history_words : kLightNone;
     ++frames_;
     history_word_ = history_word;
-    pc.spare0 = blocks_word;
-    // The change lists (LightChangeList) of this frame (mode) and the last (output_image_id),
-    // kLightNone for one the view did not make: every block then counts as moving.
+    pc.blocks_word = blocks_word;
+    // The change lists (LightChangeList) of this frame and the last, kLightNone for one the view
+    // did not make: every block then counts as moving.
     const uint64_t now = ctx.present_counter;
-    pc.mode = in.changes->word(now);
-    pc.output_image_id = now != 0 ? in.changes->word(now - 1u) : kLightNone;
+    pc.changes_now = in.changes->word(now);
+    pc.changes_last = now != 0 ? in.changes->word(now - 1u) : kLightNone;
     static_assert(kChangeListCount == 0 && kChangeListFlags == 1 && kLightChangeHeaderWords == 4 && kLightChangeWords == 8
                       && kLightChanges == 128,
                   "direct_rays.glsl's velk_direct_list reads the change list so");
-    if (fast) pc.spare5 = in.fast_table;
+    // Zero without the table, as the shader reads it only with VELK_DIRECT_FAST.
+    if (fast) pc.fast_table = in.fast_table;
     if (gradient) {
-        pc.spare2 = static_cast<uint32_t>(gradient_counts_.offset() / sizeof(uint32_t)) + slot * kDirectGradientWords;
-        pc.spare3 = switches.direct_gradient_rect[0];
-        pc.spare4 = switches.direct_gradient_rect[1];
+        pc.trial_word = static_cast<uint32_t>(gradient_counts_.offset() / sizeof(uint32_t)) + slot * kDirectGradientWords;
+        pc.trial_rect[0] = switches.direct_gradient_rect[0];
+        pc.trial_rect[1] = switches.direct_gradient_rect[1];
     }
     if (reuse) {
-        pc.spare2 = static_cast<uint32_t>(reuse_counts_.offset() / sizeof(uint32_t)) + slot * kDirectReuseWords;
-        pc.spare3 = switches.direct_reuse_rect[0];
-        pc.spare4 = switches.direct_reuse_rect[1];
+        pc.trial_word = static_cast<uint32_t>(reuse_counts_.offset() / sizeof(uint32_t)) + slot * kDirectReuseWords;
+        pc.trial_rect[0] = switches.direct_reuse_rect[0];
+        pc.trial_rect[1] = switches.direct_reuse_rect[1];
     }
 
     bool dirty = true;
@@ -579,16 +581,29 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     });
 
     // The filter, a thread a pixel (direct_filter.glsl).
-    DeferredComputePushC fpc = pc;
-    fpc.spare1 = history_word;
-    fpc.mode = last_word;
-    fpc.output_image_id = 0;
-    fpc.spare5 = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) + kDirectRayFilter : kLightNone;
+    DirectFilterPushC fpc{};
+    fpc.globals_base = pc.globals_base;
+    fpc.width = width;
+    fpc.height = height;
+    fpc.lights_base = pc.lights_base;
+    fpc.albedo_tex_id = pc.albedo_tex_id;
+    fpc.normal_tex_id = pc.normal_tex_id;
+    fpc.worldpos_tex_id = pc.worldpos_tex_id;
+    fpc.material_tex_id = pc.material_tex_id;
+    fpc.specular_tex_id = pc.specular_tex_id;
+    fpc.blocks_word = blocks_word;
+    fpc.history_out = history_word;
+    fpc.history_last = last_word;
+    fpc.counts_word = counts ? static_cast<uint32_t>(slot_at / sizeof(uint32_t)) + kDirectRayFilter : kLightNone;
+    // Without the trace: no pixel is traced, and the word is never read.
+    fpc.trace_word = kLightNone;
+    fpc.trace_pixels[0] = kLightNone;
+    fpc.trace_pixels[1] = kLightNone;
     if (tracing) {
-        fpc.spare3 = static_cast<uint32_t>(
+        fpc.trace_word = static_cast<uint32_t>(
             (trace_words_.offset() + uint64_t(slot) * kDirectTracePixels * kDirectTraceWords * sizeof(uint32_t)) / sizeof(uint32_t));
-        fpc.spare4 = trace_pixels[0];
-        fpc.spare2 = trace_pixels[1];
+        fpc.trace_pixels[0] = trace_pixels[0];
+        fpc.trace_pixels[1] = trace_pixels[1];
     }
     bool filter_dirty = true;
     emit_cached_view_pass(filter_pass_, filter_dirty,

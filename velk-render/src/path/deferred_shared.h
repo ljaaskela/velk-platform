@@ -53,7 +53,8 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
                                                     uint64_t variant_tag,
                                                     bool with_area_lights = false,
                                                     uint32_t cells = 0,
-                                                    string_view main_tail = {});
+                                                    string_view main_tail = {},
+                                                    string_view push_constants = {});
 
 // A pass's name for the GPU timer: `other` in a view chosen as another camera, so that the
 // two views' times are told apart. Both static.

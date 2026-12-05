@@ -11,11 +11,92 @@
 #include <velk-render/interface/intf_render_texture_group.h>
 #include <velk-render/render_path/frame_context.h>
 
+#include <velk-render/gpu_data.h>
+
+#include <cstddef>
 #include <cstdint>
 
 namespace velk {
 
 class LightChangeList;
+
+/// CPU mirror of the direct rays' push constants (direct_push_constants.glsl, VELK_DIRECT_RAYS_PC).
+/// Words that index an arena say which; kLightNone is none.
+VELK_GPU_STRUCT DirectRaysPushC {
+    uint32_t globals_base;
+    uint32_t width;
+    uint32_t height;
+    uint32_t light_count;
+    uint32_t lights_base;
+    uint32_t cells_header;      ///< Light arena: the light header.
+    float env_params[2];        ///< Intensity, rotation in radians.
+    uint32_t env_texture_id;
+    uint32_t albedo_tex_id;
+    uint32_t normal_tex_id;
+    uint32_t worldpos_tex_id;
+    uint32_t material_tex_id;
+    uint32_t emissive_tex_id;
+    uint32_t specular_tex_id;
+    uint32_t ltc_matrix_id;     ///< 0 without area lights.
+    uint32_t ltc_magnitude_id;
+    uint32_t blocks_word;       ///< Light arena: the blocks' words.
+    uint32_t changes_now;       ///< Light arena: this frame's change list.
+    uint32_t changes_last;      ///< Light arena: last frame's change list.
+    uint32_t fast_table;        ///< Light arena: VELK_DIRECT_FAST's table.
+    uint32_t counts_word;       ///< Debug arena: this frame's slot of the ray counts.
+    uint32_t trial_word;        ///< Debug arena: this frame's slot of the gradient's or reuse trial's counts.
+    uint32_t trial_rect[2];     ///< The trial's rectangle: its two corners, x | y << 16.
+};
+static_assert(offsetof(DirectRaysPushC, globals_base) == 0 && offsetof(DirectRaysPushC, width) == 4
+                  && offsetof(DirectRaysPushC, height) == 8 && offsetof(DirectRaysPushC, light_count) == 12
+                  && offsetof(DirectRaysPushC, lights_base) == 16 && offsetof(DirectRaysPushC, cells_header) == 20
+                  && offsetof(DirectRaysPushC, env_params) == 24 && offsetof(DirectRaysPushC, env_texture_id) == 32
+                  && offsetof(DirectRaysPushC, albedo_tex_id) == 36 && offsetof(DirectRaysPushC, normal_tex_id) == 40
+                  && offsetof(DirectRaysPushC, worldpos_tex_id) == 44 && offsetof(DirectRaysPushC, material_tex_id) == 48
+                  && offsetof(DirectRaysPushC, emissive_tex_id) == 52 && offsetof(DirectRaysPushC, specular_tex_id) == 56
+                  && offsetof(DirectRaysPushC, ltc_matrix_id) == 60 && offsetof(DirectRaysPushC, ltc_magnitude_id) == 64
+                  && offsetof(DirectRaysPushC, blocks_word) == 68 && offsetof(DirectRaysPushC, changes_now) == 72
+                  && offsetof(DirectRaysPushC, changes_last) == 76 && offsetof(DirectRaysPushC, fast_table) == 80
+                  && offsetof(DirectRaysPushC, counts_word) == 84 && offsetof(DirectRaysPushC, trial_word) == 88
+                  && offsetof(DirectRaysPushC, trial_rect) == 92,
+              "DirectRaysPushC does not match direct_push_constants.glsl");
+// The scalar block puts the vec2 at its offset as it is; kept on an 8 byte boundary all the same.
+static_assert(offsetof(DirectRaysPushC, env_params) % 8 == 0, "DirectRaysPushC env_params misaligned");
+static_assert(sizeof(DirectRaysPushC) == 112 && sizeof(DirectRaysPushC) <= 128, "DirectRaysPushC size");
+
+/// CPU mirror of the direct filter's push constants (direct_push_constants.glsl,
+/// VELK_DIRECT_FILTER_PC). Words that index an arena say which; kLightNone is none.
+VELK_GPU_STRUCT DirectFilterPushC {
+    uint32_t globals_base;
+    uint32_t width;
+    uint32_t height;
+    uint32_t lights_base;
+    float env_params[2];        ///< Intensity, rotation in radians.
+    uint32_t env_texture_id;
+    uint32_t albedo_tex_id;
+    uint32_t normal_tex_id;
+    uint32_t worldpos_tex_id;
+    uint32_t material_tex_id;
+    uint32_t specular_tex_id;
+    uint32_t blocks_word;       ///< Light arena: the blocks' words.
+    uint32_t history_out;       ///< Light arena: the history this frame writes.
+    uint32_t history_last;      ///< Light arena: last frame's history.
+    uint32_t counts_word;       ///< Debug arena: the filter's part of this frame's ray counts slot.
+    uint32_t trace_word;        ///< Debug arena: VELK_DIRECT_TRACE's records.
+    uint32_t trace_pixels[2];   ///< VELK_DIRECT_TRACE's pixels, x | y << 16.
+};
+static_assert(offsetof(DirectFilterPushC, globals_base) == 0 && offsetof(DirectFilterPushC, width) == 4
+                  && offsetof(DirectFilterPushC, height) == 8 && offsetof(DirectFilterPushC, lights_base) == 12
+                  && offsetof(DirectFilterPushC, env_params) == 16 && offsetof(DirectFilterPushC, env_texture_id) == 24
+                  && offsetof(DirectFilterPushC, albedo_tex_id) == 28 && offsetof(DirectFilterPushC, normal_tex_id) == 32
+                  && offsetof(DirectFilterPushC, worldpos_tex_id) == 36 && offsetof(DirectFilterPushC, material_tex_id) == 40
+                  && offsetof(DirectFilterPushC, specular_tex_id) == 44 && offsetof(DirectFilterPushC, blocks_word) == 48
+                  && offsetof(DirectFilterPushC, history_out) == 52 && offsetof(DirectFilterPushC, history_last) == 56
+                  && offsetof(DirectFilterPushC, counts_word) == 60 && offsetof(DirectFilterPushC, trace_word) == 64
+                  && offsetof(DirectFilterPushC, trace_pixels) == 68,
+              "DirectFilterPushC does not match direct_push_constants.glsl");
+static_assert(offsetof(DirectFilterPushC, env_params) % 8 == 0, "DirectFilterPushC env_params misaligned");
+static_assert(sizeof(DirectFilterPushC) == 80 && sizeof(DirectFilterPushC) <= 128, "DirectFilterPushC size");
 
 /**
  * The direct light of a view: one shadow ray per 2 by 2 pixel block (direct_rays_main_src), then

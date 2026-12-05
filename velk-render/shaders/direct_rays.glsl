@@ -15,17 +15,17 @@
 // lights. For each a ray from the pixel through the scene to a place on the light, a new one each
 // time the block traces (velk_light_sample_way: the centre of a light of no size), and a march on
 // screen toward it (velk_direct_contact). Writes the block's words (VELK_DIRECT_LIGHT_GLSL) from
-// pc.spare0: the sum of those lights' diffuse light and highlight there, as far as each gets
+// pc.blocks_word: the sum of those lights' diffuse light and highlight there, as far as each gets
 // through, the picked one's over its chance, and the half width of the penumbra the blocked ones
 // cast there (velk_direct_penumbra), and whether what a light it traced brings can have changed
-// since it last traced (VELK_DIRECT_MOVING), by this frame's change list at word pc.mode of the
-// light arena and last frame's at pc.output_image_id (velk_direct_moved). pc.spare6 is the
-// specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it did:
-// pc.spare1 is the frame's counts' first word in the debug arena, the frame, then the words below.
-// With VELK_DIRECT_GRADIENT (debug, design-notes/direct_gradient_trial.md), each block first
-// replays its record (VELK_DIRECT_RECORD_WORDS) of the sample it traced last time toward its
-// strongest light and writes this time's; pc.spare2 is the frame's gradient counts' first word in
-// the debug arena (VELK_GRADIENT_*), pc.spare3 and pc.spare4 the corners x | y << 16 of the
+// since it last traced (VELK_DIRECT_MOVING), by this frame's change list at word pc.changes_now of
+// the light arena and last frame's at pc.changes_last (velk_direct_moved). pc.specular_tex_id is
+// the specular attachment, as the lighting reads it. With VELK_DIRECT_RAY_COUNTS, counts what it
+// did: pc.counts_word is the frame's counts' first word in the debug arena, the frame, then the
+// words below. With VELK_DIRECT_GRADIENT (debug, design-notes/direct_gradient_trial.md), each
+// block first replays its record (VELK_DIRECT_RECORD_WORDS) of the sample it traced last time
+// toward its strongest light and writes this time's; pc.trial_word is the frame's gradient counts'
+// first word in the debug arena (VELK_GRADIENT_*), pc.trial_rect the corners x | y << 16 of the
 // rectangle of pixels counted (VELK_LIGHT_NONE for all).
 
 // The contact march's reach on screen, in pixels.
@@ -62,15 +62,15 @@ void velk_direct_add(uint word, uint value)
 
 // The place on light `light` (its pool index) that block `block`, of index `place`, aims its `n`th
 // shadow ray at (velk_light_sample_way's xi): velk_light_xi; with VELK_DIRECT_FAST (debug,
-// design-notes/direct_fast_trial.md) a filter-adapted sample from the table at word pc.spare5 of
-// the light arena: its width, height and depth, then a word a sample, R | G << 8, slice after
+// design-notes/direct_fast_trial.md) a filter-adapted sample from the table at word pc.fast_table
+// of the light arena: its width, height and depth, then a word a sample, R | G << 8, slice after
 // slice, row by row; the table shifted by the R2 sequence for each light, so that two lights at a
 // block do not share a sample, and by a hash of the pass through its slices, the same for every
 // block, so that a block does not repeat its samples each time the slices come round.
 vec2 velk_direct_xi(uvec2 block, uint place, uint light, uint n)
 {
 #ifdef VELK_DIRECT_FAST
-    uint base = pc.spare5;
+    uint base = pc.fast_table;
     uvec3 size = uvec3(velk_light.data[base], velk_light.data[base + 1u], velk_light.data[base + 2u]);
     uint period = n / size.z;
     period ^= period >> 16u; period *= 0x7feb352du;
@@ -161,19 +161,19 @@ float velk_direct_spread(Light light, float dist)
 
 // Whether what light `light` (pool index `light_index`) brings a receiver at `o` (relative to the
 // camera) can have changed since its block last traced, two frames ago: by this frame's change
-// list (pc.mode) or last frame's (pc.output_image_id). With `way` a ray's direction, for
+// list (pc.changes_now) or last frame's (pc.changes_last). With `way` a ray's direction, for
 // VELK_DIRECT_GRADIENT's counts (VELK_DIRECT_LIST_*).
 uint velk_direct_moved(Light light, uint light_index, vec3 o, vec3 way)
 {
     float far;
     vec3 centre = velk_light_centre_way(light, o, far);
     float spread = velk_direct_spread(light, far);
-    uint flags = velk_direct_list(pc.mode, o, way, light_index, centre, far, spread);
+    uint flags = velk_direct_list(pc.changes_now, o, way, light_index, centre, far, spread);
 #ifndef VELK_DIRECT_GRADIENT
     // Without the gradient's counts any flag makes the block moving: last frame's list is not read.
     if (flags != 0u) return flags;
 #endif
-    return flags | velk_direct_list(pc.output_image_id, o, way, light_index, centre, far, spread);
+    return flags | velk_direct_list(pc.changes_last, o, way, light_index, centre, far, spread);
 }
 
 // The flags of velk_direct_moved that make a block moving.
@@ -250,9 +250,9 @@ void velk_gradient_add(uint word, uint value)
 // Whether pixel `at` is inside the counted rectangle.
 bool velk_gradient_counted(uvec2 at)
 {
-    if (pc.spare3 == VELK_LIGHT_NONE) return true;
-    uvec2 lo = uvec2(pc.spare3 & 0xFFFFu, pc.spare3 >> 16u);
-    uvec2 hi = uvec2(pc.spare4 & 0xFFFFu, pc.spare4 >> 16u);
+    if (pc.trial_rect[0] == VELK_LIGHT_NONE) return true;
+    uvec2 lo = uvec2(pc.trial_rect[0] & 0xFFFFu, pc.trial_rect[0] >> 16u);
+    uvec2 hi = uvec2(pc.trial_rect[1] & 0xFFFFu, pc.trial_rect[1] >> 16u);
     return all(greaterThanEqual(at, lo)) && all(lessThan(at, hi));
 }
 
@@ -260,9 +260,9 @@ bool velk_gradient_counted(uvec2 at)
 
 #ifdef VELK_DIRECT_REUSE
 // VELK_DIRECT_REUSE=1 (debug, design-notes/direct_occlusion_reuse_trial.md, T4b): at each traced
-// block's receiver inside the rectangle pc.spare3 to pc.spare4 (as the gradient's), toward the
+// block's receiver inside the rectangle pc.trial_rect (as the gradient's), toward the
 // first directional light with a size, estimates of how much of it the receiver sees, against a
-// reference of 256 rays, counted into the frame's slot at word pc.spare2 of the debug arena
+// reference of 256 rays, counted into the frame's slot at word pc.trial_word of the debug arena
 // (VELK_REUSE_*). The image is not changed and the walk's counts are restored.
 //   Early-out at 1 to 4 samples: the binary mean of the receiver's own R2 sample and up to 3 more.
 //   Occlusion-point reuse (Jin et al. 2026, Eq. 24, biased): the nearest blockers of the own
@@ -302,7 +302,7 @@ shared uint s_reuse_judged[64];
 
 void velk_reuse_add(uint word, uint value)
 {
-    if (value != 0u) atomicAdd(velk_debug.data[pc.spare2 + word], value);
+    if (value != 0u) atomicAdd(velk_debug.data[pc.trial_word + word], value);
 }
 
 void velk_reuse_add_signed(uint word, float value)
@@ -312,9 +312,9 @@ void velk_reuse_add_signed(uint word, float value)
 
 bool velk_reuse_counted(uvec2 at)
 {
-    if (pc.spare3 == VELK_LIGHT_NONE) return true;
-    uvec2 lo = uvec2(pc.spare3 & 0xFFFFu, pc.spare3 >> 16u);
-    uvec2 hi = uvec2(pc.spare4 & 0xFFFFu, pc.spare4 >> 16u);
+    if (pc.trial_rect[0] == VELK_LIGHT_NONE) return true;
+    uvec2 lo = uvec2(pc.trial_rect[0] & 0xFFFFu, pc.trial_rect[0] >> 16u);
+    uvec2 hi = uvec2(pc.trial_rect[1] & 0xFFFFu, pc.trial_rect[1] >> 16u);
     return all(greaterThanEqual(at, lo)) && all(lessThan(at, hi));
 }
 
@@ -632,7 +632,7 @@ void main()
     uint d1_stamp = 0u;
     uint d1_walk[6] = uint[6](0u, 0u, 0u, 0u, 0u, 0u);
     if (inside) {
-        record = velk_direct_records(pc.spare0, blocks, width, height) + (block.y * blocks.x + block.x) * VELK_DIRECT_RECORD_WORDS;
+        record = velk_direct_records(pc.blocks_word, blocks, width, height) + (block.y * blocks.x + block.x) * VELK_DIRECT_RECORD_WORDS;
         uint bits = velk_light.data[record + 3u];
         uint light_index = velk_light.data[record + 4u] & 0xFFFFu;
         old_light = light_index;
@@ -735,7 +735,7 @@ void main()
         if (dot(n3, n3) >= 1e-6 && lighting_mode != 0u) {
             vec3 p = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], coord, 0).xyz;
             vec4 albedo = texelFetch(velk_textures[nonuniformEXT(pc.albedo_tex_id)], coord, 0);
-            vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.spare6)], coord, 0);
+            vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.specular_tex_id)], coord, 0);
             float transmission = texelFetch(velk_textures[nonuniformEXT(pc.emissive_tex_id)], coord, 0).a;
             // The surface as the lighting takes it.
             vec3 N = normalize(n3);
@@ -923,7 +923,7 @@ void main()
         }
     }
     if (inside) {
-        uint word = pc.spare0 + (block.y * blocks.x + block.x) * VELK_DIRECT_BLOCK_WORDS;
+        uint word = pc.blocks_word + (block.y * blocks.x + block.x) * VELK_DIRECT_BLOCK_WORDS;
         velk_light.data[word] = velk_pack_rgb9e5(diffuse_out);
         velk_light.data[word + 1u] = velk_pack_rgb9e5(specular_out);
         velk_light.data[word + 2u] = flags;
@@ -1001,9 +1001,9 @@ void main()
                 // Details of each replay unlike the original or the rebuilt ray, the first
                 // VELK_D1_DETAILS of the frame; all of them counted.
                 if (unlike_old || unlike_rebuilt) {
-                    uint nth = atomicAdd(velk_debug.data[pc.spare2 + VELK_D1_LOGGED], 1u);
+                    uint nth = atomicAdd(velk_debug.data[pc.trial_word + VELK_D1_LOGGED], 1u);
                     if (nth < VELK_D1_DETAILS) {
-                        uint at = pc.spare2 + VELK_D1_DETAIL + nth * VELK_D1_DETAIL_WORDS;
+                        uint at = pc.trial_word + VELK_D1_DETAIL + nth * VELK_D1_DETAIL_WORDS;
                         bool own_same = record_valid && record_light == old_light;
                         bool own_blocked = (record_bits & VELK_DIRECT_RECORD_BLOCKED) != 0u;
                         velk_debug.data[at] = block.x | (block.y << 16u);
@@ -1047,7 +1047,7 @@ void main()
     }
     barrier();
     if (gradient_lane < VELK_GRADIENT_COUNTS && gradient_lane != 0u && s_gradient_counts[gradient_lane] != 0u) {
-        atomicAdd(velk_debug.data[pc.spare2 + gradient_lane], s_gradient_counts[gradient_lane]);
+        atomicAdd(velk_debug.data[pc.trial_word + gradient_lane], s_gradient_counts[gradient_lane]);
     }
 #endif
 #ifdef VELK_DIRECT_RAY_COUNTS
@@ -1061,10 +1061,10 @@ void main()
     velk_direct_add(VELK_DIRECT_MESH, velk_ray_mesh_nodes);
     barrier();
     if (lane < VELK_DIRECT_COUNTS && s_direct_counts[lane] != 0u) {
-        atomicAdd(velk_debug.data[pc.spare1 + 1u + lane], s_direct_counts[lane]);
+        atomicAdd(velk_debug.data[pc.counts_word + 1u + lane], s_direct_counts[lane]);
     }
     if (lane < VELK_DIRECT_SPLIT_COUNTS && s_direct_split[lane] != 0u) {
-        atomicAdd(velk_debug.data[pc.spare1 + VELK_DIRECT_SPLIT + lane], s_direct_split[lane]);
+        atomicAdd(velk_debug.data[pc.counts_word + VELK_DIRECT_SPLIT + lane], s_direct_split[lane]);
     }
 #endif
 }
