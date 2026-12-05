@@ -468,7 +468,7 @@ void log_direct_reuse(const int64_t* t, uint64_t frames)
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
 // two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
 // each as the counts have). The pixels as x | y << 16, 0xFFFFFFFF for none.
-constexpr uint32_t kDirectTraceWords = 194;
+constexpr uint32_t kDirectTraceWords = 195;
 constexpr uint32_t kDirectTracePixels = 2;
 bool direct_trace_pixels(uint32_t (&pixels)[kDirectTracePixels])
 {
@@ -2762,7 +2762,12 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
                                (e[3] & 1u) ? "p" : "x", e[3] >> 8);
         }
         if (n > 0 && n < static_cast<int>(sizeof(line)) - 80) {
-            n += std::snprintf(line + n, sizeof(line) - n, " taken %.3f young %u | blocks", f(192), (w[193] >> 1) & 1u);
+            n += std::snprintf(line + n, sizeof(line) - n, " taken %.3f young %u", f(192), (w[193] >> 1) & 1u);
+            // With VELK_DIRECT_GRADIENT: the light the own block last traced, and whether this frame.
+            if ((w[194] >> 17) & 1u) {
+                n += std::snprintf(line + n, sizeof(line) - n, " | own light %u now %u", w[194] & 0xFFFFu, (w[194] >> 16) & 1u);
+            }
+            n += std::snprintf(line + n, sizeof(line) - n, " | blocks");
         }
         const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
         for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {

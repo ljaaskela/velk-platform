@@ -806,7 +806,7 @@ int main(int argc, char* argv[])
                     }
                     // Then what the scene moves, held at each frame of its movement that a run
                     // judges, from the view itself.
-                    for (int k = 1; !built.movers.empty() && k <= kDuringSamples; ++k) {
+                    for (int k = 1; built.animated() && k <= kDuringSamples; ++k) {
                         const long at = during_frame(built, k);
                         place_camera(main_camera, view.place);
                         for (long f = 0; f < reference_frames; ++f) {
@@ -836,7 +836,7 @@ int main(int argc, char* argv[])
                 inspect::Image last;
                 inspect::Image previous;
                 float burst = 0.f;
-                const long settle_from = std::max(kSettleFrom, built.movers.empty() ? 0l : built.frames);
+                const long settle_from = std::max(kSettleFrom, built.animated() ? built.frames : 0l);
                 long settled = settle_from;
                 // GPU time while the scene's movers move, after the first frames that load it.
                 velk::vector<double> motion_ms;
@@ -855,11 +855,11 @@ int main(int argc, char* argv[])
                     if (light_read) VELK_LOG(I, "inspect: %s frame %ld begin", name, f);
                     if (!frame()) return 1;
                     if (light_read) VELK_LOG(I, "inspect: %s frame %ld end", name, f);
-                    if (!built.movers.empty() && f >= kSettleFrom && f < built.frames) {
+                    if (built.animated() && f >= kSettleFrom && f < built.frames) {
                         motion_ms.push_back(frame_ms(*backend));
                         add_passes(motion_passes);
                     }
-                    if (!built.movers.empty() && next_during <= kDuringSamples && f == during_frame(built, next_during)) {
+                    if (built.animated() && next_during <= kDuringSamples && f == during_frame(built, next_during)) {
                         ++next_during;
                         inspect::Image image;
                         if (!grab(image)) return 1;
@@ -1039,7 +1039,7 @@ int main(int argc, char* argv[])
                     count(verdict);
                 }
                 // The frames of the scene's movement, the worst of them.
-                if (!built.movers.empty()) {
+                if (built.animated()) {
                     char during_name[64];
                     std::snprintf(during_name, sizeof(during_name), "%s during", name);
                     if (!during_references || during_judged == 0) {

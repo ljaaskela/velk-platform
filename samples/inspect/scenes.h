@@ -85,6 +85,26 @@ struct LookLight
     float night = 0.f;
 };
 
+/// A light a scene changes at a frame: from `frame` on it has `color` and `intensity`, or with
+/// `removes` its element is out of the scene; before `frame`, as it was built. Set only when its
+/// state changes (`state`: 1 after, 0 before, -1 not set yet); a removed element goes back at the
+/// index under `root` it had.
+struct LightStep
+{
+    velk::Light light;
+    velk::Element element;
+    velk::Scene scene;
+    velk::Element root;
+    long frame = 0;
+    velk::color before_color{};
+    float before_intensity = 0.f;
+    velk::color color{};
+    float intensity = 0.f;
+    bool removes = false;
+    size_t index = 0;
+    int state = -1;
+};
+
 /// Bytes a scene gives a mesh buffer after the mesh is in the scene: at the `frame`-th frame
 /// rendered since the scene was built, once.
 struct LateBytes
@@ -112,6 +132,10 @@ struct BuiltScene
     int night = -1;  ///< The look its lights have: 1 night, 0 day, -1 not set yet.
     velk::vector<LateBytes> late;
     long rendered = 0;
+    /// Lights it changes at a frame, placed with its movers (place_movers).
+    velk::vector<LightStep> light_steps;
+    /// Whether anything in it changes over its first `frames` frames.
+    bool animated() const { return !movers.empty() || !light_steps.empty(); }
 };
 
 /// Counts a frame of @p built about to be rendered and gives the bytes due by then.

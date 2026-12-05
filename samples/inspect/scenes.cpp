@@ -735,6 +735,47 @@ void build_rank_swap(SceneBuilder& b)
     add_point(b, {-250.f, -50.f, 150.f}, velk::color{0.2f, 1.f, 0.2f, 1.f}, 0.5f, 700.f, 3.f);
 }
 
+/// rank_swap's posts under a dim sky and three point lights, still, each changed at a frame: at 40
+/// the left one's colour at the same luminance (red to blue), at 80 the right one's intensity
+/// halved, at 120 the front one taken out of the scene. Shading that changes with no shadow
+/// moving.
+void build_light_steps(SceneBuilder& b)
+{
+    set_sky(b, "light_steps", 0.03f, 0.035f, 0.045f);
+    add_mesh(b, build_ground(raw(b), 1200.f, 64, standard(0.5f, 0.5f, 0.5f)), {});
+    const velk::IMesh::Ptr post = build_box(raw(b), {12.f, 90.f, 12.f}, 4, standard(0.75f, 0.75f, 0.75f));
+    for (int i = 0; i < 5; ++i) add_mesh(b, post, {-120.f + static_cast<float>(i) * 60.f, 0.f, -40.f});
+    b.out.frames = 160;
+    const auto add_stepped = [&](const velk::vec3& at, const velk::color& c, float intensity, float size, long frame) -> LightStep& {
+        auto light = velk::trait::render::create_point_light(c, intensity, 700.f);
+        light.add_technique(velk::technique::create_rt_shadow());
+        light.set_size(size);
+        auto element = velk::create_element();
+        auto trs = velk::trait::transform::create_trs();
+        trs.set_translate(at);
+        element.add_trait(trs);
+        element.add_trait(light);
+        place(b, element);
+        LightStep s;
+        s.light = light;
+        s.element = element;
+        s.scene = b.scene;
+        s.root = b.root;
+        s.frame = frame;
+        s.before_color = c;
+        s.before_intensity = intensity;
+        s.color = c;
+        s.intensity = intensity;
+        b.out.light_steps.push_back(s);
+        return b.out.light_steps.back();
+    };
+    // Luminance 0.4488 before and after (0.2126 r + 0.7152 g + 0.0722 b).
+    add_stepped({-160.f, -110.f, 60.f}, velk::color{1.f, 0.3f, 0.3f, 1.f}, 0.8f, 6.f, 40).color = velk::color{0.25f, 0.4521f, 1.f, 1.f};
+    add_stepped({160.f, -110.f, 60.f}, velk::color{0.9f, 0.9f, 0.9f, 1.f}, 0.8f, 6.f, 80).intensity = 0.4f;
+    // Last among the root's children, so that taking it out leaves the other lights' order.
+    add_stepped({0.f, -60.f, 160.f}, velk::color{0.9f, 1.f, 0.8f, 1.f}, 0.5f, 3.f, 120).removes = true;
+}
+
 /// A row of posts on a plane under a sun of size 2, as wide as fluent's, and a box moving
 /// through their shadows, then standing still: soft shadows that follow a moving box.
 void build_soft(SceneBuilder& b)
@@ -1586,6 +1627,9 @@ const velk::vector<SceneSpec>& scenes()
         {"rank_swap", "posts lit by two equal sized point lights, one moving, and a weaker third, a box jumping across: lights changing rank",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_rank_swap, nullptr, false},
+        {"light_steps", "posts under three point lights, still, one changing colour at the same luminance, one dimming, one taken out: shading that changes with no shadow moving",
+         {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
+         build_light_steps, nullptr, false},
         {"blended", "a turned, stretched rock of see-through glass under a point light: a blended mesh's clusters claiming their light from the first frame",
          {{"front", {{0.f, -120.f, 320.f}, 0.f, -15.f}}},
          build_blended, nullptr, false},
@@ -1745,6 +1789,33 @@ void place_movers_along(BuiltScene& built, float t)
         } else {
             m.trs.set_translate(at);
         }
+    }
+    // The lights it changes, as they are at that frame; each set only when its state changes.
+    const float now = t * frames;
+    for (LightStep& s : built.light_steps) {
+        const int state = now >= static_cast<float>(s.frame) ? 1 : 0;
+        if (state == s.state) continue;
+        if (s.removes) {
+            if (state == 1) {
+                for (size_t i = 0;; ++i) {
+                    velk::Element child = s.scene.child_at(s.root, i);
+                    if (!child) break;
+                    if (child.get().get() == s.element.get().get()) {
+                        s.index = i;
+                        break;
+                    }
+                }
+                s.scene.remove(s.element);
+            } else if (s.state == 1) {
+                s.scene.insert(s.root, s.index, s.element);
+            }
+        } else {
+            s.light.set_color(state == 1 ? s.color : s.before_color);
+            s.light.set_intensity(state == 1 ? s.intensity : s.before_intensity);
+        }
+        s.state = state;
+        VELK_LOG(I, "inspect: light step at frame %.0f: %s", static_cast<double>(now),
+                 s.removes ? (state == 1 ? "removed" : "put back") : (state == 1 ? "changed" : "as built"));
     }
 }
 

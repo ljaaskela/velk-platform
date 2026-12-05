@@ -170,11 +170,12 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
 // pc.spare4 and pc.spare2 (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS
 // each from pc.spare3 in the debug arena (DeferredPath::emit_direct_rays_pass logs them): its
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
-#define VELK_TRACE_WORDS 194u
+#define VELK_TRACE_WORDS 195u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
 #define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's, (16) moving, (32) the footprint test
 #define VELK_TRACE_TAPS 176u   // the history's 4 taps, 4 words each: texel, weight, D, passed (1) read (2) and age << 8
 #define VELK_TRACE_TAKEN 192u  // the passing taps' weight, then footprint (1) and a young tap set the age (2)
+#define VELK_TRACE_LIGHT 194u  // with VELK_DIRECT_GRADIENT: the own block's traced light, this frame (bit 16), known (bit 17)
 uint g_trace = VELK_LIGHT_NONE;
 void velk_trace_put(uint word, uint value)
 {
@@ -524,6 +525,8 @@ void velk_direct_filter_pixel(ivec2 coord)
             }
         }
         velk_trace_put(175u, word);
+        // The light the pixel's own block last traced (its record), and bit 16 when it was this frame.
+        velk_trace_put(VELK_TRACE_LIGHT, (w4 & 0xFFFFu) | (velk_light.data[record + 5u] == frame ? 0x10000u : 0u) | 0x20000u);
     }
 #endif
     velk_trace_put(23u, uint(reach));
