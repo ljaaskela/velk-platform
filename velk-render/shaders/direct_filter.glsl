@@ -15,6 +15,11 @@
 // screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
 // stays where its nearest samples put it; the history smooths what one frame's few samples leave.
 const float kNearPixels = 2.0;
+// A diffuse history that has stayed where nothing moved past VELK_DIRECT_AGE_MAX frames weighs its
+// samples narrower, down to this many pixels at VELK_DIRECT_STATIC_AGE: what it converges to is
+// then what the samples nearest the pixel say, not the spread of the blocks around. The receivers
+// move within their blocks from frame to frame, so the nearest stay within a pixel or two.
+const float kStaticNearPixels = 1.0;
 // A history is held within the weighted mean of the samples it is blended with, kClampSigma of
 // their weighted spread either side, each channel, when there are at least kClampSamples of them:
 // a change that the samples near the pixel agree on reaches it at once, and fewer samples are not
@@ -163,7 +168,7 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
 #define VELK_TRACE_WORDS 176u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
-#define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's
+#define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's, (16) moving
 uint g_trace = VELK_LIGHT_NONE;
 void velk_trace_put(uint word, uint value)
 {
@@ -337,6 +342,12 @@ void velk_direct_filter_pixel(ivec2 coord)
     vec3 diffuse_squares = vec3(0.0);
     vec3 specular_squares = vec3(0.0);
     float sigma = kNearPixels;
+    // The diffuse samples' width, from the age the history had: narrower the longer nothing moved.
+    float diffuse_sigma = kNearPixels;
+    if (before && age > VELK_DIRECT_AGE_MAX) {
+        float matured = float(age - VELK_DIRECT_AGE_MAX) / float(VELK_DIRECT_STATIC_AGE - VELK_DIRECT_AGE_MAX);
+        diffuse_sigma = mix(kNearPixels, kStaticNearPixels, clamp(matured, 0.0, 1.0));
+    }
 #ifdef VELK_DIRECT_SIZED
     // The penumbra's half width at the pixel: the widest that reaches it, from the blocks near and
     // the ring.
@@ -361,7 +372,11 @@ void velk_direct_filter_pixel(ivec2 coord)
     wide = max(wide, 0.0);
     wide = min(wide, VELK_DIRECT_PENUMBRA_PIXELS);
     bool widens = wide > float(VELK_DIRECT_BLOCK_PIXELS);
-    if (widens) sigma = max(kNearPixels, 0.5 * wide);
+    // Across a penumbra both widths are its own: wider than either near width.
+    if (widens) {
+        sigma = max(kNearPixels, 0.5 * wide);
+        diffuse_sigma = sigma;
+    }
     uint wide_taken = 0u;
 #endif
 #ifdef VELK_DIRECT_TRACE
@@ -402,11 +417,12 @@ void velk_direct_filter_pixel(ivec2 coord)
 #endif
             if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
             float w = velk_direct_near(q, coord, before, sigma);
+            float wd = velk_direct_near(q, coord, before, diffuse_sigma);
             vec3 d = velk_rgb9e5(velk_light.data[word]);
-            diffuse_sum += w * d;
-            diffuse_weight += w;
+            diffuse_sum += wd * d;
+            diffuse_weight += wd;
             diffuse_count += 1.0;
-            diffuse_squares += w * d * d;
+            diffuse_squares += wd * d * d;
             moving = moving || (w > 0.0 && (flags & VELK_DIRECT_MOVING) != 0u);
             if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
                 && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
@@ -523,7 +539,8 @@ void velk_direct_filter_pixel(ivec2 coord)
     bool clamped = any(notEqual(held_diffuse, before_diffuse)) || any(notEqual(held_specular, before_specular));
 #ifdef VELK_DIRECT_TRACE
     velk_trace_put(VELK_TRACE_CLAMP, (diffuse_clamps ? 1u : 0u) | (any(notEqual(held_diffuse, before_diffuse)) ? 2u : 0u)
-                         | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u));
+                         | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u)
+                         | (moving ? 16u : 0u));
 #endif
     // A diffuse history the clamp moved is stale: it counts from 1 again, so this frame's samples
     // weigh 1/2, then 1/3 and on. A moved highlight alone keeps the age.

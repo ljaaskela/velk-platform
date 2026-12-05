@@ -1780,6 +1780,11 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     };
     vector<uint32_t> changed_lights;
     vector<uint32_t> changed_kind;
+    // VELK_LIGHT_CHANGE_LOG=1 (debug): each light that differs from how it was when last listed,
+    // a line a frame: how far it moved since then against the least that lists it, its brightness
+    // then and now, whether its kind changed, and whether it was listed.
+    const char* change_log = std::getenv("VELK_LIGHT_CHANGE_LOG");
+    const bool log_changes = change_log && change_log[0] == '1';
     for (size_t i = 0; !all_lights && i < lights.size(); ++i) {
         const GpuLight& a = listed[i];
         const GpuLight& b = lights[i];
@@ -1791,7 +1796,13 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         const bool still = same_kind && moved <= least * least;
         const float was = brightness(a);
         const float now = brightness(b);
-        if (still && std::abs(now - was) <= std::max(was, now) / 16.f) continue;
+        const bool unlisted = still && std::abs(now - was) <= std::max(was, now) / 16.f;
+        if (log_changes && (moved > 0.f || now != was || !same_kind)) {
+            VELK_LOG(I, "light change: frame %llu light %u type %u moved %.4f least %.4f brightness %.4g to %.4g same kind %u %s",
+                     static_cast<unsigned long long>(ctx.present_counter), static_cast<unsigned>(i), b.flags[0], std::sqrt(moved),
+                     least, was, now, same_kind ? 1u : 0u, unlisted ? "not listed" : "listed");
+        }
+        if (unlisted) continue;
         // Dark before and after, it changes no light wherever it goes (a light switched off
         // still swaying): not listed, so neither shadows nor the probes' history start over.
         if (was <= 0.f && now <= 0.f) {
@@ -2673,14 +2684,14 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
                               "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
                               "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
-                              "clamp D %s S %s | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
+                              "clamp D %s S %s moving %u | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
                               "penumbra %.2f px (found %.2f from %s, own block %.2f, parity %u) wide taps %u (near %u, off %u, "
                               "unsampled %u, other surface %u, taken %u, distinct %u) | gradient own %s%s, tile changed %u, "
                               "pick %s | blocks",
                               k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
                               kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
                               f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32),
-                              kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], f(33), f(34),
+                              kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], (w[167] >> 4) & 1u, f(33), f(34),
                               f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u, f(168), f(170), kPenumbraFrom[w[172] & 3u], f(171), (w[172] >> 4) & 1u,
                               w[169], w[173] & 63u, (w[173] >> 6) & 63u, (w[173] >> 12) & 63u, (w[173] >> 18) & 63u,
                               (w[173] >> 24) & 63u, w[174], (w[175] & 8u) ? kReplay[w[175] & 3u] : "idle",
