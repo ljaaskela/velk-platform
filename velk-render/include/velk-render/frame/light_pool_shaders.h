@@ -17,7 +17,7 @@ namespace velk {
 #include <velk-render/glsl/arena_light.inc>
 #include <velk-render/glsl/light_pool_defs.inc>
 #include <velk-render/glsl/rgb9e5.inc>
-#define VELK_LIGHT_POOL_GLSL VELK_ARENA_LIGHT_GLSL VELK_PROBE_COUNTS_GLSL VELK_LIGHT_POOL_DEFS_GLSL VELK_RGB9E5_GLSL
+#define VELK_LIGHT_POOL_GLSL VELK_ARENA_LIGHT_GLSL VELK_LIGHT_LIST_LAYOUT_GLSL VELK_PROBE_COUNTS_GLSL VELK_LIGHT_POOL_DEFS_GLSL VELK_RGB9E5_GLSL
 
 // The lights by where they reach, rebuilt each frame (DeferredPath::build_light_grid), in the
 // light arena at the word the light header holds, 0xFFFFFFFF if there is none. Its words: how many

@@ -221,7 +221,7 @@ bool velk_cell_changed(uint changes, vec3 pos, int level)
     if (changes == 0xFFFFFFFFu) return false;
     vec3 cam = VELK_GLOBALS.cam_pos.xyz;
     uint bit = 1u << uint(clamp(level + 3, 0, 31));
-    uint count = min(velk_light.data[changes + VELK_CHANGE_LIST_COUNT], 128u);
+    uint count = min(velk_light.data[changes + VELK_CHANGE_LIST_COUNT], VELK_LIGHT_CHANGES);
     for (uint k = 0u; k < count; ++k) {
         uint w = changes + VELK_CHANGE_LIST_CHANGES + k * VELK_CHANGE_WORDS;
         if ((velk_light.data[w + VELK_CHANGE_WAKES] & bit) == 0u) continue;

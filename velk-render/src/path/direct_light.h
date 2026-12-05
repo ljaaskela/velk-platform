@@ -4,6 +4,7 @@
 #include <velk/vector.h>
 
 #include "path/deferred_switches.h"
+#include <velk-render/frame/direct_light_layout.h>
 #include <velk-render/frame/render_view.h>
 #include <velk-render/interface/intf_gpu_arena.h>
 #include <velk-render/interface/intf_render_graph.h>
@@ -83,7 +84,7 @@ VELK_GPU_STRUCT DirectFilterPushC {
     uint32_t history_last;      ///< Light arena: last frame's history.
     uint32_t counts_word;       ///< Debug arena: the filter's part of this frame's ray counts slot.
     uint32_t trace_word;        ///< Debug arena: VELK_DIRECT_TRACE's records.
-    uint32_t trace_pixels[2];   ///< VELK_DIRECT_TRACE's pixels, x | y << 16.
+    uint32_t trace_pixels[kDirectTracePixels];   ///< VELK_DIRECT_TRACE's pixels, x | y << 16.
 };
 static_assert(offsetof(DirectFilterPushC, globals_base) == 0 && offsetof(DirectFilterPushC, width) == 4
                   && offsetof(DirectFilterPushC, height) == 8 && offsetof(DirectFilterPushC, lights_base) == 12
@@ -161,8 +162,8 @@ private:
     /// VELK_DIRECT_RAY_COUNTS=1 (debug): eight slots of counts, a frame's each, and the frame each
     /// slot holds (~0 for none) with that frame's completion marker.
     ArenaRegion ray_counts_;
-    uint64_t ray_frame_[8] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
-    uint64_t ray_marker_[8] = {};
+    uint64_t ray_frame_[kDirectRaySlots] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
+    uint64_t ray_marker_[kDirectRaySlots] = {};
     /// VELK_DIRECT_TRACE (debug): the filter's records of the traced pixels, a frame slot each as
     /// the counts have.
     ArenaRegion trace_words_;

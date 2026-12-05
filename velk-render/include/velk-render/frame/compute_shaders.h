@@ -5,6 +5,7 @@
 #include <velk/string_view.h>
 
 #include <velk-render/interface/intf_frame_snippet_registry.h>
+#include <velk-render/frame/direct_light_layout.h>
 #include <velk-render/frame/light_pool_shaders.h>
 #include <velk-render/frame/raster_shaders.h>
 #include <velk-render/frame/ray_walk.h>
@@ -157,13 +158,13 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 [[maybe_unused]] constexpr string_view transparent_lit_head_src = VELK_TRANSPARENT_LIT_HEAD_GLSL VELK_SURFACE_LIGHT_GLSL VELK_LIGHT_GRID_GLSL VELK_LIGHT_POOL_GLSL VELK_LIGHT_SLOTS_GLSL;
 
 #include <velk-render/glsl/transparent_lit_main.inc>
-[[maybe_unused]] constexpr string_view transparent_lit_main_src = VELK_SURFACE_LIGHTS_GLSL VELK_TRANSPARENT_LIT_MAIN_GLSL;
+[[maybe_unused]] constexpr string_view transparent_lit_main_src = VELK_DIRECT_LAYOUT_GLSL VELK_SURFACE_LIGHTS_GLSL VELK_TRANSPARENT_LIT_MAIN_GLSL;
 
 // The blocks' words and histories of the direct light from one ray per 4x4 pixel block
 // (direct_light.glsl), for its passes and the lighting.
 #include <velk-render/glsl/direct_light.inc>
 #include <velk-render/glsl/deferred_lighting_main.inc>
-[[maybe_unused]] constexpr string_view deferred_lighting_main_src = VELK_DEFERRED_LIGHTING_MAIN_GLSL;
+[[maybe_unused]] constexpr string_view deferred_lighting_main_src = VELK_DIRECT_LAYOUT_GLSL VELK_DEFERRED_LIGHTING_MAIN_GLSL;
 
 // The direct light: one shadow ray per 4x4 pixel block (direct_rays.glsl), and what of its lights
 // gets to each pixel from those (direct_filter.glsl).

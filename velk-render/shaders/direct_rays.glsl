@@ -44,12 +44,9 @@ const uint kDirectTraced = 3u;
 #define VELK_DIRECT_TOP 6u        // top tree nodes visited
 #define VELK_DIRECT_PARTITION 7u  // partition tree nodes visited
 #define VELK_DIRECT_MESH 8u       // mesh tree nodes visited
-#define VELK_DIRECT_COUNTS 8u
 // After the filter's counts, from word VELK_DIRECT_SPLIT of the slot: the rays through the scene
 // that were blocked, their walk steps and their nodes visited (top, partition and mesh), then the
 // same for those that got through.
-#define VELK_DIRECT_SPLIT 32u
-#define VELK_DIRECT_SPLIT_COUNTS 6u
 
 shared uint s_direct_counts[VELK_DIRECT_COUNTS];
 shared uint s_direct_split[VELK_DIRECT_SPLIT_COUNTS];
@@ -106,7 +103,7 @@ uint velk_direct_list(uint list, vec3 o, vec3 way, uint light_index, vec3 centre
     }
     vec3 cam = VELK_GLOBALS.cam_pos.xyz;
     uint flags = 0u;
-    uint count = min(velk_light.data[list + VELK_CHANGE_LIST_COUNT], 128u);
+    uint count = min(velk_light.data[list + VELK_CHANGE_LIST_COUNT], VELK_LIGHT_CHANGES);
     far = min(far, 1e7);
     float tan_half = tan(spread);
     float cos_half = cos(spread);
@@ -228,11 +225,7 @@ uint velk_direct_moved(Light light, uint light_index, vec3 o, vec3 way)
 #define VELK_D1_FLAG_ALL VELK_DIRECT_LIST_ALL
 #define VELK_D1_FLAG_MOTION 16u
 #define VELK_D1_FLAG_UNKNOWN VELK_DIRECT_LIST_UNKNOWN
-// The replays logged, all of them, of which the first VELK_D1_DETAILS have their details.
-#define VELK_D1_LOGGED 65u
-#define VELK_D1_DETAIL 96u
-#define VELK_D1_DETAIL_WORDS 24u
-#define VELK_D1_DETAILS 32u
+// The replays logged, all of them, of which the first VELK_DIRECT_D1_DETAILS have their details.
 
 shared uint s_gradient_counts[VELK_GRADIENT_COUNTS];
 // A workgroup's 16 by 8 blocks are its 4 by 2 tiles: the active blocks in each, and whether any
@@ -287,9 +280,7 @@ bool velk_gradient_counted(uvec2 at)
 #define VELK_REUSE_PAIRS 96u
 // Per estimator and class, the error's size in 128 steps of 1/128 and one for 1 or more.
 #define VELK_REUSE_HISTOGRAM 128u
-#define VELK_REUSE_BINS 129u
 #define VELK_REUSE_SCALE 1024.0
-#define VELK_REUSE_ESTIMATORS 6u
 
 shared vec3 s_reuse_origin[64];
 shared vec3 s_reuse_facing[64];
@@ -521,21 +512,21 @@ void velk_reuse_trial(bool inside, uvec2 block, uvec2 blocks, uint width, uint h
 
         uint cls = truth > 0.95 ? 0u : (truth < 0.05 ? 1u : 2u);
         velk_reuse_add(VELK_REUSE_CLASSES + cls, 1u);
-        float estimates[VELK_REUSE_ESTIMATORS];
+        float estimates[VELK_DIRECT_REUSE_ESTIMATORS];
         estimates[0] = early[0];
         estimates[1] = (early[0] + early[1]) / 2.0;
         estimates[2] = (early[0] + early[1] + early[2]) / 3.0;
         estimates[3] = (early[0] + early[1] + early[2] + early[3]) / 4.0;
         estimates[4] = pair;
         estimates[5] = quad;
-        for (uint e = 0u; e < VELK_REUSE_ESTIMATORS; ++e) {
+        for (uint e = 0u; e < VELK_DIRECT_REUSE_ESTIMATORS; ++e) {
             float err = estimates[e] - truth;
             uint at = VELK_REUSE_SUMS + (e * 3u + cls) * 3u;
             velk_reuse_add_signed(at, err);
             velk_reuse_add_signed(at + 1u, err * err);
             velk_reuse_add(at + 2u, estimates[e] < 0.0 ? 1u : 0u);
             uint bin = min(uint(abs(err) * 128.0), 128u);
-            velk_reuse_add(VELK_REUSE_HISTOGRAM + (e * 3u + cls) * VELK_REUSE_BINS + bin, 1u);
+            velk_reuse_add(VELK_REUSE_HISTOGRAM + (e * 3u + cls) * VELK_DIRECT_REUSE_BINS + bin, 1u);
         }
         err_early1 = estimates[0] - truth;
         err_pair = pair - truth;
@@ -999,11 +990,11 @@ void main()
                 if (unlike_rebuilt) velk_gradient_add(base + 8u, !d1_rebuilt ? 1u : 0u);
                 velk_gradient_add(base + 9u, moving ? 1u : 0u);
                 // Details of each replay unlike the original or the rebuilt ray, the first
-                // VELK_D1_DETAILS of the frame; all of them counted.
+                // VELK_DIRECT_D1_DETAILS of the frame; all of them counted.
                 if (unlike_old || unlike_rebuilt) {
-                    uint nth = atomicAdd(velk_debug.data[pc.trial_word + VELK_D1_LOGGED], 1u);
-                    if (nth < VELK_D1_DETAILS) {
-                        uint at = pc.trial_word + VELK_D1_DETAIL + nth * VELK_D1_DETAIL_WORDS;
+                    uint nth = atomicAdd(velk_debug.data[pc.trial_word + VELK_DIRECT_D1_LOGGED], 1u);
+                    if (nth < VELK_DIRECT_D1_DETAILS) {
+                        uint at = pc.trial_word + VELK_DIRECT_D1_DETAIL + nth * VELK_DIRECT_D1_DETAIL_WORDS;
                         bool own_same = record_valid && record_light == old_light;
                         bool own_blocked = (record_bits & VELK_DIRECT_RECORD_BLOCKED) != 0u;
                         velk_debug.data[at] = block.x | (block.y << 16u);

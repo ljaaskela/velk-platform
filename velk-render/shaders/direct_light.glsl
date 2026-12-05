@@ -15,13 +15,8 @@
 
 #velk_include VELK_DIRECT_SAMPLE_GLSL
 
-// A block's side in pixels: one receiver each, ceil(width / it) by ceil(height / it) blocks
-// (DeferredPath's kDirectBlockPixels, the same).
-#define VELK_DIRECT_BLOCK_PIXELS 2u
-#define VELK_DIRECT_BLOCK_WORDS 4u
 // The widest a penumbra's half width counts on screen, in pixels: as far as the filter reaches.
 #define VELK_DIRECT_PENUMBRA_PIXELS 16.0
-#define VELK_DIRECT_PIXEL_WORDS 4u
 #define VELK_DIRECT_SAMPLED 1u
 // What kept a sample's light from its receiver, for the trace: the ray through the scene, or the
 // march on screen.
@@ -129,7 +124,6 @@ float velk_direct_penumbra(float size, bool directional, vec3 p, float blocker, 
 // tile's pick; the frame it was written; and the ray's lift (a float). With the normal also:
 // whether the ray met instances a motion function moves (velk_ray_met_motion), and the result of
 // the same ray traced again right away as the replay rebuilds it from the record.
-#define VELK_DIRECT_RECORD_WORDS 7u
 #define VELK_DIRECT_RECORD_BLOCKED 0x1000000u
 #define VELK_DIRECT_RECORD_STAND_IN 0x2000000u
 #define VELK_DIRECT_RECORD_TWO_SIDED 0x4000000u

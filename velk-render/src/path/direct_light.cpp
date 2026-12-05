@@ -22,65 +22,11 @@ namespace velk {
 
 namespace {
 
-// VELK_DIRECT_RAY_COUNTS=1 (debug): the direct light's passes count what they did, and the
-// lighting and the transparent pass the stand-ins and rays, logged as they complete. The counts:
-// kDirectRaySlots slots of kDirectRaySlotWords words, the frame then kDirectRayCounts counts,
-// frame F's in slot F % kDirectRaySlots. The shaders count only with VELK_DIRECT_RAY_COUNTS
-// defined.
-constexpr uint32_t kDirectRaySlots = 8;
-constexpr uint32_t kDirectRaySlotWords = 48;
-constexpr uint32_t kDirectRayCounts = 8;
-// In a frame's slot, what became of the lit pixels' histories in the filter, VELK_FILTER_COUNTS
-// words (direct_filter.glsl).
-constexpr uint32_t kDirectRayFilter = 16;
-constexpr uint32_t kDirectRayFilterCounts = 16;
-static_assert(kDirectRayFilter + kDirectRayFilterCounts <= kDirectRaySlotWords, "the filter's counts fit the slot");
-// In a frame's slot, the direct rays through the scene by whether they were blocked: rays, steps
-// and nodes each (direct_rays.glsl's VELK_DIRECT_SPLIT).
-constexpr uint32_t kDirectRaySplit = 32;
-static_assert(kDirectRaySplit >= kDirectRayFilter + kDirectRayFilterCounts && kDirectRaySplit + 6 <= kDirectRaySlotWords,
-              "the split counts fit the slot");
-// Past the split, the filter's lit pixels with a sample and the moving ones of them
-// (direct_filter.glsl's VELK_FILTER_SAMPLED and VELK_FILTER_MOVING, from kDirectRayFilter).
-static_assert(kDirectRayFilter + 23 >= kDirectRaySplit + 6 && kDirectRayFilter + 25 <= kDirectRaySlotWords,
-              "the filter's moving counts fit the slot past the split");
-// In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
-// (transparent_lit_main.glsl).
-constexpr uint32_t kDirectRayTransparentRays = 12;
-// In a frame's slot, the lighting's pixels the probes are not sure of and those a probe cell stood
-// in for, of one pixel in 16 (deferred_lighting_main.glsl).
-constexpr uint32_t kDirectRayStandIns = 14;
 // The first word of frame `frame`'s slot of the counts made at `counts_offset`, in bytes.
 uint32_t direct_ray_slot_word(uint64_t counts_offset, uint64_t frame)
 {
     return static_cast<uint32_t>(counts_offset / sizeof(uint32_t) + (frame % kDirectRaySlots) * kDirectRaySlotWords);
 }
-// Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
-// A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
-constexpr uint32_t kDirectBlockPixels = 2;
-constexpr uint32_t kDirectBlockWords = 4;
-constexpr uint32_t kDirectPixelWords = 4;
-// VELK_DIRECT_GRADIENT=1 (debug, design-notes/direct_gradient_trial.md): each traced block replays
-// the sample it traced last time toward its strongest light, from a record a block after the
-// histories (direct_light.glsl), and the log counts what the replays found, per frame, within
-// VELK_DIRECT_GRADIENT_RECT=x0,y0,x1,y1 if given.
-constexpr uint32_t kDirectRecordWords = 7;
-// A frame's slot: the counts (direct_rays.glsl's VELK_GRADIENT_* and VELK_D1_*), then the
-// still-view diagnostic's details.
-constexpr uint32_t kDirectGradientWords = 1024;
-constexpr uint32_t kDirectD1Logged = 65;
-constexpr uint32_t kDirectD1Detail = 96;
-constexpr uint32_t kDirectD1DetailWords = 24;
-constexpr uint32_t kDirectD1Details = 32;
-static_assert(kDirectD1Detail + kDirectD1Details * kDirectD1DetailWords <= kDirectGradientWords, "the details fit the slot");
-// VELK_DIRECT_REUSE=1 (debug, design-notes/direct_occlusion_reuse_trial.md, T4b): the rays pass
-// judges estimates of what receivers see of the sun against a reference (direct_rays.glsl's
-// VELK_REUSE_*), within VELK_DIRECT_REUSE_RECT=x0,y0,x1,y1 if given; the log sums them over the
-// frames from VELK_DIRECT_REUSE_FROM (60 if not given), every 50 frames. Not with
-// VELK_DIRECT_GRADIENT, whose words it shares.
-constexpr uint32_t kDirectReuseWords = 2560;
-constexpr uint32_t kDirectReuseEstimators = 6;
-constexpr uint32_t kDirectReuseBins = 129;
 // Logs the summed counts `t` of `frames` frames (direct_rays.glsl's VELK_REUSE_* words).
 void log_direct_reuse(const int64_t* t, uint64_t frames)
 {
@@ -137,12 +83,6 @@ void log_direct_reuse(const int64_t* t, uint64_t frames)
                  kPairNames[a], correlation(in), static_cast<long long>(in[3]), correlation(out), static_cast<long long>(out[3]));
     }
 }
-// VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
-// two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
-// each as the counts have). The pixels as x | y << 16, 0xFFFFFFFF for none.
-constexpr uint32_t kDirectTraceWords = 195;
-constexpr uint32_t kDirectTracePixels = 2;
-
 // An RGB9E5 colour, as velk_rgb9e5 reads it.
 void unpack_rgb9e5(uint32_t w, float (&c)[3])
 {
@@ -403,8 +343,8 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
                          "pixels the probes are not sure of %u, a cell stood in %u (one pixel in 16 counted, times 16)",
                          static_cast<unsigned long long>(ray_frame_[slot]), w[0], w[1 + kDirectRayCounts],
                          w[2 + kDirectRayCounts], w[1], w[3 + kDirectRayCounts], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
-                         w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentRays + 1] * 16u,
-                         w[kDirectRayStandIns] * 16u, w[kDirectRayStandIns + 1] * 16u);
+                         w[kDirectRayTransparentRays] * 16u, w[kDirectRayTransparentFragments] * 16u,
+                         w[kDirectRayStandIns] * 16u, w[kDirectRayStandInCells] * 16u);
                 const uint32_t* f = w + kDirectRayFilter;
                 VELK_LOG(I,
                          "direct filter: frame %llu, lit pixels %u: no last frame %u, off screen then %u, no estimate there %u, "
@@ -412,7 +352,7 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
                          "alike %u; aged 1: %u, 2: %u, 3-4: %u, 5-7: %u, 8 and more: %u; moved into the samples' range %u); "
                          "no history and no sample %u; with a sample %u, of them moving %u",
                          static_cast<unsigned long long>(ray_frame_[slot]), f[0], f[1], f[2], f[3], f[4], f[5], f[6],
-                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[15], f[8], f[23], f[24]);
+                         f[7], f[14], f[9], f[10], f[11], f[12], f[13], f[15], f[8], f[kDirectFilterSampled], f[kDirectFilterMoving]);
                 const uint32_t* s = w + kDirectRaySplit;
                 VELK_LOG(I,
                          "direct rays split: frame %llu, blocked rays %u steps %u nodes %u; open rays %u steps %u nodes %u",
@@ -538,9 +478,6 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     const uint64_t now = ctx.present_counter;
     pc.changes_now = in.changes->word(now);
     pc.changes_last = now != 0 ? in.changes->word(now - 1u) : kLightNone;
-    static_assert(kChangeListCount == 0 && kChangeListFlags == 1 && kLightChangeHeaderWords == 4 && kLightChangeWords == 8
-                      && kLightChanges == 128,
-                  "direct_rays.glsl's velk_direct_list reads the change list so");
     // Zero without the table, as the shader reads it only with VELK_DIRECT_FAST.
     if (fast) pc.fast_table = in.fast_table;
     if (gradient) {

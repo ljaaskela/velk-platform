@@ -1,6 +1,7 @@
 #ifndef VELK_RENDER_PATH_DEFERRED_SWITCHES_H
 #define VELK_RENDER_PATH_DEFERRED_SWITCHES_H
 
+#include <velk-render/frame/direct_light_layout.h>
 #include <velk-render/frame/light_pool_layout.h>
 
 #include <cstdint>
@@ -38,7 +39,7 @@ struct DeferredSwitches
     bool direct_closest = false;         ///< VELK_DIRECT_CLOSEST
     bool direct_all_moving = false;      ///< VELK_DIRECT_ALL_MOVING
     bool direct_trace = false;           ///< VELK_DIRECT_TRACE names a pixel
-    uint32_t direct_trace_pixels[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    uint32_t direct_trace_pixels[kDirectTracePixels] = {0xFFFFFFFFu, 0xFFFFFFFFu};
     bool direct_gradient = false;        ///< VELK_DIRECT_GRADIENT
     uint32_t direct_gradient_rect[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};  ///< VELK_DIRECT_GRADIENT_RECT
     bool d1_camera_place = false;        ///< VELK_D1_CAMERA_PLACE

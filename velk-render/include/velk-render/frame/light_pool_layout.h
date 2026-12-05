@@ -10,18 +10,53 @@ namespace velk {
 /// No word: an empty slot, a region not made, a light not named.
 inline constexpr uint32_t kLightNone = 0xFFFFFFFFu;
 
-inline constexpr uint32_t kLightSlots = 8;
+#define VELK_LIGHT_LIMITS(X, cp, gp) \
+    X(cp, gp, Slots, SLOTS, 8)       \
+    X(cp, gp, Changes, CHANGES, 128)
+
+/// What changed this frame for the light (kChangeList, VELK_CHANGE_LIST), then a VELK_CHANGE
+/// for each change.
+#define VELK_CHANGE_LIST(X, cp, gp)                                                                \
+    X(cp, gp, Count, COUNT, 0)                                                                 \
+    X(cp, gp, Flags, FLAGS, 1)                  /* VELK_CHANGE_LIST_FLAG bits */               \
+    X(cp, gp, Changes, CHANGES, 4)
+
+/// The bits of a change list's flags (kChangeListFlag, VELK_CHANGE_LIST_FLAG).
+#define VELK_CHANGE_LIST_FLAG(X, cp, gp)                                                           \
+    X(cp, gp, All, ALL, 1)                      /* everything counts as changed */             \
+    X(cp, gp, DirectAll, DIRECT_ALL, 2)         /* lights changed that the list had no room for, \
+                                                   none waking the probes: for the direct light \
+                                                   everything changed; the probes ignore it */
+
+/// A change carries a world-space box and a light index relative to this view's lights_base
+/// in the scene light buffer (set 1, slot 5). kLightNone marks a geometry change in the box.
+/// Wake bit k selects probe cells of width 2^(k - 3) (kProbeCellLevels).
+#define VELK_CHANGE(X, cp, gp)                                                                     \
+    X(cp, gp, Min, MIN, 0)                      /* three floats */                             \
+    X(cp, gp, Light, LIGHT, 3)                                                                 \
+    X(cp, gp, Max, MAX, 4)                      /* three floats */                             \
+    X(cp, gp, Wakes, WAKES, 7)                                                                 \
+    X(cp, gp, Words, WORDS, 8)
+
+VELK_LIGHT_LIMITS(VELK_LAYOUT_CPP_WORD, Light, LIGHT)
+VELK_CHANGE_LIST(VELK_LAYOUT_CPP_WORD, ChangeList, CHANGE_LIST)
+VELK_CHANGE_LIST_FLAG(VELK_LAYOUT_CPP_WORD, ChangeListFlag, CHANGE_LIST_FLAG)
+VELK_CHANGE(VELK_LAYOUT_CPP_WORD, Change, CHANGE)
+
+#define VELK_LIGHT_LIST_LAYOUT_GLSL \
+    VELK_LIGHT_LIMITS(VELK_LAYOUT_GLSL_WORD, Light, LIGHT) \
+    VELK_CHANGE_LIST(VELK_LAYOUT_GLSL_WORD, ChangeList, CHANGE_LIST) \
+    VELK_CHANGE_LIST_FLAG(VELK_LAYOUT_GLSL_WORD, ChangeListFlag, CHANGE_LIST_FLAG) \
+    VELK_CHANGE(VELK_LAYOUT_GLSL_WORD, Change, CHANGE)
+
 /// Pixels VELK_LIGHT_READ can name, whose probes the lighting and the probes' passes write
 /// (VELK_LIGHT_DEBUG_BLOCK), and the words of each one's probes (VELK_PROBE_READ_WORDS).
 inline constexpr uint32_t kLightReadPixels = 4;
 inline constexpr uint32_t kLightProbeReadWords = 128;
 
-/// What changed this frame, for the probes' cells: VELK_CHANGE_LIST, then a VELK_CHANGE a
-/// change (cull_layout.h).
+/// The change-list header, followed by one entry per change, in the light arena.
 inline constexpr uint32_t kLightChangeHeaderWords = kChangeListChanges;
 inline constexpr uint32_t kLightChangeWords = kChangeWords;
-/// The most changes a frame lists; more count as everything changed.
-inline constexpr uint32_t kLightChanges = 128;
 
 /// Bounce light from screen probes: a probe per kLightProbePixels square of the screen, at the
 /// surface its middle pixel shows. kLightProbeWords each (VELK_PROBE): its light as 12 halves

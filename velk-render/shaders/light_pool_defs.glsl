@@ -1,5 +1,4 @@
 #define VELK_LIGHT_NONE 0xFFFFFFFFu
-#define VELK_LIGHT_SLOTS 8u
 // kLightPixels.
 #define VELK_LIGHT_PIXELS 4.0
 

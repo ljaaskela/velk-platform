@@ -236,11 +236,10 @@ void main()
             indirect = probed ? mix(stand_in_light, indirect, sure) : stand_in_light;
 #ifdef VELK_DIRECT_RAY_COUNTS
             // One pixel in 16 counts itself and whether a cell stood in, into this frame's slot of
-            // the direct rays' counts (pc.spare2, the slot's first word; words 14 and 15), which the
-            // log scales up.
+            // the direct rays' counts (pc.spare2 is the slot's first word). The log scales them up.
             if (pc.spare2 != VELK_LIGHT_NONE && (uint(coord.x) & 3u) == 0u && (uint(coord.y) & 3u) == 0u) {
-                atomicAdd(velk_debug.data[pc.spare2 + 14u], 1u);
-                if (cell != 0xFFFFFFFFu) atomicAdd(velk_debug.data[pc.spare2 + 15u], 1u);
+                atomicAdd(velk_debug.data[pc.spare2 + VELK_DIRECT_STAND_INS], 1u);
+                if (cell != 0xFFFFFFFFu) atomicAdd(velk_debug.data[pc.spare2 + VELK_DIRECT_STAND_IN_CELLS], 1u);
             }
 #endif
         }

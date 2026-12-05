@@ -177,30 +177,6 @@ namespace velk {
     X(cp, gp, Frames, FRAMES, 10)               /* how many frames it holds, a float */        \
     X(cp, gp, Words, WORDS, 11)
 
-/// What changed this frame for the light (kChangeList, VELK_CHANGE_LIST), then a VELK_CHANGE
-/// for each change.
-#define VELK_CHANGE_LIST(X, cp, gp)                                                                \
-    X(cp, gp, Count, COUNT, 0)                                                                 \
-    X(cp, gp, Flags, FLAGS, 1)                  /* VELK_CHANGE_LIST_FLAG bits */               \
-    X(cp, gp, Changes, CHANGES, 4)
-
-/// The bits of a change list's flags (kChangeListFlag, VELK_CHANGE_LIST_FLAG).
-#define VELK_CHANGE_LIST_FLAG(X, cp, gp)                                                           \
-    X(cp, gp, All, ALL, 1)                      /* everything counts as changed */             \
-    X(cp, gp, DirectAll, DIRECT_ALL, 2)         /* lights changed that the list had no room for, \
-                                                   none waking the probes: for the direct light \
-                                                   everything changed; the probes ignore it */
-
-/// A change (kChange, VELK_CHANGE): a box in the world, and the light that changed, or kLightNone
-/// for something in the box that moved, came or went; and the widths of the screen probes' cells it wakes, bit k
-/// for cells 2^(k - 3) wide (kProbeCellLevels).
-#define VELK_CHANGE(X, cp, gp)                                                                     \
-    X(cp, gp, Min, MIN, 0)                      /* three floats */                             \
-    X(cp, gp, Light, LIGHT, 3)                                                                 \
-    X(cp, gp, Max, MAX, 4)                      /* three floats */                             \
-    X(cp, gp, Wakes, WAKES, 7)                                                                 \
-    X(cp, gp, Words, WORDS, 8)
-
 /// A primitive's entry for drawing by cluster (kClusterEntry, VELK_CLUSTER_ENTRY). See
 /// instance_cluster_runs_src.
 #define VELK_CLUSTER_ENTRY(X, cp, gp)                                                              \
@@ -445,9 +421,6 @@ VELK_RAY_TOP(VELK_LAYOUT_CPP_WORD, RayTop, RAY_TOP)
 VELK_RAY_TOP_CUT(VELK_LAYOUT_CPP_WORD, RayTopCut, RAY_TOP_CUT)
 VELK_RAY_TOP_LEAF(VELK_LAYOUT_CPP_WORD, RayTopLeaf, RAY_TOP_LEAF)
 VELK_PROBE(VELK_LAYOUT_CPP_WORD, Probe, PROBE)
-VELK_CHANGE_LIST(VELK_LAYOUT_CPP_WORD, ChangeList, CHANGE_LIST)
-VELK_CHANGE_LIST_FLAG(VELK_LAYOUT_CPP_WORD, ChangeListFlag, CHANGE_LIST_FLAG)
-VELK_CHANGE(VELK_LAYOUT_CPP_WORD, Change, CHANGE)
 VELK_CLUSTER_ENTRY(VELK_LAYOUT_CPP_WORD, ClusterEntry, CLUSTER_ENTRY)
 VELK_PARTITION_ENTRY(VELK_LAYOUT_CPP_WORD, PartitionEntry, PARTITION_ENTRY)
 VELK_CHUNK(VELK_LAYOUT_CPP_WORD, Chunk, CHUNK)
@@ -481,9 +454,6 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_RAY_TOP_CUT(VELK_LAYOUT_GLSL_WORD, RayTopCut, RAY_TOP_CUT)                                \
     VELK_RAY_TOP_LEAF(VELK_LAYOUT_GLSL_WORD, RayTopLeaf, RAY_TOP_LEAF)                             \
     VELK_PROBE(VELK_LAYOUT_GLSL_WORD, Probe, PROBE)                                                \
-    VELK_CHANGE_LIST(VELK_LAYOUT_GLSL_WORD, ChangeList, CHANGE_LIST)                               \
-    VELK_CHANGE_LIST_FLAG(VELK_LAYOUT_GLSL_WORD, ChangeListFlag, CHANGE_LIST_FLAG)                 \
-    VELK_CHANGE(VELK_LAYOUT_GLSL_WORD, Change, CHANGE)                                             \
     VELK_CLUSTER_ENTRY(VELK_LAYOUT_GLSL_WORD, ClusterEntry, CLUSTER_ENTRY)                         \
     VELK_PARTITION_ENTRY(VELK_LAYOUT_GLSL_WORD, PartitionEntry, PARTITION_ENTRY)                   \
     VELK_CHUNK(VELK_LAYOUT_GLSL_WORD, Chunk, CHUNK)                                                \

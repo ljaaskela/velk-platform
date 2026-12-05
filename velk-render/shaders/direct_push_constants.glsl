@@ -7,6 +7,7 @@
 // rays' light_count and cells_header (the light grid) and the LTC tables (deferred_area_light.glsl).
 // Words named *_word, blocks, changes, history, table index the arena their comment names;
 // kLightNone (0xFFFFFFFF) is none.
+#velk_include VELK_DIRECT_LAYOUT_GLSL
 #if defined(VELK_DIRECT_RAYS_PC)
 layout(push_constant, scalar) uniform PC {
     uint globals_base;         // 0   the view's FrameGlobals index
@@ -51,6 +52,6 @@ layout(push_constant, scalar) uniform PC {
     uint history_last;         // 56  light arena: last frame's history
     uint counts_word;          // 60  debug arena: the filter's part of this frame's ray counts slot
     uint trace_word;           // 64  debug arena: VELK_DIRECT_TRACE's records
-    uint trace_pixels[2];      // 68  VELK_DIRECT_TRACE's pixels, x | y << 16
+    uint trace_pixels[VELK_DIRECT_TRACE_PIXELS];      // 68  VELK_DIRECT_TRACE's pixels, x | y << 16
 } pc;
 #endif

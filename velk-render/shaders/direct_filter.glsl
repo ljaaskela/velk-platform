@@ -167,10 +167,9 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
 #ifdef VELK_DIRECT_TRACE
 #velk_include VELK_ARENA_DEBUG_GLSL
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): everything the filter read and found at up to two pixels,
-// pc.trace_pixels (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS each from
+// pc.trace_pixels (x and y << 16, 0xFFFFFFFF for none), a record of VELK_DIRECT_TRACE_WORDS each from
 // pc.trace_word in the debug arena (DirectLight::emit logs them): its
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
-#define VELK_TRACE_WORDS 195u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
 #define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's, (16) moving, (32) the footprint test
 #define VELK_TRACE_TAPS 176u   // the history's 4 taps, 4 words each: texel, weight, D, passed (1) read (2) and age << 8
@@ -211,13 +210,8 @@ void velk_trace_vec3(uint word, vec3 value)
 #define VELK_FILTER_AGE 9u           // kept, by the age it had: 1, 2, 3 to 4, 5 to 7, 8 and more: five words
 #define VELK_FILTER_SAMPLES 14u      // the samples alike the kept pixels took, summed
 #define VELK_FILTER_CLAMPED 15u      // kept histories the samples' range moved
-// Past the ray pass's split counts (the slot's word 40): lit pixels with a sample, and of them
-// the moving ones (VELK_DIRECT_MOVING).
-#define VELK_FILTER_SAMPLED 23u
-#define VELK_FILTER_MOVING 24u
-#define VELK_FILTER_COUNTS 25u
 
-shared uint s_filter_counts[VELK_FILTER_COUNTS];
+shared uint s_filter_counts[VELK_DIRECT_FILTER_COUNTS];
 
 void velk_filter_add(uint word, uint value)
 {
@@ -231,13 +225,13 @@ void main()
 {
 #ifdef VELK_DIRECT_RAY_COUNTS
     uint lane = gl_LocalInvocationIndex;
-    if (lane < VELK_FILTER_COUNTS) s_filter_counts[lane] = 0u;
+    if (lane < VELK_DIRECT_FILTER_COUNTS) s_filter_counts[lane] = 0u;
     barrier();
 #endif
     velk_direct_filter_pixel(ivec2(gl_GlobalInvocationID.xy));
 #ifdef VELK_DIRECT_RAY_COUNTS
     barrier();
-    if (lane < VELK_FILTER_COUNTS && s_filter_counts[lane] != 0u && pc.counts_word != VELK_LIGHT_NONE) {
+    if (lane < VELK_DIRECT_FILTER_COUNTS && s_filter_counts[lane] != 0u && pc.counts_word != VELK_LIGHT_NONE) {
         atomicAdd(velk_debug.data[pc.counts_word + lane], s_filter_counts[lane]);
     }
 #endif
@@ -275,7 +269,7 @@ void velk_direct_filter_pixel(ivec2 coord)
 #ifdef VELK_DIRECT_TRACE
     uint packed = uint(coord.x) | (uint(coord.y) << 16u);
     if (packed == pc.trace_pixels[0]) g_trace = pc.trace_word;
-    if (packed == pc.trace_pixels[1]) g_trace = pc.trace_word + VELK_TRACE_WORDS;
+    if (packed == pc.trace_pixels[1]) g_trace = pc.trace_word + VELK_DIRECT_TRACE_WORDS;
     velk_trace_put(0u, 1u);
     velk_trace_vec3(1u, p);
     velk_trace_vec3(4u, N);
@@ -608,8 +602,8 @@ void velk_direct_filter_pixel(ivec2 coord)
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_filter_add(fate, 1u);
     if (diffuse_count > 0.0) {
-        velk_filter_add(VELK_FILTER_SAMPLED, 1u);
-        velk_filter_add(VELK_FILTER_MOVING, moving ? 1u : 0u);
+        velk_filter_add(VELK_DIRECT_FILTER_SAMPLED, 1u);
+        velk_filter_add(VELK_DIRECT_FILTER_MOVING, moving ? 1u : 0u);
     }
     if (before) {
         velk_filter_add(VELK_FILTER_AGE + (age <= 2u ? max(age, 1u) - 1u : age <= 4u ? 2u : age <= 7u ? 3u : 4u), 1u);
