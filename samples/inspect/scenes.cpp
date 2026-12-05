@@ -635,6 +635,17 @@ void build_mirror(SceneBuilder& b)
     add_mesh(b, build_box(raw(b), {80.f, 80.f, 80.f}, 8, standard(0.15f, 0.25f, 0.7f)), {0.f, 0.f, 520.f});
 }
 
+/// The mirror scene with a box moving across in front of the panels over the first frames, then
+/// standing still, the lights fixed: reflections that follow what moves when no light changes.
+void build_mirror_moving(SceneBuilder& b)
+{
+    build_mirror(b);
+    const velk::vec3 from{-200.f, 0.f, -40.f};
+    b.out.frames = 120;
+    b.out.movers.push_back(
+        {add_mesh(b, build_box(raw(b), {40.f, 50.f, 40.f}, 8, standard(0.8f, 0.8f, 0.2f)), from), from, {200.f, 0.f, -40.f}});
+}
+
 /// A spot light behind the camera shining away from the scene onto a white wall, no sky, and in
 /// view a mirror and a white diffuse panel side by side on a plane: no direct light on anything in
 /// view, so the mirror shows the reflection of the lit wall alone and the panel its bounce alone.
@@ -1555,6 +1566,9 @@ const velk::vector<SceneSpec>& scenes()
         {"mirror", "metal panels from sharp to rough, coloured boxes before them and behind the camera: reflections",
          {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}, {"angle", {{240.f, -80.f, 230.f}, 40.f, -8.f}}},
          build_mirror},
+        {"mirror_moving", "the mirror scene, a box moving across before the panels, then still, the lights fixed: reflections following what moves",
+         {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}},
+         build_mirror_moving},
         {"offscreen_light", "a spot light behind the camera lighting a wall there, a mirror and a white panel in view: reflection and bounce of light that lights nothing in view",
          {{"front", {{0.f, -90.f, 330.f}, 0.f, -8.f}}},
          build_offscreen_light},

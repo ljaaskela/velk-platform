@@ -138,20 +138,21 @@ public:
         /// What changed for the light (kLightChangeWords a change), two lists: frame f's in
         /// [f & 1], written each frame the view makes one, and the frame each was made for. The
         /// probes wake their cells by this frame's; the direct light reads it and last frame's.
-        /// Then the lights as each was when last listed as changed.
+        /// Then the lights as they were last frame, each compared whole with this frame's.
         ArenaRegion light_changes[2];
         uint64_t light_changes_made[2] = {kNoLightChangesFrame, kNoLightChangesFrame};
         vector<GpuLight> light_changes_lights;
-        /// Whether a light was listed as changed this frame; whether everything changed this
-        /// frame, or the change list names what did; and the frame everything last changed, from
-        /// which all the probes' cells take new rays again (kProbeCellWoken).
-        bool lights_moved = false;
+        /// Whether everything changed this frame; whether the change list names something that
+        /// wakes the probes' cells (a light with wakes, or a box); whether any light changed at
+        /// all; and the frame everything last changed, from which all the probes' cells take new
+        /// rays again (kProbeCellWoken).
         bool light_changes_all = false;
         /// The frame the change list was last made for, kNoLightChangesFrame for none: a view
         /// that made none for frames between missed what moved in them, so its next list says
         /// everything changed.
         uint64_t light_changes_frame = kNoLightChangesFrame;
-        bool light_changes_listed = false;
+        bool light_changes_probes = false;
+        bool light_changes_lit = false;
         uint32_t probe_cells_woken = 0;
         /// For each light, where it was when it last woke the probes' cells of each width
         /// (kProbeCellLevels of three floats), and its brightness when it last woke them all.

@@ -100,7 +100,10 @@ vec2 velk_direct_xi(uvec2 block, uint place, uint light, uint n)
 uint velk_direct_list(uint list, vec3 o, vec3 way, uint light_index, vec3 centre, float far, float spread)
 {
     if (list == VELK_LIGHT_NONE) return VELK_DIRECT_LIST_UNKNOWN;
-    if (velk_light.data[list + VELK_CHANGE_LIST_ALL] != 0u) return VELK_DIRECT_LIST_ALL;
+    // Everything changed, or lights the list had no room for: either moves every block.
+    if ((velk_light.data[list + VELK_CHANGE_LIST_FLAGS] & (VELK_CHANGE_LIST_FLAG_ALL | VELK_CHANGE_LIST_FLAG_DIRECT_ALL)) != 0u) {
+        return VELK_DIRECT_LIST_ALL;
+    }
     vec3 cam = VELK_GLOBALS.cam_pos.xyz;
     uint flags = 0u;
     uint count = min(velk_light.data[list + VELK_CHANGE_LIST_COUNT], 128u);

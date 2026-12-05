@@ -1708,9 +1708,9 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     // What moved comes a frame at a time (render_view.bvh.changed): frames this view made no list
     // for went by unseen, so after any, everything is taken as changed.
     const bool missed = vs.light_changes_frame != kNoLightChangesFrame && vs.light_changes_frame + 1u < ctx.present_counter;
-    vs.lights_moved = false;
     vs.light_changes_all = false;
-    vs.light_changes_listed = false;
+    vs.light_changes_probes = false;
+    vs.light_changes_lit = false;
     ArenaRegion& list = vs.light_changes[ctx.present_counter & 1u];
     if (!list.valid() || !vs.light_header.valid()) return;
     // The change list is in the light arena.
@@ -1767,75 +1767,81 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             }
         }
     }
-    // Lights, compared with how each was when last listed, so that one drifting a little each
-    // frame is listed once the drift adds up to something a shadow could show: a quarter of its
-    // size, or for one without a size a five-hundredth of its range; or its brightness by a
-    // sixteenth. One without a place that moved changes everything.
+    // Lights, each compared whole with how it was last frame: any change lists it, for the direct
+    // light. Whether it also wakes the probes' cells is wakes_of's, which measures from where it
+    // last woke them. The record is world space and value-initialised by its producer, so a
+    // still light compares equal whatever the camera does.
     const auto& lights = render_view.lights;
-    auto& listed = vs.light_changes_lights;
-    bool all_lights = lights.size() != listed.size();
+    auto& before = vs.light_changes_lights;
+    bool all_lights = lights.size() != before.size();
     const auto brightness = [](const GpuLight& l) {
         return (0.2126f * l.color_intensity[0] + 0.7152f * l.color_intensity[1] + 0.0722f * l.color_intensity[2])
              * l.color_intensity[3];
     };
+    auto& wake_at = vs.probe_wake_at;
+    auto& wake_brightness = vs.probe_wake_brightness;
+    const bool woken = wake_brightness.size() == lights.size();
+    const uint32_t directional_type = static_cast<uint32_t>(LightType::Directional);
     vector<uint32_t> changed_lights;
     vector<uint32_t> changed_kind;
-    // VELK_LIGHT_CHANGE_LOG=1 (debug): each light that differs from how it was when last listed,
-    // a line a frame: how far it moved since then against the least that lists it, its brightness
-    // then and now, whether its kind changed, and whether it was listed.
+    // Directional lights changed only in colour or brightness, by less than wakes the probes.
+    vector<uint32_t> direct_lights;
+    // VELK_LIGHT_CHANGE_LOG=1 (debug): each light that changed since last frame, a line a frame:
+    // how far it moved, its brightness then and now, whether its kind changed, and what became of
+    // it; and the reflections' still count (emit_light_reflect_pass).
     const char* change_log = std::getenv("VELK_LIGHT_CHANGE_LOG");
     const bool log_changes = change_log && change_log[0] == '1';
     for (size_t i = 0; !all_lights && i < lights.size(); ++i) {
-        const GpuLight& a = listed[i];
+        const GpuLight& a = before[i];
         const GpuLight& b = lights[i];
+        if (std::memcmp(&a, &b, sizeof(GpuLight)) == 0) continue;
         const bool same_kind = a.flags[0] == b.flags[0] && std::memcmp(a.direction, b.direction, sizeof(a.direction)) == 0
                             && std::memcmp(a.params, b.params, sizeof(a.params)) == 0;
-        float moved = 0.f;
-        for (int k = 0; k < 3; ++k) moved += (a.position[k] - b.position[k]) * (a.position[k] - b.position[k]);
-        const float least = std::max(0.25f * b.params[3], 0.002f * b.params[0]);
-        const bool still = same_kind && moved <= least * least;
         const float was = brightness(a);
         const float now = brightness(b);
-        const bool unlisted = still && std::abs(now - was) <= std::max(was, now) / 16.f;
-        if (log_changes && (moved > 0.f || now != was || !same_kind)) {
-            VELK_LOG(I, "light change: frame %llu light %u type %u moved %.4f least %.4f brightness %.4g to %.4g same kind %u %s",
-                     static_cast<unsigned long long>(ctx.present_counter), static_cast<unsigned>(i), b.flags[0], std::sqrt(moved),
-                     least, was, now, same_kind ? 1u : 0u, unlisted ? "not listed" : "listed");
-        }
-        if (unlisted) continue;
+        const char* fate = "listed";
         // Dark before and after, it changes no light wherever it goes (a light switched off
         // still swaying): not listed, so neither shadows nor the probes' history start over.
         if (was <= 0.f && now <= 0.f) {
-            listed[i] = b;
-            continue;
+            fate = "dark";
+        } else if (a.flags[0] == directional_type || b.flags[0] == directional_type) {
+            // A directional light reaches every cell: a change of facing or of kind, or of
+            // brightness past what wakes the probes, changes everything. Less is the direct
+            // light's alone: its entry never wakes a cell (velk_cell_changed takes params.x as
+            // a radius).
+            const float woke = woken ? wake_brightness[i] : was;
+            if (!same_kind || !woken || std::abs(now - woke) > std::max(woke, now) / 16.f) {
+                all_lights = true;
+                fate = "everything";
+            } else {
+                direct_lights.push_back(static_cast<uint32_t>(i));
+            }
+        } else {
+            changed_lights.push_back(static_cast<uint32_t>(i));
+            if (!same_kind) changed_kind.push_back(static_cast<uint32_t>(i));
         }
-        // A directional light that changed changes everything: it reaches every cell.
-        const bool directional = a.flags[0] == static_cast<uint32_t>(LightType::Directional)
-                              || b.flags[0] == static_cast<uint32_t>(LightType::Directional);
-        if (directional) {
-            all_lights = true;
-            break;
+        if (log_changes) {
+            float moved = 0.f;
+            for (int k = 0; k < 3; ++k) moved += (a.position[k] - b.position[k]) * (a.position[k] - b.position[k]);
+            VELK_LOG(I, "light change: frame %llu light %u type %u moved %.4f brightness %.4g to %.4g same kind %u %s",
+                     static_cast<unsigned long long>(ctx.present_counter), static_cast<unsigned>(i), b.flags[0], std::sqrt(moved),
+                     was, now, same_kind ? 1u : 0u, fate);
         }
-        changed_lights.push_back(static_cast<uint32_t>(i));
-        if (!same_kind) changed_kind.push_back(static_cast<uint32_t>(i));
-        listed[i] = b;
     }
-    vs.lights_moved = all_lights || !changed_lights.empty();
-    // The lights first, then the boxes in what is left, those past it in one box around them all:
-    // only what that box could shadow changes, not everything. Everything only when the lights
-    // alone leave no room.
-    if (all_lights || changed_lights.size() > kLightChanges || (changed_lights.size() == kLightChanges && !boxes.empty())) {
-        all = true;
-    }
+    before.resize(lights.size());
+    if (!lights.empty()) std::memcpy(before.data(), lights.data(), lights.size() * sizeof(GpuLight));
+    // VELK_LIGHT_CHANGES_ROOM=N (debug): the list holds at most N changes, to make it overflow.
+    const char* room_at = std::getenv("VELK_LIGHT_CHANGES_ROOM");
+    const uint32_t room = room_at ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(room_at, nullptr, 10)), kLightChanges)
+                                  : kLightChanges;
+    if (all_lights) all = true;
     // The probes' cells each light wakes (kProbeCellLevels): those a width it moved by since it
     // last woke them, or all of them when its brightness changed by a sixteenth or it changed kind.
-    auto& wake_at = vs.probe_wake_at;
-    auto& wake_brightness = vs.probe_wake_brightness;
     const auto wake_all_at = [&](size_t i) {
         for (uint32_t k = 0; k < kProbeCellLevels; ++k) std::memcpy(&wake_at[(i * kProbeCellLevels + k) * 3], lights[i].position, sizeof(float) * 3);
         wake_brightness[i] = brightness(lights[i]);
     };
-    if (all || wake_brightness.size() != lights.size()) {
+    if (!woken) {
         wake_at.resize(lights.size() * kProbeCellLevels * 3);
         wake_brightness.resize(lights.size());
         for (size_t i = 0; i < lights.size(); ++i) wake_all_at(i);
@@ -1862,14 +1868,36 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         }
         return wakes;
     };
+    // The lights that wake cells, those that wake none (the direct light's alone), and of the
+    // list, the entries the probes read.
+    vector<uint32_t> wake_lights;
+    vector<uint32_t> wake_masks;
     if (!all) {
         for (uint32_t i : changed_lights) {
-            const GpuLight& light = lights[i];
-            add(light.position, light.position, i, wakes_of(i));
+            const uint32_t wakes = wakes_of(i);
+            if (wakes != 0) {
+                wake_lights.push_back(i);
+                wake_masks.push_back(wakes);
+            } else {
+                direct_lights.push_back(i);
+            }
         }
-        const uint32_t room = kLightChanges - count;
+    }
+    // Room: the lights that wake cells first, then the boxes, those past the room in one box
+    // around them all (only what that box could shadow changes, not everything); then the
+    // direct light's lights in what is left. Everything only when what wakes cells leaves no
+    // room; the direct light's that do not fit move every block (kChangeListFlagDirectAll).
+    if (!all && (wake_lights.size() > room || (wake_lights.size() == room && !boxes.empty()))) all = true;
+    bool direct_all = false;
+    uint32_t probe_entries = 0;
+    if (!all) {
+        for (size_t k = 0; k < wake_lights.size(); ++k) {
+            const GpuLight& light = lights[wake_lights[k]];
+            add(light.position, light.position, wake_lights[k], wake_masks[k]);
+        }
+        const uint32_t box_room = room - count;
         for (size_t b = 0; b < boxes.size(); ++b) {
-            if (b < room) {
+            if (b < box_room) {
                 add(boxes[b].min, boxes[b].max, kLightNone, ~0u);
                 continue;
             }
@@ -1886,11 +1914,19 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             }
             last[kChangeWakes] = ~0u;
         }
+        probe_entries = count;
+        for (uint32_t i : direct_lights) {
+            if (count >= room) {
+                direct_all = true;
+                break;
+            }
+            const GpuLight& light = lights[i];
+            add(light.position, light.position, i, 0u);
+        }
     }
-    // Everything changed: every light counts as listed as it is now.
-    if (all) {
-        listed.resize(lights.size());
-        if (!lights.empty()) std::memcpy(listed.data(), lights.data(), lights.size() * sizeof(GpuLight));
+    // Everything changed: every light woke every cell as it is now.
+    if (all && woken) {
+        for (size_t i = 0; i < lights.size(); ++i) wake_all_at(i);
     }
     // Now and then, how often light changed.
     if (all || count != 0) {
@@ -1908,13 +1944,20 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         vs.light_change_frames = vs.light_change_count = vs.light_change_all = 0;
     }
     // For the probes' cells: everything changed wakes them all, else the list names what wakes
-    // those near it.
+    // those near it, when it holds anything that wakes. For the reflections: whether any light
+    // changed.
     vs.light_changes_all = all;
-    vs.light_changes_listed = !all && count != 0;
+    vs.light_changes_probes = !all && probe_entries != 0;
+    vs.light_changes_lit = all_lights || !changed_lights.empty() || !direct_lights.empty();
     // Written every frame, nothing changed too: the direct light reads this frame's and last
     // frame's.
     words[kChangeListCount] = all ? 0u : count;
-    words[kChangeListAll] = all ? 1u : 0u;
+    words[kChangeListFlags] = (all ? kChangeListFlagAll : 0u) | (!all && direct_all ? kChangeListFlagDirectAll : 0u);
+    if (log_changes && (all || count != 0 || direct_all)) {
+        VELK_LOG(I, "light list: frame %llu entries %u for the probes %u boxes %u flags %u",
+                 static_cast<unsigned long long>(ctx.present_counter), all ? 0u : count, all ? 0u : probe_entries,
+                 static_cast<unsigned>(boxes.size()), words[kChangeListFlags]);
+    }
     if (all) words.resize(kLightChangeHeaderWords);
     arena->update_at(list.offset(), words.data(), words.size() * sizeof(uint32_t));
     vs.light_changes_made[ctx.present_counter & 1u] = ctx.present_counter;
@@ -1998,7 +2041,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     const char* own_rays = std::getenv("VELK_PROBES_OWN_RAYS");
     pc.more[0] = own_rays && own_rays[0] == '1' ? kLightNone : cells_word;
     pc.more[1] = vs.probe_cells_woken;
-    pc.more[2] = vs.light_changes_listed ? static_cast<uint32_t>(vs.light_changes[ctx.present_counter & 1u].offset() / sizeof(uint32_t))
+    pc.more[2] = vs.light_changes_probes ? static_cast<uint32_t>(vs.light_changes[ctx.present_counter & 1u].offset() / sizeof(uint32_t))
                                          : kLightNone;
     // The probes that cast rays (more.w), which the decide fills and the trace (bit 31) reads.
     const uint32_t list_word = static_cast<uint32_t>(vs.light_probe_list.offset() / sizeof(uint32_t));
@@ -2108,8 +2151,16 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
                           && std::memcmp(&vs.reflect_cam, &render_view.cam_pos, sizeof(vec3)) == 0;
     vs.reflect_view = render_view.view_projection;
     vs.reflect_cam = render_view.cam_pos;
-    const bool still = camera_same && !vs.reflect_fresh && !vs.light_changes_all && !vs.light_changes_listed;
+    // A box, or any light that changed, restarts them.
+    const bool still = camera_same && !vs.reflect_fresh && !vs.light_changes_all && !vs.light_changes_probes
+                    && !vs.light_changes_lit;
     vs.reflect_still = still ? std::min(vs.reflect_still + 1u, kReflectStillFrames) : 0u;
+    // VELK_LIGHT_CHANGE_LOG=1 (debug, with emit_light_changes_pass's lines): the still count.
+    const char* change_log = std::getenv("VELK_LIGHT_CHANGE_LOG");
+    if (change_log && change_log[0] == '1') {
+        VELK_LOG(I, "reflect still: frame %llu still %u all %u probes %u lit %u", static_cast<unsigned long long>(ctx.present_counter),
+                 vs.reflect_still, vs.light_changes_all ? 1u : 0u, vs.light_changes_probes ? 1u : 0u, vs.light_changes_lit ? 1u : 0u);
+    }
     if (vs.reflect_still >= kReflectStillFrames) return;
 
     // The trace is the probes' shader with VELK_REFLECT: their hit shading, no material code.
@@ -2957,7 +3008,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     };
     pc.mode = list_word(now);
     pc.output_image_id = now != 0 ? list_word(now - 1u) : kLightNone;
-    static_assert(kChangeListCount == 0 && kChangeListAll == 1 && kLightChangeHeaderWords == 4 && kLightChangeWords == 8
+    static_assert(kChangeListCount == 0 && kChangeListFlags == 1 && kLightChangeHeaderWords == 4 && kLightChangeWords == 8
                       && kLightChanges == 128,
                   "direct_rays.glsl's velk_direct_list reads the change list so");
     if (fast) pc.spare5 = static_cast<uint32_t>(direct_fast_table_.offset() / sizeof(uint32_t));
