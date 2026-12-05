@@ -168,6 +168,7 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 
 // The direct light: one shadow ray per 4x4 pixel block (direct_rays.glsl), and what of its lights
 // gets to each pixel from those (direct_filter.glsl).
+#include <velk-render/glsl/direct_trials.inc>
 #include <velk-render/glsl/direct_rays.inc>
 [[maybe_unused]] constexpr string_view direct_rays_main_src = VELK_DIRECT_RAYS_GLSL;
 #include <velk-render/glsl/direct_filter.inc>

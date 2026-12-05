@@ -214,6 +214,7 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/direct_filter.glsl
     shaders/direct_light.glsl
     shaders/direct_push_constants.glsl
+    shaders/direct_trials.glsl
     shaders/direct_rays.glsl
     shaders/direct_sample.glsl
     shaders/gpu_check.glsl
