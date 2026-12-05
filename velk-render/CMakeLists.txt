@@ -161,6 +161,13 @@ add_library(velk_render SHARED
     src/path/forward_path.cpp
     src/path/deferred_path.h
     src/path/deferred_path.cpp
+    src/path/deferred_debug.cpp
+    src/path/deferred_shared.h
+    src/path/deferred_switches.h
+    src/path/direct_light.h
+    src/path/direct_light.cpp
+    src/path/light_change_list.h
+    src/path/light_change_list.cpp
     src/path/light_logs.h
     src/path/deferred_gbuffer.h
     src/path/material_pipeline.h
