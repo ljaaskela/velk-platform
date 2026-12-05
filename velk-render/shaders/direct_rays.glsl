@@ -742,7 +742,7 @@ void main()
             vec3 nrm = stand_in >= 0.0 ? vec3(0.0) : N;
 
             uint slots[VELK_LIGHT_SLOTS];
-            velk_light_slots_at(p, 0.0, slots);
+            velk_light_slots_at(p, slots);
             float weights[VELK_LIGHT_SLOTS];
             float total = 0.0;
             for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {

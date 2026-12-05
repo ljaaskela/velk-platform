@@ -13,7 +13,7 @@ uint velk_light_grid_hash(ivec3 cube)
 uint velk_light_grid_count(vec3 world_at, out uint first)
 {
     first = 0u;
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
+    uint grid = velk_light.data[CELLS_HEADER];
     if (grid == 0xFFFFFFFFu) return pc.light_count;
     uint buckets = velk_light.data[grid];
     float size = uintBitsToFloat(velk_light.data[grid + 1u]);
@@ -27,14 +27,14 @@ uint velk_light_grid_count(vec3 world_at, out uint first)
 // The side of the grid's cells, 0 when there is no grid.
 float velk_light_grid_cell_size()
 {
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
+    uint grid = velk_light.data[CELLS_HEADER];
     return grid == 0xFFFFFFFFu ? 0.0 : uintBitsToFloat(velk_light.data[grid + 1u]);
 }
 
 // The `k`th light that could reach the place velk_light_grid_count gave `first` for.
 uint velk_light_grid_at(uint first, uint k)
 {
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
+    uint grid = velk_light.data[CELLS_HEADER];
     if (grid == 0xFFFFFFFFu) return k;
     uint everywhere = velk_light.data[grid + 2u];
     return k < everywhere ? velk_light.data[grid + 4u + k] : velk_light.data[first + k - everywhere];

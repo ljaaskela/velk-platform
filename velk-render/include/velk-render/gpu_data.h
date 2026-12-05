@@ -51,8 +51,6 @@ struct BvhBinding
     /// IBvh::get_plain_partitions.
     uint32_t plain_partitions = 0xFFFFFFFFu;
     uint32_t plain_partition_count = 0;
-    /// How many nodes the partitions' quad trees have together. See IBvh::get_quad_nodes.
-    uint32_t quad_nodes = 0;
 };
 
 /// Per-frame global data written by the renderer, read by all shaders.

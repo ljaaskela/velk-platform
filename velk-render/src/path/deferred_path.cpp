@@ -16,6 +16,7 @@
 #include <velk-render/frame/raster_shaders.h>
 #include "path/deferred_gbuffer.h"
 #include "path/light_logs.h"
+#include <velk-render/frame/instance_cull_log.h>
 #include "path/ltc_table.h"
 #include <velk-render/gpu_data.h>
 #include <velk-render/interface/intf_camera.h>
@@ -254,25 +255,6 @@ uint32_t env_uint(const char* name, long lo, long hi)
 #endif
 }
 
-// Diagnostic: shows the visibility buffer instead of the image. See visibility_debug_compute_src.
-uint32_t visibility_debug_mode() { return env_uint("VELK_VISIBILITY_DEBUG", 1, static_cast<uint32_t>(DebugView::Record)); }
-
-// Diagnostic: the frame VELK_VISIBILITY_DEBUG starts at, so that a run is lit and settled
-// before it. 0 when not set: from the first frame.
-uint32_t visibility_debug_from() { return env_uint("VELK_VISIBILITY_DEBUG_FROM", 1, 1000000000); }
-
-// Diagnostic: the cut-off for clusters drawn in compute, in pixels, in place of the camera's
-// tiny_cluster_pixels. 0 when not set.
-uint32_t tiny_pixels_override() { return env_uint("VELK_TINY_PIXELS", 1, 64); }
-
-
-// A development aid: VELK_TINY_TWO_PASS=1 draws clusters in compute in two dispatches even
-// where the device has 64-bit buffer atomics, to see that path run.
-bool tiny_one_pass(FrameContext& ctx)
-{
-    return ctx.backend && ctx.backend->supports_buffer_int64_atomics() && env_uint("VELK_TINY_TWO_PASS", 1, 1) == 0;
-}
-
 uint32_t float_bits(float f)
 {
     uint32_t bits = 0;
@@ -280,11 +262,12 @@ uint32_t float_bits(float f)
     return bits;
 }
 
-// Render test measurements, while VELK_TEST_DIAGNOSTICS is set.
-bool test_diagnostics_enabled() { return std::getenv("VELK_TEST_DIAGNOSTICS") != nullptr; }
-
-// Diagnostic: draws everything the frustum holds, to compare with occlusion culling.
-bool no_occlusion_culling() { return env_uint("VELK_NO_OCCLUSION", 1, 1) != 0u; }
+// Whether the environment variable `name` is set to something starting with 1.
+bool env_on(const char* name)
+{
+    const char* on = std::getenv(name);
+    return on && on[0] == '1';
+}
 
 // VELK_DIRECT_RAY_COUNTS=1 (debug): the direct light's passes count what they did, and the
 // lighting and the transparent pass the stand-ins and rays, logged as they complete. The counts:
@@ -308,13 +291,6 @@ static_assert(kDirectRaySplit >= kDirectRayFilter + kDirectRayFilterCounts && kD
 // (direct_filter.glsl's VELK_FILTER_SAMPLED and VELK_FILTER_MOVING, from kDirectRayFilter).
 static_assert(kDirectRayFilter + 23 >= kDirectRaySplit + 6 && kDirectRayFilter + 25 <= kDirectRaySlotWords,
               "the filter's moving counts fit the slot past the split");
-// VELK_DIRECT_CLOSEST=1 (debug, design-notes/direct_occlusion_reuse_trial.md): the direct rays ask
-// for the nearest blocker instead of the first the walk meets, to measure what that costs.
-bool direct_closest_enabled()
-{
-    const char* on = std::getenv("VELK_DIRECT_CLOSEST");
-    return on && on[0] == '1';
-}
 // In a frame's slot, the transparent fragments' rays and lit fragments, of one pixel in 16
 // (transparent_lit_main.glsl).
 constexpr uint32_t kDirectRayTransparentRays = 12;
@@ -325,32 +301,6 @@ constexpr uint32_t kDirectRayStandIns = 14;
 uint32_t direct_ray_slot_word(uint64_t counts_offset, uint64_t frame)
 {
     return static_cast<uint32_t>(counts_offset / sizeof(uint32_t) + (frame % kDirectRaySlots) * kDirectRaySlotWords);
-}
-bool direct_ray_counts_enabled()
-{
-    const char* on = std::getenv("VELK_DIRECT_RAY_COUNTS");
-    return on && on[0] == '1';
-}
-// VELK_PROBE_COUNTS=1: the probes and reflections count what they did for the log
-// (VELK_PROBE_COUNTING); otherwise that code is not built in.
-bool probe_counts_enabled()
-{
-    const char* on = std::getenv("VELK_PROBE_COUNTS");
-    return on && on[0] == '1';
-}
-// VELK_PROBE_PRIOR_COUNTS=1: the probes count for the log how often they found the last frame's
-// probe and a cell the next width up (VELK_PROBE_PRIOR_COUNTS).
-bool probe_prior_counts_enabled()
-{
-    const char* on = std::getenv("VELK_PROBE_PRIOR_COUNTS");
-    return on && on[0] == '1';
-}
-// VELK_NO_INDIRECT_STAND_IN=1: no probe cell stands in for indirect light where the probes are
-// not sure, in the lighting and on transparent surfaces.
-bool no_indirect_stand_in()
-{
-    const char* on = std::getenv("VELK_NO_INDIRECT_STAND_IN");
-    return on && on[0] == '1';
 }
 // Its words in the light arena (VELK_DIRECT_LIGHT_GLSL): a block's, then a pixel's in a history.
 // A block's side in pixels (direct_light.glsl's VELK_DIRECT_BLOCK_PIXELS, the same).
@@ -370,26 +320,17 @@ constexpr uint32_t kDirectD1Detail = 96;
 constexpr uint32_t kDirectD1DetailWords = 24;
 constexpr uint32_t kDirectD1Details = 32;
 static_assert(kDirectD1Detail + kDirectD1Details * kDirectD1DetailWords <= kDirectGradientWords, "the details fit the slot");
-bool direct_gradient_enabled()
-{
-    const char* on = std::getenv("VELK_DIRECT_GRADIENT");
-    return on && on[0] == '1';
-}
 // The rectangle in environment variable `name`, x0,y0,x1,y1, as its corners x | y << 16,
 // kLightNone for the whole image.
-void direct_rect(const char* name, uint32_t& lo, uint32_t& hi)
+void direct_rect(const char* name, uint32_t (&rect)[2])
 {
-    lo = hi = 0xFFFFFFFFu;
+    rect[0] = rect[1] = 0xFFFFFFFFu;
     const char* at = std::getenv(name);
     unsigned x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (at && std::sscanf(at, "%u,%u,%u,%u", &x0, &y0, &x1, &y1) == 4) {
-        lo = x0 | (y0 << 16);
-        hi = x1 | (y1 << 16);
+        rect[0] = x0 | (y0 << 16);
+        rect[1] = x1 | (y1 << 16);
     }
-}
-void direct_gradient_rect(uint32_t& lo, uint32_t& hi)
-{
-    direct_rect("VELK_DIRECT_GRADIENT_RECT", lo, hi);
 }
 // VELK_DIRECT_REUSE=1 (debug, design-notes/direct_occlusion_reuse_trial.md, T4b): the rays pass
 // judges estimates of what receivers see of the sun against a reference (direct_rays.glsl's
@@ -399,16 +340,6 @@ void direct_gradient_rect(uint32_t& lo, uint32_t& hi)
 constexpr uint32_t kDirectReuseWords = 2560;
 constexpr uint32_t kDirectReuseEstimators = 6;
 constexpr uint32_t kDirectReuseBins = 129;
-bool direct_reuse_enabled()
-{
-    const char* on = std::getenv("VELK_DIRECT_REUSE");
-    return on && on[0] == '1';
-}
-uint64_t direct_reuse_from()
-{
-    const char* at = std::getenv("VELK_DIRECT_REUSE_FROM");
-    return at ? std::strtoull(at, nullptr, 10) : 60u;
-}
 // Logs the summed counts `t` of `frames` frames (direct_rays.glsl's VELK_REUSE_* words).
 void log_direct_reuse(const int64_t* t, uint64_t frames)
 {
@@ -470,17 +401,6 @@ void log_direct_reuse(const int64_t* t, uint64_t frames)
 // each as the counts have). The pixels as x | y << 16, 0xFFFFFFFF for none.
 constexpr uint32_t kDirectTraceWords = 195;
 constexpr uint32_t kDirectTracePixels = 2;
-bool direct_trace_pixels(uint32_t (&pixels)[kDirectTracePixels])
-{
-    pixels[0] = pixels[1] = 0xFFFFFFFFu;
-    const char* at = std::getenv("VELK_DIRECT_TRACE");
-    if (!at) return false;
-    unsigned x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    const int read = std::sscanf(at, "%u,%u;%u,%u", &x0, &y0, &x1, &y1);
-    if (read >= 2) pixels[0] = x0 | (y0 << 16);
-    if (read >= 4) pixels[1] = x1 | (y1 << 16);
-    return read >= 2;
-}
 
 // Composes a deferred-family compute pipeline: the shared prelude
 // (deferred_compute_prelude_src) + the given main() + the intersect_shape
@@ -602,6 +522,125 @@ IGpuPipeline::Ptr compose_deferred_compute_pipeline(FrameContext& ctx,
 
 } // namespace
 
+DeferredPath::DebugSwitches DeferredPath::read_switches()
+{
+    DebugSwitches s;
+    // VELK_VISIBILITY_DEBUG=N: shows the visibility buffer instead of the image
+    // (visibility_debug_compute_src), from frame VELK_VISIBILITY_DEBUG_FROM on, so that a run is lit
+    // and settled before it.
+    s.visibility_debug = env_uint("VELK_VISIBILITY_DEBUG", 1, static_cast<uint32_t>(DebugView::Record));
+    s.visibility_debug_from = env_uint("VELK_VISIBILITY_DEBUG_FROM", 1, 1000000000);
+    // VELK_TINY_PIXELS=N: the cut-off for clusters drawn in compute, in pixels, in place of the
+    // camera's tiny_cluster_pixels. VELK_TINY_TWO_PASS=1 draws them in two dispatches even where the
+    // device has 64-bit buffer atomics, to see that path run.
+    s.tiny_pixels = env_uint("VELK_TINY_PIXELS", 1, 64);
+    s.tiny_two_pass = env_uint("VELK_TINY_TWO_PASS", 1, 1) != 0u;
+    // VELK_NO_OCCLUSION=1: draws everything the frustum holds, to compare with occlusion culling.
+    s.no_occlusion = env_uint("VELK_NO_OCCLUSION", 1, 1) != 0u;
+    // VELK_TEST_DIAGNOSTICS: render test measurements; VELK_TEST_FLICKER_VIEW shows what the
+    // flicker measure sees instead of the image, VELK_TEST_FLICKER_SOURCE=albedo has it follow the
+    // albedo, VELK_TEST_TILES_UP measures tiles only up.
+    s.test_diagnostics = std::getenv("VELK_TEST_DIAGNOSTICS") != nullptr;
+    s.test_flicker_view = std::getenv("VELK_TEST_FLICKER_VIEW") != nullptr;
+    const char* flicker_source = std::getenv("VELK_TEST_FLICKER_SOURCE");
+    s.test_flicker_albedo = flicker_source && std::strcmp(flicker_source, "albedo") == 0;
+    s.test_tiles_up = std::getenv("VELK_TEST_TILES_UP") != nullptr;
+    // VELK_MESH_TRACE=1: each frame the visibility pass is recorded again, its draws traced as they
+    // are (draw_call_emit.h), and meshes whose ray data came are logged.
+    s.mesh_trace = env_on("VELK_MESH_TRACE");
+    // VELK_LIGHTING_TERM=direct, indirect or reflect: that term of the lighting alone.
+    if (const char* term = std::getenv("VELK_LIGHTING_TERM")) {
+        s.lighting_term = term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : 0ull;
+    }
+    // VELK_LIGHTING_SKIP=probes, transmission, direct or env: that part of the lighting left out,
+    // to tell what it costs.
+    if (const char* skip = std::getenv("VELK_LIGHTING_SKIP")) {
+        const string_view name(skip, std::strlen(skip));
+        s.lighting_skip = name == string_view("probes")         ? 1ull
+                        : name == string_view("transmission") ? 2ull
+                        : name == string_view("direct")       ? 3ull
+                        : name == string_view("env")          ? 5ull
+                                                              : 0ull;
+    }
+    // VELK_NO_INDIRECT_STAND_IN=1: no probe cell stands in for indirect light where the probes are
+    // not sure, in the lighting and on transparent surfaces.
+    s.no_indirect_stand_in = env_on("VELK_NO_INDIRECT_STAND_IN");
+    // VELK_PROBE_COUNTS=1: the probes and reflections count what they did for the log
+    // (VELK_PROBE_COUNTING); VELK_PROBE_PRIOR_COUNTS=1: how often the probes found the last frame's
+    // probe and a cell the next width up. Otherwise that code is not built in.
+    s.probe_counts = env_on("VELK_PROBE_COUNTS");
+    s.probe_prior_counts = env_on("VELK_PROBE_PRIOR_COUNTS");
+    // VELK_NO_PROBE_PRIOR=1: a young cell's probe shows its cell's own rays alone, without the last
+    // frame's probe at its place.
+    s.no_probe_prior = env_on("VELK_NO_PROBE_PRIOR");
+    // VELK_PROBES_OWN_RAYS=1: every probe casts its own rays, none reads or adds to a cell, to tell
+    // what the cells show from the rest.
+    s.probes_own_rays = env_on("VELK_PROBES_OWN_RAYS");
+    // VELK_LIGHT_READ=x,y;x,y;...: up to kLightReadPixels pixels whose probes the lighting and the
+    // probes' passes write and the log prints, in a block of its own made only then
+    // (VELK_LIGHT_DEBUG_BLOCK).
+    for (uint32_t k = 0; k < kLightReadPixels; ++k) s.light_read_pixels[k] = kLightNone;
+    if (const char* read = std::getenv("VELK_LIGHT_READ")) {
+        uint32_t k = 0;
+        for (const char* at = read; at && *at && k < kLightReadPixels;) {
+            char* end = nullptr;
+            const unsigned long x = std::strtoul(at, &end, 10);
+            if (end && *end == ',') {
+                const unsigned long y = std::strtoul(end + 1, &end, 10);
+                if (x < 65536u && y < 65536u) {
+                    s.light_read_pixels[k++] = uint32_t(x) | (uint32_t(y) << 16u);
+                    s.light_reads = true;
+                }
+            }
+            at = std::strchr(at, ';');
+            if (at) ++at;
+        }
+    }
+    // VELK_LIGHT_CHANGE_LOG=1: each light change, the list each frame and the reflections' still
+    // count. VELK_LIGHT_CHANGES_ROOM=N: the list holds at most N changes, to make it overflow.
+    s.light_change_log = env_on("VELK_LIGHT_CHANGE_LOG");
+    if (const char* room = std::getenv("VELK_LIGHT_CHANGES_ROOM")) {
+        s.light_changes_room = std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(room, nullptr, 10)), kLightChanges);
+    }
+    // VELK_LIGHT_LOG_EVERY=N: every N frames, the culling's, the light's and the light changes'
+    // summaries; every 30 when it is not set but the probes count (VELK_PROBE_COUNTS,
+    // VELK_PROBE_PRIOR_COUNTS), whose counts those summaries show.
+    if (const char* every = std::getenv("VELK_LIGHT_LOG_EVERY")) {
+        const long n = std::strtol(every, nullptr, 10);
+        if (n > 0) s.light_log_every = static_cast<uint64_t>(n);
+    } else if (s.probe_counts || s.probe_prior_counts) {
+        s.light_log_every = 30u;
+    }
+    // VELK_DIRECT_RAY_COUNTS=1: the direct light's passes count what they did (kDirectRaySlots).
+    s.direct_ray_counts = env_on("VELK_DIRECT_RAY_COUNTS");
+    // VELK_DIRECT_CLOSEST=1 (design-notes/direct_occlusion_reuse_trial.md): the direct rays ask for
+    // the nearest blocker instead of the first the walk meets, to measure what that costs.
+    s.direct_closest = env_on("VELK_DIRECT_CLOSEST");
+    // VELK_DIRECT_ALL_MOVING=1: the filter takes every pixel as moving, its history as before the
+    // static history (design-notes/direct_static_history.md).
+    s.direct_all_moving = env_on("VELK_DIRECT_ALL_MOVING");
+    // VELK_DIRECT_TRACE=x,y[;x,y]: what the filter read and found at up to two pixels
+    // (kDirectTraceWords), as x | y << 16, 0xFFFFFFFF for none.
+    if (const char* at = std::getenv("VELK_DIRECT_TRACE")) {
+        unsigned x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        const int read = std::sscanf(at, "%u,%u;%u,%u", &x0, &y0, &x1, &y1);
+        if (read >= 2) s.direct_trace_pixels[0] = x0 | (y0 << 16);
+        if (read >= 4) s.direct_trace_pixels[1] = x1 | (y1 << 16);
+        s.direct_trace = read >= 2;
+    }
+    // VELK_DIRECT_GRADIENT=1 (kDirectRecordWords), within VELK_DIRECT_GRADIENT_RECT; with it,
+    // VELK_D1_CAMERA_PLACE=1 (a still camera only): records keep their place relative to the camera.
+    s.direct_gradient = env_on("VELK_DIRECT_GRADIENT");
+    direct_rect("VELK_DIRECT_GRADIENT_RECT", s.direct_gradient_rect);
+    s.d1_camera_place = env_on("VELK_D1_CAMERA_PLACE");
+    // VELK_DIRECT_REUSE=1 (kDirectReuseWords), within VELK_DIRECT_REUSE_RECT, summed from frame
+    // VELK_DIRECT_REUSE_FROM.
+    s.direct_reuse = env_on("VELK_DIRECT_REUSE");
+    direct_rect("VELK_DIRECT_REUSE_RECT", s.direct_reuse_rect);
+    if (const char* from = std::getenv("VELK_DIRECT_REUSE_FROM")) s.direct_reuse_from = std::strtoull(from, nullptr, 10);
+    return s;
+}
+
 IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_area_lights, bool reads)
 {
     // While VELK_LIGHT_READ names pixels (`reads`), the lighting that writes what the probes give
@@ -609,28 +648,20 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     // VELK_NO_INDIRECT_STAND_IN=1: the probes' indirect light as they have it where they are not
     // sure, the environment in place of the probes' cell, to tell what the stand-in shows from the
     // rest.
-    const bool no_stand_in = no_indirect_stand_in();
+    const bool no_stand_in = switches_.no_indirect_stand_in;
     string head;
     if (reads) head.append(string_view("#define VELK_PROBE_READS\n"));
     if (no_stand_in) head.append(string_view("#define VELK_NO_INDIRECT_STAND_IN\n"));
     // VELK_DIRECT_RAY_COUNTS=1: the lighting counts the pixels a stand-in lit.
-    const bool counts = direct_ray_counts_enabled();
+    const bool counts = switches_.direct_ray_counts;
     if (counts) head.append(string_view("#define VELK_DIRECT_RAY_COUNTS\n"));
-    // VELK_LIGHTING_TERM=direct, indirect or reflect: that term of the lighting alone.
-    const char* term = std::getenv("VELK_LIGHTING_TERM");
-    const uint64_t term_tag = !term ? 0ull : term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : 0ull;
+    // VELK_LIGHTING_TERM: that term of the lighting alone.
+    const uint64_t term_tag = switches_.lighting_term;
     if (term_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_TERM_DIRECT\n"));
     if (term_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_TERM_INDIRECT\n"));
     if (term_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_TERM_REFLECT\n"));
-    // VELK_LIGHTING_SKIP=probes, transmission, direct or env (debug): that part of the lighting
-    // left out, to tell what it costs.
-    const char* skip = std::getenv("VELK_LIGHTING_SKIP");
-    const string_view skip_name = skip ? string_view(skip, std::strlen(skip)) : string_view{};
-    const uint64_t skip_tag = skip_name == string_view("probes")         ? 1ull
-                            : skip_name == string_view("transmission") ? 2ull
-                            : skip_name == string_view("direct")       ? 3ull
-                            : skip_name == string_view("env")          ? 5ull
-                                                                       : 0ull;
+    // VELK_LIGHTING_SKIP: that part of the lighting left out, to tell what it costs.
+    const uint64_t skip_tag = switches_.lighting_skip;
     if (skip_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_SKIP_PROBES\n"));
     if (skip_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_SKIP_TRANSMISSION\n"));
     if (skip_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_SKIP_DIRECT\n"));
@@ -643,8 +674,6 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
 
 namespace {
 
-// The words of the light header, whose word 18 is where the light grid is. See CELLS_HEADER.
-constexpr uint32_t kLightHeaderWords = 20;
 // The most grid cubes a light is listed in, as 4 a side; a light that reaches further is
 // listed everywhere. See VELK_LIGHT_GRID_GLSL.
 constexpr int32_t kGridSpan = 4;
@@ -785,24 +814,24 @@ void DeferredPath::build_light_grid(ViewState& vs, const RenderView& render_view
     const uint64_t bytes = uint64_t(words.size()) * sizeof(uint32_t);
     if (!vs.light_grid.valid() || vs.light_grid.size() < bytes) vs.light_grid = arena->alloc(bytes);
     if (vs.light_grid.valid()) arena->update_at(vs.light_grid.offset(), words.data(), bytes);
-    // Where the grid is, word 18 of the light header (CELLS_HEADER in the shaders).
+    // Where the grid is, the light header's one word (CELLS_HEADER in the shaders).
     if (!vs.light_header.valid()) {
-        vs.light_header = arena->alloc(uint64_t(kLightHeaderWords) * sizeof(uint32_t));
+        vs.light_header = arena->alloc(sizeof(uint32_t));
     }
     if (vs.light_header.valid()) {
         const uint32_t grid = vs.light_grid.valid() ? static_cast<uint32_t>(vs.light_grid.offset() / sizeof(uint32_t)) : 0xFFFFFFFFu;
-        arena->update_at(vs.light_header.offset() + 18u * sizeof(uint32_t), &grid, sizeof(grid));
+        arena->update_at(vs.light_header.offset(), &grid, sizeof(grid));
     }
 }
 
 void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 size)
 {
-    if (test_diagnostics_enabled() && !vs.test_words.valid()) {
+    if (switches_.test_diagnostics && !vs.test_words.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.test_words = debug->alloc(uint64_t(kTestWords) * kTestSlots * sizeof(uint32_t));
         }
     }
-    if (direct_ray_counts_enabled() && !vs.direct_ray_counts.valid()) {
+    if (switches_.direct_ray_counts && !vs.direct_ray_counts.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.direct_ray_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectRaySlotWords * sizeof(uint32_t));
             if (vs.direct_ray_counts.valid()) {
@@ -811,7 +840,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             }
         }
     }
-    if (direct_gradient_enabled() && !vs.direct_gradient_counts.valid()) {
+    if (switches_.direct_gradient && !vs.direct_gradient_counts.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.direct_gradient_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectGradientWords * sizeof(uint32_t));
             if (vs.direct_gradient_counts.valid()) {
@@ -820,7 +849,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             }
         }
     }
-    if (direct_reuse_enabled() && !vs.direct_reuse_counts.valid()) {
+    if (switches_.direct_reuse && !vs.direct_reuse_counts.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.direct_reuse_counts = debug->alloc(uint64_t(kDirectRaySlots) * kDirectReuseWords * sizeof(uint32_t));
             if (vs.direct_reuse_counts.valid()) {
@@ -833,8 +862,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
             }
         }
     }
-    uint32_t trace_pixels[kDirectTracePixels];
-    if (direct_trace_pixels(trace_pixels) && !vs.direct_trace_words.valid()) {
+    if (switches_.direct_trace && !vs.direct_trace_words.valid()) {
         if (auto debug = ctx.resources->shared_arena(IRenderBackend::kGlobalDebug, "debug", sizeof(uint32_t))) {
             vs.direct_trace_words = debug->alloc(uint64_t(kDirectRaySlots) * kDirectTracePixels * kDirectTraceWords * sizeof(uint32_t));
             if (vs.direct_trace_words.valid()) {
@@ -853,7 +881,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
                                   * ((size.y + kDirectBlockPixels - 1u) / kDirectBlockPixels);
             const uint64_t pixels = uint64_t(size.x) * size.y;
             // With VELK_DIRECT_GRADIENT, the records after the histories, cleared: none is valid.
-            const uint64_t records = direct_gradient_enabled() ? blocks * kDirectRecordWords : 0u;
+            const uint64_t records = switches_.direct_gradient ? blocks * kDirectRecordWords : 0u;
             vs.direct_words = arena->alloc((blocks * kDirectBlockWords + 2u * pixels * kDirectPixelWords + records) * sizeof(uint32_t));
             vs.direct_size = size;
             vs.direct_frames = 0;
@@ -875,42 +903,19 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
     for (auto& list : vs.light_changes) {
         if (!list.valid()) list = light->alloc(uint64_t(kLightChangeHeaderWords + kLightChanges * kLightChangeWords) * sizeof(uint32_t));
     }
-    // A development aid: VELK_LIGHT_READ=x,y;x,y;... names up to kLightReadPixels pixels whose
-    // probes the lighting and the probes' passes write and the log prints, in a block of its own
-    // made only then (VELK_LIGHT_DEBUG_BLOCK).
-    if (!vs.probe_reads.valid()) {
-        uint32_t read_pixels[kLightReadPixels];
-        for (uint32_t k = 0; k < kLightReadPixels; ++k) read_pixels[k] = kLightNone;
-        bool reads = false;
-        if (const char* read = std::getenv("VELK_LIGHT_READ")) {
-            uint32_t k = 0;
-            for (const char* at = read; at && *at && k < kLightReadPixels;) {
-                char* end = nullptr;
-                const unsigned long x = std::strtoul(at, &end, 10);
-                if (end && *end == ',') {
-                    const unsigned long y = std::strtoul(end + 1, &end, 10);
-                    if (x < 65536u && y < 65536u) {
-                        read_pixels[k++] = uint32_t(x) | (uint32_t(y) << 16u);
-                        reads = true;
-                    }
-                }
-                at = std::strchr(at, ';');
-                if (at) ++at;
-            }
-        }
-        if (reads) {
-            vs.probe_reads = light->alloc(uint64_t(kLightDebugEnd) * sizeof(uint32_t));
-            if (vs.probe_reads.valid()) {
-                vector<uint32_t> block;
-                block.resize(kLightDebugEnd, 0u);
-                for (uint32_t k = 0; k < kLightReadPixels; ++k) block[kLightDebugReadPixels + k] = read_pixels[k];
-                light->write_at(vs.probe_reads.offset(), block.data(), uint64_t(kLightDebugEnd) * sizeof(uint32_t));
-            }
+    // VELK_LIGHT_READ's pixels, in a block of their own made only then (VELK_LIGHT_DEBUG_BLOCK).
+    if (switches_.light_reads && !vs.probe_reads.valid()) {
+        vs.probe_reads = light->alloc(uint64_t(kLightDebugEnd) * sizeof(uint32_t));
+        if (vs.probe_reads.valid()) {
+            vector<uint32_t> block;
+            block.resize(kLightDebugEnd, 0u);
+            for (uint32_t k = 0; k < kLightReadPixels; ++k) block[kLightDebugReadPixels + k] = switches_.light_read_pixels[k];
+            light->write_at(vs.probe_reads.offset(), block.data(), uint64_t(kLightDebugEnd) * sizeof(uint32_t));
         }
     }
     // The probes' and reflections' counts (VELK_PROBE_COUNTS), all zero, the probe reads' word in
     // its DEBUG word: while they count, or VELK_LIGHT_READ names pixels.
-    const bool want_counts = probe_counts_enabled() || probe_prior_counts_enabled() || vs.probe_reads.valid();
+    const bool want_counts = switches_.probe_counts || switches_.probe_prior_counts || vs.probe_reads.valid();
     if (want_counts && !vs.probe_counts.valid()) {
         vs.probe_counts = light->alloc(uint64_t(kProbeCountWords) * sizeof(uint32_t));
         if (vs.probe_counts.valid()) {
@@ -970,7 +975,7 @@ void DeferredPath::ensure_arena_words(ViewState& vs, FrameContext& ctx, uvec2 si
         }
         // In one pass, as many clusters as its 64-bit words can tell apart, and those words, a
         // pixel each from an even word, clear.
-        const bool one_pass = tiny_one_pass(ctx);
+        const bool one_pass = ctx.backend && ctx.backend->supports_buffer_int64_atomics() && !switches_.tiny_two_pass;
         vs.tiny_capacity = static_cast<uint32_t>(one_pass ? std::min<uint64_t>(pixels, kTinyOnePassRecords) : pixels);
         vs.tiny_list = arena->alloc((uint64_t(kTinyHeaderWords) + uint64_t(vs.tiny_capacity) * kTinyRecordWords) * sizeof(uint32_t));
         if (vs.tiny_list.valid()) {
@@ -1251,11 +1256,20 @@ void DeferredPath::reserve(IViewEntry& entry, const RenderView& render_view, Fra
     vs.instance_cull.trace_entry = trace_entry_from_env();
     reserve_instance_cull(vs.instance_cull, render_view.batches, ctx, render_view.bvh.plain_partitions,
                           render_view.bvh.plain_partition_count);
-    // The probes' counts are logged while they count; VELK_LIGHT_READ alone keeps the region for
-    // its DEBUG word.
-    const bool counted = probe_counts_enabled() || probe_prior_counts_enabled();
-    const ArenaRegion none{};
-    log_light(vs.instance_cull, counted ? vs.probe_counts : none, vs.probe_reads, vs.light_log_frame, ctx);
+    log_light_reads(vs.probe_reads, ctx);
+    // Every VELK_LIGHT_LOG_EVERY frames (or 30 while the probes count): the culling's and the
+    // light's summaries. The probes' counts are logged while they count; VELK_LIGHT_READ alone
+    // keeps the region for its DEBUG word.
+    if (switches_.light_log_every != 0u && !vs.instance_cull.cuts.empty()
+        && ctx.present_counter >= vs.light_log_frame + switches_.light_log_every) {
+        vs.light_log_frame = ctx.present_counter;
+        if (const IGpuArena* culling = ctx.resources ? ctx.resources->shared_view(IRenderBackend::kGlobalCulling) : nullptr) {
+            log_instance_cull(vs.instance_cull, *culling);
+        }
+        const bool counted = switches_.probe_counts || switches_.probe_prior_counts;
+        const ArenaRegion none{};
+        log_light(counted ? vs.probe_counts : none, ctx);
+    }
 }
 
 void DeferredPath::build_passes(IViewEntry& entry,
@@ -1306,9 +1320,9 @@ void DeferredPath::build_passes(IViewEntry& entry,
     }
     const uint32_t cull_globals = chosen ? render_view.cull_globals_base : render_view.view_globals_base;
     const bool occlusion = !chosen && (!camera_state || camera_state->occlusion_culling) && vs.depth_pyramid.valid()
-                        && !no_occlusion_culling();
+                        && !switches_.no_occlusion;
     const float tiny_pixels = chosen ? 0.f
-                            : tiny_pixels_override() != 0u ? static_cast<float>(tiny_pixels_override())
+                            : switches_.tiny_pixels != 0u ? static_cast<float>(switches_.tiny_pixels)
                             : camera_state ? std::max(camera_state->tiny_cluster_pixels, 0.f)
                                            : 2.f;
     vs.instance_cull.tiny_word = vs.tiny_list.valid() && vs.pixel_words.valid() && tiny_pixels > 0.f
@@ -1359,8 +1373,8 @@ void DeferredPath::build_passes(IViewEntry& entry,
     // above had only the hardware's first pass to go by.
     if (vs.instance_cull.tiny_word != kCullNoSlot) emit_depth_pyramid_pass(vs, ctx, graph, true);
     emit_visibility_resolve_pass(vs, render_view, ctx, graph);
-    const bool debug_by_env = visibility_debug_mode() != 0u && ctx.present_counter >= visibility_debug_from();
-    const uint32_t visibility_mode = debug_by_env ? visibility_debug_mode()
+    const bool debug_by_env = switches_.visibility_debug != 0u && ctx.present_counter >= switches_.visibility_debug_from;
+    const uint32_t visibility_mode = debug_by_env ? switches_.visibility_debug
                                    : camera_state ? static_cast<uint32_t>(camera_state->debug_view)
                                                   : 0u;
     emit_light_changes_pass(vs, render_view, ctx);
@@ -1379,7 +1393,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
                            static_cast<int>(vs.gbuffer_size.x),
                            static_cast<int>(vs.gbuffer_size.y), graph);
     }
-    if (test_diagnostics_enabled()) {
+    if (switches_.test_diagnostics) {
         emit_test_diagnostics_pass(vs, render_view, color_target, ctx, graph);
     }
     if (visibility_mode != 0) {
@@ -1445,8 +1459,7 @@ void DeferredPath::emit_visibility_pass(ViewState& vs, const RenderView& render_
             const FrameResolveContext resolve_ctx = ctx.make_resolve_context();
             // VELK_MESH_TRACE=1 (debug): each frame the pass is recorded again, its draws traced
             // as they are (draw_call_emit.h).
-            const char* mesh_trace = std::getenv("VELK_MESH_TRACE");
-            if (mesh_trace && mesh_trace[0] == '1') {
+            if (switches_.mesh_trace) {
                 VELK_LOG(I, "mesh trace: %s recorded at frame %llu", second_phase ? "deferred.visibility2" : "deferred.visibility",
                          static_cast<unsigned long long>(ctx.present_counter));
             }
@@ -1751,7 +1764,6 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         }
         // Meshes whose ray data came this frame, after their place was listed without it: rays
         // through them found nothing before.
-        const char* mesh_trace = std::getenv("VELK_MESH_TRACE");
         for (const aabb& b : vs.instance_cull.ray_data_arrived) {
             WorldBox box;
             box.min[0] = b.position.x;
@@ -1761,7 +1773,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
             box.max[1] = b.position.y + b.extent.height;
             box.max[2] = b.position.z + b.extent.depth;
             boxes.push_back(box);
-            if (mesh_trace && mesh_trace[0] == '1') {
+            if (switches_.mesh_trace) {
                 VELK_LOG(I, "mesh trace: frame %llu a mesh's ray data came, its box listed as a light change",
                          static_cast<unsigned long long>(ctx.present_counter));
             }
@@ -1789,8 +1801,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     // VELK_LIGHT_CHANGE_LOG=1 (debug): each light that changed since last frame, a line a frame:
     // how far it moved, its brightness then and now, whether its kind changed, and what became of
     // it; and the reflections' still count (emit_light_reflect_pass).
-    const char* change_log = std::getenv("VELK_LIGHT_CHANGE_LOG");
-    const bool log_changes = change_log && change_log[0] == '1';
+    const bool log_changes = switches_.light_change_log;
     for (size_t i = 0; !all_lights && i < lights.size(); ++i) {
         const GpuLight& a = before[i];
         const GpuLight& b = lights[i];
@@ -1831,9 +1842,7 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
     before.resize(lights.size());
     if (!lights.empty()) std::memcpy(before.data(), lights.data(), lights.size() * sizeof(GpuLight));
     // VELK_LIGHT_CHANGES_ROOM=N (debug): the list holds at most N changes, to make it overflow.
-    const char* room_at = std::getenv("VELK_LIGHT_CHANGES_ROOM");
-    const uint32_t room = room_at ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(room_at, nullptr, 10)), kLightChanges)
-                                  : kLightChanges;
+    const uint32_t room = switches_.light_changes_room;
     if (all_lights) all = true;
     // The probes' cells each light wakes (kProbeCellLevels): those a width it moved by since it
     // last woke them, or all of them when its brightness changed by a sixteenth or it changed kind.
@@ -1934,7 +1943,8 @@ void DeferredPath::emit_light_changes_pass(ViewState& vs, const RenderView& rend
         vs.light_change_count += all ? 0u : count;
         vs.light_change_all += all ? 1u : 0u;
     }
-    if (ctx.present_counter >= vs.light_change_log_frame + 120u) {
+    // With VELK_LIGHT_LOG_EVERY: the changes over those frames.
+    if (switches_.light_log_every != 0u && ctx.present_counter >= vs.light_change_log_frame + switches_.light_log_every) {
         if (vs.light_change_frames != 0) {
             VELK_LOG(I, "light changes: in %u of the last %u frames, %u boxes and lights, %u times everything",
                      vs.light_change_frames, static_cast<unsigned>(ctx.present_counter - vs.light_change_log_frame),
@@ -1985,10 +1995,9 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     const bool reads = vs.probe_reads.valid();
     // VELK_NO_PROBE_PRIOR=1: a young cell's probe shows its cell's own rays alone, without the
     // last frame's probe at its place (VELK_NO_PROBE_PRIOR).
-    const char* no_prior_env = std::getenv("VELK_NO_PROBE_PRIOR");
-    const bool no_prior = no_prior_env && no_prior_env[0] == '1';
-    const bool prior_counts = probe_prior_counts_enabled();
-    const bool counting = probe_counts_enabled();
+    const bool no_prior = switches_.no_probe_prior;
+    const bool prior_counts = switches_.probe_prior_counts;
+    const bool counting = switches_.probe_counts;
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0003ULL ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull)
                  ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull) ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull)
                  ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull);
@@ -2038,8 +2047,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     if (vs.light_changes_all) vs.probe_cells_woken = static_cast<uint32_t>(ctx.present_counter);
     // VELK_PROBES_OWN_RAYS=1: every probe casts its own rays, none reads or adds to a cell, to tell
     // what the cells show from the rest.
-    const char* own_rays = std::getenv("VELK_PROBES_OWN_RAYS");
-    pc.more[0] = own_rays && own_rays[0] == '1' ? kLightNone : cells_word;
+    pc.more[0] = switches_.probes_own_rays ? kLightNone : cells_word;
     pc.more[1] = vs.probe_cells_woken;
     pc.more[2] = vs.light_changes_probes ? static_cast<uint32_t>(vs.light_changes[ctx.present_counter & 1u].offset() / sizeof(uint32_t))
                                          : kLightNone;
@@ -2156,8 +2164,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
                     && !vs.light_changes_lit;
     vs.reflect_still = still ? std::min(vs.reflect_still + 1u, kReflectStillFrames) : 0u;
     // VELK_LIGHT_CHANGE_LOG=1 (debug, with emit_light_changes_pass's lines): the still count.
-    const char* change_log = std::getenv("VELK_LIGHT_CHANGE_LOG");
-    if (change_log && change_log[0] == '1') {
+    if (switches_.light_change_log) {
         VELK_LOG(I, "reflect still: frame %llu still %u all %u probes %u lit %u", static_cast<unsigned long long>(ctx.present_counter),
                  vs.reflect_still, vs.light_changes_all ? 1u : 0u, vs.light_changes_probes ? 1u : 0u, vs.light_changes_lit ? 1u : 0u);
     }
@@ -2165,7 +2172,7 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
 
     // The trace is the probes' shader with VELK_REFLECT: their hit shading, no material code.
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
-    const bool counting = probe_counts_enabled();
+    const bool counting = switches_.probe_counts;
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x5245'464c'4543'0002ULL ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
@@ -2589,7 +2596,7 @@ void DeferredPath::emit_test_diagnostics_pass(ViewState& vs, const RenderView& r
     if (!vs.test_history[0] || !vs.test_history[1]) return;
 
     // Shows what the flicker measure sees instead of the image.
-    const bool show_flicker = std::getenv("VELK_TEST_FLICKER_VIEW") != nullptr;
+    const bool show_flicker = switches_.test_flicker_view;
     if (show_flicker && (!vs.test_view || vs.test_view_size != vs.gbuffer_size)) {
         TextureDesc td{};
         td.width = static_cast<int>(width);
@@ -2631,15 +2638,13 @@ void DeferredPath::emit_test_diagnostics_pass(ViewState& vs, const RenderView& r
         pc.pos_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos));
         pc.albedo_id = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Albedo));
         // What the flicker measure follows: the finished image unless told otherwise.
-        const char* source = std::getenv("VELK_TEST_FLICKER_SOURCE");
-        const auto from = [&](const char* name) { return source && std::strcmp(source, name) == 0; };
-        const uint32_t measure_mode = from("albedo") ? 5u : 1u;
+        const uint32_t measure_mode = switches_.test_flicker_albedo ? 5u : 1u;
         pc.color_id = handle(vs.deferred_output);
         pc.history_id = handle(previous);
         pc.output_id = handle(current);
         pc.width = width;
         pc.height = height;
-        pc.tiles_up_only = std::getenv("VELK_TEST_TILES_UP") ? 1u : 0u;
+        pc.tiles_up_only = switches_.test_tiles_up ? 1u : 0u;
         pc.view_id = view_tex ? handle(vs.test_view) : 0u;
 
         DispatchCall clear{};
@@ -2801,10 +2806,10 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     }
     // The counts and the trace, debug aids, in the debug arena.
     const bool counts = vs.direct_ray_counts.valid();
-    uint32_t trace_pixels[kDirectTracePixels];
-    const bool tracing = direct_trace_pixels(trace_pixels) && vs.direct_trace_words.valid();
+    const uint32_t (&trace_pixels)[kDirectTracePixels] = switches_.direct_trace_pixels;
+    const bool tracing = switches_.direct_trace && vs.direct_trace_words.valid();
     // The records are made with the words only while the switch is on (ensure_arena_words).
-    const bool gradient = vs.direct_gradient_counts.valid() && direct_gradient_enabled();
+    const bool gradient = vs.direct_gradient_counts.valid() && switches_.direct_gradient;
     // The trial uses the gradient's push constants: not with it.
     const bool reuse = vs.direct_reuse_counts.valid() && !gradient;
     auto debug = counts || tracing || gradient || reuse
@@ -2830,11 +2835,10 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     if (gradient) rays_defines.append(string_view("#define VELK_DIRECT_GRADIENT\n"));
     // VELK_D1_CAMERA_PLACE=1 (debug, with the gradient, a still camera only): records keep their
     // place relative to the camera.
-    const char* camera_place_env = std::getenv("VELK_D1_CAMERA_PLACE");
-    const bool camera_place = gradient && camera_place_env && camera_place_env[0] == '1';
+    const bool camera_place = gradient && switches_.d1_camera_place;
     if (camera_place) rays_defines.append(string_view("#define VELK_D1_CAMERA_PLACE\n"));
     if (fast) rays_defines.append(string_view("#define VELK_DIRECT_FAST\n"));
-    const bool closest = direct_closest_enabled();
+    const bool closest = switches_.direct_closest;
     if (closest) rays_defines.append(string_view("#define VELK_DIRECT_CLOSEST\n"));
     if (reuse) rays_defines.append(string_view("#define VELK_DIRECT_REUSE\n"));
     const uint64_t rays_tag = kDirectRaysTag ^ (counts ? 0x434e'5400'0000'0000ULL : 0ULL) ^ (gradient ? kGradientTag : 0ULL)
@@ -2851,8 +2855,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     if (gradient) filter_defines.append(string_view("#define VELK_DIRECT_GRADIENT\n"));
     // VELK_DIRECT_ALL_MOVING=1 (debug): the filter takes every pixel as moving, its history as
     // before the static history (design-notes/direct_static_history.md).
-    const char* all_moving_env = std::getenv("VELK_DIRECT_ALL_MOVING");
-    const bool all_moving = all_moving_env && all_moving_env[0] == '1';
+    const bool all_moving = switches_.direct_all_moving;
     if (all_moving) filter_defines.append(string_view("#define VELK_DIRECT_ALL_MOVING\n"));
     const uint64_t filter_tag = kDirectFilterTag ^ (tracing ? 0x5452'4143'4500'0000ULL : 0ULL)
                               ^ (counts ? 0x0000'0000'0043'4e54ULL : 0ULL) ^ (has_sized_light ? 0x0000'5349'5a00'0000ULL : 0ULL)
@@ -2945,7 +2948,7 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
                              e[7], f[8], f[9], f[10], f[11], f[12], e[13], e[14], e[15], e[16], e[17], e[18]);
                 }
             }
-            if (reuse && vs.direct_ray_frame[slot] >= direct_reuse_from()) {
+            if (reuse && vs.direct_ray_frame[slot] >= switches_.direct_reuse_from) {
                 vector<uint32_t> w(kDirectReuseWords, 0u);
                 debug->read_at(vs.direct_reuse_counts.offset() + uint64_t(slot) * kDirectReuseWords * sizeof(uint32_t), w.data(),
                                kDirectReuseWords * sizeof(uint32_t));
@@ -3036,11 +3039,13 @@ void DeferredPath::emit_direct_rays_pass(ViewState& vs, const RenderView& render
     if (fast) pc.spare5 = static_cast<uint32_t>(direct_fast_table_.offset() / sizeof(uint32_t));
     if (gradient) {
         pc.spare2 = static_cast<uint32_t>(vs.direct_gradient_counts.offset() / sizeof(uint32_t)) + slot * kDirectGradientWords;
-        direct_gradient_rect(pc.spare3, pc.spare4);
+        pc.spare3 = switches_.direct_gradient_rect[0];
+        pc.spare4 = switches_.direct_gradient_rect[1];
     }
     if (reuse) {
         pc.spare2 = static_cast<uint32_t>(vs.direct_reuse_counts.offset() / sizeof(uint32_t)) + slot * kDirectReuseWords;
-        direct_rect("VELK_DIRECT_REUSE_RECT", pc.spare3, pc.spare4);
+        pc.spare3 = switches_.direct_reuse_rect[0];
+        pc.spare4 = switches_.direct_reuse_rect[1];
     }
 
     bool dirty = true;
@@ -3114,17 +3119,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
                                       int w, int h,
                                       IRenderGraph& graph)
 {
-    // Persistent allocation: keep the same Ptrs across frames so
-    // downstream PushC bindless ids and `add_write` resource refs stay
-    // stable. Recreate only on size change (or first-time). Recreation
-    // invalidates the cached lighting pass (PushC ids change).
-    uvec2 want{static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
     if (!vs.deferred_output || !vs.light_header.valid()) return;
-
-    if (vs.output_size != want) {
-        vs.lighting_dirty = true;
-    }
-    vs.output_size = want;
 
     IGpuTexture* src_tex = graph.resources().find_texture(vs.deferred_output.get());
     if (!src_tex) src_tex = vs.deferred_output_tex;
@@ -3134,23 +3129,14 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
         if (!dst_tex) dst_tex = graph.resources().find_texture(color_target.get());
         if (!dst_tex && ctx.resources) dst_tex = ctx.resources->find_texture(color_target.get());
     }
-    if (dst_tex != vs.last_output_dst) {
-        vs.last_output_dst = dst_tex;
-        vs.lighting_dirty = true;
-    }
 
-    // Which shader variant this view needs. Changing it changes the pipeline,
-    // so the cached pass has to be re-recorded.
+    // Which shader variant this view needs: the area lights' code only with an area light.
     bool has_area_light = false;
     for (const auto& l : render_view.lights) {
         if (l.flags[0] == static_cast<uint32_t>(LightType::Area)) {
             has_area_light = true;
             break;
         }
-    }
-    if (has_area_light != vs.had_area_light) {
-        vs.had_area_light = has_area_light;
-        vs.lighting_dirty = true;
     }
 
     auto lighting_pipeline = ensure_pipeline(ctx, has_area_light, vs.probe_reads.valid());
@@ -3190,16 +3176,14 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.lights_base = render_view.lights_base;
     pc.env_params[0] = render_view.env.intensity;
     pc.env_params[1] = render_view.env.rotation_rad;
-    // Bounce light from this frame's screen probes, whose store swaps each frame: recorded again.
+    // Bounce light from this frame's screen probes, whose store swaps each frame.
     pc.spare1 = vs.light_probe_count != 0 ? static_cast<uint32_t>(vs.light_probes[vs.light_probe_parity].offset() / sizeof(uint32_t))
                                           : kLightNone;
-    if (vs.light_probe_count != 0) vs.lighting_dirty = true;
     // Traced reflections, whose result swaps each frame too.
     IRenderTarget::Ptr reflections = vs.traced_reflections ? vs.reflect_result[vs.reflect_parity] : IRenderTarget::Ptr{};
     pc.spare0 = reflections && !vs.reflect_fresh ? static_cast<uint32_t>(reflections->get_gpu_handle(GpuResourceKey::Default)) : kLightNone;
-    if (reflections) vs.lighting_dirty = true;
     // The direct light: the history the filter wrote this frame, its first word plus one, 0 for
-    // none; it swaps each frame, so recorded again. The probes' cells stand in for the indirect
+    // none; it swaps each frame. The probes' cells stand in for the indirect
     // light where the probes are not sure (spare4). With VELK_LIGHT_READ, the probes' counts,
     // whose DEBUG word finds the probe reads (spare3); with VELK_DIRECT_RAY_COUNTS, one pixel in
     // 16 counts the stand-ins (spare2, the direct rays' counts).
@@ -3207,6 +3191,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.spare3 = vs.probe_reads.valid() ? probe_counts_word(vs) : kLightNone;
     pc.spare4 = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
     pc.spare2 = vs.direct_ray_counts.valid() ? direct_ray_slot_word(vs.direct_ray_counts.offset(), ctx.present_counter) : kLightNone;
+    // What it reads swaps each frame (above), so it is recorded every frame.
     vs.lighting_dirty = true;
 
     // Writes the finished image and blits it to the target.
@@ -3306,7 +3291,7 @@ void DeferredPath::emit_transparent_pass(IViewEntry& /*entry*/, ViewState& vs,
     }
     lit_pc.ray_counts = counts ? direct_ray_slot_word(vs.direct_ray_counts.offset(), ctx.present_counter) : 0xFFFFFFFFu;
     // With VELK_NO_INDIRECT_STAND_IN=1 no cell stands in: the environment, as in the lighting.
-    lit_pc.probe_cells = traced && vs.probe_cells.valid() && !no_indirect_stand_in()
+    lit_pc.probe_cells = traced && vs.probe_cells.valid() && !switches_.no_indirect_stand_in
                        ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t))
                        : 0xFFFFFFFFu;
     if (traced_tag != vs.transparent_traced_tag) {

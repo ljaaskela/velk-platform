@@ -56,7 +56,7 @@ void main()
         float point_through[VELK_LIGHT_SLOTS];
         bool points = false;
 #ifdef VELK_TRANSPARENT_DIRECT_RAYS
-        velk_light_slots_at(v_rel_pos, 0.0, point_lights);
+        velk_light_slots_at(v_rel_pos, point_lights);
         float lift = velk_point_lift(v_rel_pos);
         for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
             point_through[k] = 1.0;

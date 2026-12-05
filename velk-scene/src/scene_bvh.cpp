@@ -997,7 +997,7 @@ void SceneBvh::write_cull(Partition& partition, FrameContext& ctx)
     const uint32_t tree_leaves = partition.quad_objects.valid() ? leaves : 0u;
     if (tree_leaves != partition.quad_leaves) {
         partition.quad_tree = tree_leaves != 0
-            ? arena->alloc((uint64_t(kQuadTreeWords) + (uint64_t(tree_leaves) * 2u - 1u) * kQuadNodeWords) * sizeof(uint32_t))
+            ? arena->alloc((uint64_t(tree_leaves) * 2u - 1u) * kQuadNodeWords * sizeof(uint32_t))
             : ArenaRegion{};
         partition.quad_leaves = partition.quad_tree.valid() ? tree_leaves : 0u;
     }
@@ -2286,50 +2286,6 @@ void SceneBvh::update(const SceneState& state, FrameContext& ctx)
         VELK_PERF_SCOPE("bvh.object_transforms");
         flush_object_transforms(ctx);
     }
-    // VELK_QUAD_REBUILD: on its frame every partition's quad tree is built again as it is, with
-    // the same leaves and nodes, so only its generation changes.
-    const QuadRebuildSwitch& rebuild = quad_rebuild_switch();
-    if (rebuild.on && ctx.present_counter == rebuild.frame) {
-        for (Partition& partition : partitions_) {
-            if (partition.active && partition.quad_tree.valid() && partition.quad_leaves != 0
-                && partition.quad_objects.valid() && plain_cull_.valid()) {
-                partition.quad_tree_dirty = true;
-            }
-        }
-    }
-    number_quad_trees(ctx);
-}
-
-void SceneBvh::number_quad_trees(FrameContext& ctx)
-{
-    auto arena = ctx.resources ? ctx.resources->shared_arena(IRenderBackend::kGlobalCulling, "culling", sizeof(uint32_t)) : nullptr;
-    if (!arena) {
-        return;
-    }
-    const bool log_generations = quad_rebuild_switch().on;
-    uint32_t next = 0;
-    for (Partition& partition : partitions_) {
-        if (!partition.active || !partition.quad_tree.valid() || partition.quad_leaves == 0) {
-            continue;
-        }
-        const uint32_t nodes = partition.quad_leaves * 2u - 1u;
-        if (partition.quad_generation == 0 || partition.quad_node_base != next || partition.quad_tree_dirty) {
-            partition.quad_node_base = next;
-            const uint32_t old_generation = partition.quad_generation;
-            quad_generation_ = quad_generation_ + 1u != 0u ? quad_generation_ + 1u : 1u;
-            partition.quad_generation = quad_generation_;
-            if (log_generations) {
-                VELK_LOG(I, "quad generation: frame %llu partition %u (table entry %u) generation %u -> %u, node_base %u, nodes %u",
-                         static_cast<unsigned long long>(ctx.present_counter),
-                         static_cast<unsigned>(&partition - partitions_.data()), partition.cull_entry, old_generation,
-                         partition.quad_generation, next, nodes);
-            }
-            const uint32_t header[kQuadTreeWords] = {next, partition.quad_generation, nodes};
-            arena->update_at(partition.quad_tree.offset(), header, sizeof(header));
-        }
-        next += nodes;
-    }
-    quad_nodes_ = next;
 }
 
 } // namespace velk::impl

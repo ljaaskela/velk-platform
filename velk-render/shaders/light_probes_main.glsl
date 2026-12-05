@@ -89,39 +89,7 @@ uint velk_probe_trace_block(uvec2 square, uint cell, bool add)
     return 0xFFFFFFFFu;
 }
 
-uint velk_light_grid_hash(ivec3 cube)
-{
-    uint h = (uint(cube.x) * 0x8da6b343u) ^ (uint(cube.y) * 0xd8163841u) ^ (uint(cube.z) * 0xcb1ab31fu);
-    h ^= h >> 16; h *= 0x7feb352du;
-    h ^= h >> 15; h *= 0x846ca68bu;
-    h ^= h >> 16;
-    return h;
-}
-uint velk_light_grid_count(vec3 world_at, out uint first)
-{
-    first = 0u;
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
-    if (grid == 0xFFFFFFFFu) return pc.light_count;
-    uint buckets = velk_light.data[grid];
-    float size = uintBitsToFloat(velk_light.data[grid + 1u]);
-    uint everywhere = velk_light.data[grid + 2u];
-    uint b = grid + 4u + everywhere + (velk_light_grid_hash(ivec3(floor(world_at / size))) & (buckets - 1u)) * 2u;
-    uint count = velk_light.data[b + 1u];
-    if (count != 0u) first = grid + velk_light.data[b];
-    return everywhere + count;
-}
-float velk_light_grid_cell_size()
-{
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
-    return grid == 0xFFFFFFFFu ? 0.0 : uintBitsToFloat(velk_light.data[grid + 1u]);
-}
-uint velk_light_grid_at(uint first, uint k)
-{
-    uint grid = velk_light.data[CELLS_HEADER + 18u];
-    if (grid == 0xFFFFFFFFu) return k;
-    uint everywhere = velk_light.data[grid + 2u];
-    return k < everywhere ? velk_light.data[grid + 4u + k] : velk_light.data[first + k - everywhere];
-}
+#velk_include VELK_LIGHT_GRID_GLSL
 #velk_include VELK_LIGHT_SLOTS_GLSL
 // A hit's direct light by one shadow ray (velk_probe_direct_sampled).
 #velk_include VELK_LIGHT_RAY_GLSL
@@ -308,7 +276,7 @@ vec3 velk_probe_direct_sampled(RayHit hit, vec3 at, vec3 n, vec3 to_viewer, floa
     g_probe_top_light = 0xFFFFFFFFu;
     g_probe_top = 0.0;
     uint slots[VELK_LIGHT_SLOTS];
-    velk_light_slots_at(at, 0.0, slots);
+    velk_light_slots_at(at, slots);
     float weights[VELK_LIGHT_SLOTS];
     vec3 brings[VELK_LIGHT_SLOTS];
     float total = 0.0;

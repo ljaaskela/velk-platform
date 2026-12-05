@@ -134,8 +134,7 @@ inline constexpr uint32_t kCutLeaf = 0x80000000u;
 /// A complete binary tree over the partition's members in their order, by index with no links:
 /// node 0 is the root, node i's children are 2i + 1 and 2i + 2, and the leaves are the last
 /// `leaves` nodes, leaf k the member at position k of the partition's list (a power of two of
-/// them, the rest empty). A node is kQuadNodeWords, VELK_QUAD_NODE in cull_layout.h, after the
-/// tree's header (VELK_QUAD_TREE).
+/// them, the rest empty). A node is kQuadNodeWords, VELK_QUAD_NODE in cull_layout.h.
 
 /// A kept cut's record of a quad (kQuadNodeWords) has this for its entry, the node's word for its
 /// cluster, and its tree's word for its slot, which its light is found by. Mirrors VELK_CUT_QUAD.
@@ -153,8 +152,7 @@ inline constexpr uint32_t kCutRayQuad = 0xFFFFFFFDu;
 inline constexpr uint32_t kCutStale = 0xFFFFFFFCu;
 /// A kept cut's record of a cluster for rays only has this on its entry: a cluster at the light's
 /// spacing (kLightPixels) over drawn ones finer than that, which rays walk in their place. It is
-/// not drawn and has no light of its own but the one value a ray's hit asks for. Mirrors
-/// VELK_CUT_FOR_RAYS.
+/// not drawn. Mirrors VELK_CUT_FOR_RAYS.
 inline constexpr uint32_t kCutForRays = 0x80000000u;
 /// How wide on screen, in pixels, a partition's quad may be to take the place of the members
 /// under it, seen from where its partition chose. The topmost such quad over a member is chosen.

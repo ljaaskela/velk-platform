@@ -58,18 +58,6 @@ namespace velk {
     X(cp, gp, Radius, RADIUS, 11)               /* of a sphere at its centre around it and every quad under it, negative for an empty node */ \
     X(cp, gp, Words, WORDS, 12)
 
-/// A quad tree's header (kQuadTree, VELK_QUAD_TREE), in the words just before its first node: the
-/// tree's word names that node, so node i is at the tree's word plus i times kQuadNodeWords. The
-/// scene numbers the nodes of all its trees densely, a tree's from NODE_BASE on, and gives a tree
-/// a new GENERATION, never 0 and never one it gave before, each time the tree is built again or
-/// numbered again. Whatever keeps data by node starts a tree's over when its generation is not the
-/// one it last saw.
-#define VELK_QUAD_TREE(X, cp, gp)                                                                  \
-    X(cp, gp, NodeBase, NODE_BASE, 0)           /* its first node's number among all trees' nodes */ \
-    X(cp, gp, Generation, GENERATION, 1)                                                       \
-    X(cp, gp, Nodes, NODES, 2)                  /* its nodes */                                \
-    X(cp, gp, Words, WORDS, 3)
-
 /// A view's quad list (kQuadList, VELK_QUAD_LIST), in the culling arena: the quad draw's
 /// indirect arguments and count, then the word of each quad drawn, and after the list's capacity
 /// the word of each one's kept cut record.
@@ -446,7 +434,6 @@ namespace velk {
 VELK_BATCH_TABLE(VELK_LAYOUT_CPP_WORD, Table, TABLE)
 VELK_LOD_CLUSTER(VELK_LAYOUT_CPP_WORD, LodCluster, LOD_CLUSTER)
 VELK_QUAD_NODE(VELK_LAYOUT_CPP_WORD, QuadNode, QUAD_NODE)
-VELK_QUAD_TREE(VELK_LAYOUT_CPP_WORD, QuadTree, QUAD_TREE)
 VELK_QUAD_LIST(VELK_LAYOUT_CPP_WORD, QuadList, QUAD_LIST)
 VELK_PLAIN_ITEM(VELK_LAYOUT_CPP_WORD, PlainItem, PLAIN_ITEM)
 VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_CPP_WORD, ItemDescriptor, ITEM_DESCRIPTOR)
@@ -483,7 +470,6 @@ VELK_RETEST(VELK_LAYOUT_CPP_WORD, Retest, RETEST)
     VELK_BATCH_TABLE(VELK_LAYOUT_GLSL_WORD, Table, TABLE)                                          \
     VELK_LOD_CLUSTER(VELK_LAYOUT_GLSL_WORD, LodCluster, LOD_CLUSTER)                               \
     VELK_QUAD_NODE(VELK_LAYOUT_GLSL_WORD, QuadNode, QUAD_NODE)                                     \
-    VELK_QUAD_TREE(VELK_LAYOUT_GLSL_WORD, QuadTree, QUAD_TREE)                                     \
     VELK_QUAD_LIST(VELK_LAYOUT_GLSL_WORD, QuadList, QUAD_LIST)                                     \
     VELK_PLAIN_ITEM(VELK_LAYOUT_GLSL_WORD, PlainItem, PLAIN_ITEM)                                  \
     VELK_ITEM_DESCRIPTOR(VELK_LAYOUT_GLSL_WORD, ItemDescriptor, ITEM_DESCRIPTOR)                   \

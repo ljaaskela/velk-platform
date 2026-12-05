@@ -7,6 +7,7 @@
 
 #include "path/deferred_gbuffer.h"
 #include <velk-render/frame/instance_cull.h>
+#include <velk-render/frame/light_pool_layout.h>
 #include <velk-render/interface/intf_batch.h>
 #include <velk-render/interface/intf_camera.h>
 #include <velk-render/frustum.h>
@@ -111,11 +112,6 @@ public:
         IRenderTarget::Ptr deferred_output;
         IGpuTexture* deferred_output_tex = nullptr;
         uvec2 deferred_output_size{};
-        /// The light on the surface, for far instances in front of it: indirect light in
-        /// rgb, and in alpha the share of direct light that gets through. Same size.
-        uvec2 output_size{};
-        /// What the lighting pass blits to; a new one re-records it.
-        IGpuTexture* last_output_dst = nullptr;
 
         /// RenderTexture alias for the gbuffer worldpos attachment.
         /// Does not own the GPU texture (the group does); exposed via
@@ -207,8 +203,8 @@ public:
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
         IRenderPass::Ptr partition_bounds_pass;
-        /// The light header in the light arena, whose word 18 is where the light grid is.
-        /// See CELLS_HEADER.
+        /// The light header in the light arena, one word: where the light grid is, which moves
+        /// as the grid grows. See CELLS_HEADER.
         ArenaRegion light_header;
         /// The lights by where they reach, rebuilt each frame. See VELK_LIGHT_GRID_GLSL.
         ArenaRegion light_grid;
@@ -241,15 +237,10 @@ public:
         IRenderPass::Ptr depth_pyramid_compute_pass;  ///< Built again with compute raster's pixels.
         InstanceCullPass instance_cull;
 
-        /// Cached lighting (compute + blit) pass. Rebuilt only when `lighting_dirty` is set
-        /// by `on_render_state_changed` (camera / batch / lights change), by gbuffer /
-        /// output_size recreation, or by a new blit target.
+        /// Lighting (compute + blit) pass, recorded again every frame: the direct light's
+        /// history, the probes' store and the reflections it reads swap each frame.
         IRenderPass::Ptr cached_lighting_pass;
         bool lighting_dirty = true;
-        /// Which lighting-shader variant this view last used. The analytic
-        /// area-light path is compiled in only when the view has an area
-        /// light, so a change here swaps the pipeline.
-        bool had_area_light = false;
 
         /// Cached transparent (blended) forward pass: draws BLEND-mode batches
         /// over the lit composite, depth-testing the retained gbuffer depth
@@ -301,6 +292,47 @@ public:
     };
 
 private:
+    /// The debug switches the path reads from the environment, once, when it is made (each is
+    /// described where deferred_path.cpp reads it, read_switches). All off when none is set.
+    struct DebugSwitches
+    {
+        uint32_t visibility_debug = 0;       ///< VELK_VISIBILITY_DEBUG
+        uint32_t visibility_debug_from = 0;  ///< VELK_VISIBILITY_DEBUG_FROM
+        uint32_t tiny_pixels = 0;            ///< VELK_TINY_PIXELS
+        bool tiny_two_pass = false;          ///< VELK_TINY_TWO_PASS
+        bool no_occlusion = false;           ///< VELK_NO_OCCLUSION
+        bool test_diagnostics = false;       ///< VELK_TEST_DIAGNOSTICS
+        bool test_flicker_view = false;      ///< VELK_TEST_FLICKER_VIEW
+        bool test_flicker_albedo = false;    ///< VELK_TEST_FLICKER_SOURCE=albedo
+        bool test_tiles_up = false;          ///< VELK_TEST_TILES_UP
+        bool mesh_trace = false;             ///< VELK_MESH_TRACE
+        uint64_t lighting_term = 0;          ///< VELK_LIGHTING_TERM: 1 direct, 2 indirect, 3 reflect
+        uint64_t lighting_skip = 0;          ///< VELK_LIGHTING_SKIP: 1 probes, 2 transmission, 3 direct, 5 env
+        bool no_indirect_stand_in = false;   ///< VELK_NO_INDIRECT_STAND_IN
+        bool probe_counts = false;           ///< VELK_PROBE_COUNTS
+        bool probe_prior_counts = false;     ///< VELK_PROBE_PRIOR_COUNTS
+        bool no_probe_prior = false;         ///< VELK_NO_PROBE_PRIOR
+        bool probes_own_rays = false;        ///< VELK_PROBES_OWN_RAYS
+        bool light_reads = false;            ///< VELK_LIGHT_READ names a pixel
+        uint32_t light_read_pixels[kLightReadPixels] = {};
+        bool light_change_log = false;       ///< VELK_LIGHT_CHANGE_LOG
+        uint32_t light_changes_room = kLightChanges;  ///< VELK_LIGHT_CHANGES_ROOM
+        uint64_t light_log_every = 0;        ///< VELK_LIGHT_LOG_EVERY: 0 for no periodic light log
+        bool direct_ray_counts = false;      ///< VELK_DIRECT_RAY_COUNTS
+        bool direct_closest = false;         ///< VELK_DIRECT_CLOSEST
+        bool direct_all_moving = false;      ///< VELK_DIRECT_ALL_MOVING
+        bool direct_trace = false;           ///< VELK_DIRECT_TRACE names a pixel
+        uint32_t direct_trace_pixels[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+        bool direct_gradient = false;        ///< VELK_DIRECT_GRADIENT
+        uint32_t direct_gradient_rect[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};  ///< VELK_DIRECT_GRADIENT_RECT
+        bool d1_camera_place = false;        ///< VELK_D1_CAMERA_PLACE
+        bool direct_reuse = false;           ///< VELK_DIRECT_REUSE
+        uint32_t direct_reuse_rect[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};     ///< VELK_DIRECT_REUSE_RECT
+        uint64_t direct_reuse_from = 60;     ///< VELK_DIRECT_REUSE_FROM
+    };
+    static DebugSwitches read_switches();
+    const DebugSwitches switches_ = read_switches();
+
     std::unordered_map<IViewEntry*, ViewState> view_states_;
     /// Draws the views on a device that cannot read gl_PrimitiveID.
     IRenderPath::Ptr forward_fallback_;
@@ -380,7 +412,7 @@ private:
     /// Traces and resolves reflections of smooth surfaces (light_probes_main_src with
     /// VELK_REFLECT, reflect_resolve_src), after the probes and before the lighting.
     void emit_reflection_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
-    /// The direct light: one shadow ray per 4x4 pixel block (direct_rays_main_src), then each
+    /// The direct light: one shadow ray per 2x2 pixel block (direct_rays_main_src), then each
     /// pixel's light from those (direct_filter_main_src), before the lighting.
     void emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Replaces the final image with the visibility buffer as flat colours.

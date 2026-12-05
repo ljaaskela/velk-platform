@@ -101,28 +101,6 @@ inline bool resources_log_switch()
     return value;
 }
 
-/// VELK_QUAD_REBUILD=<frame>: on that frame the scene's quad trees are built again as they
-/// are, which gives each a new generation, and each view's light pass records its node light
-/// as it is after its reset (DeferredPath's node light snapshot). `on` is false when not set.
-struct QuadRebuildSwitch
-{
-    bool on = false;
-    uint64_t frame = 0;
-};
-
-inline const QuadRebuildSwitch& quad_rebuild_switch()
-{
-    static const QuadRebuildSwitch value = [] {
-        QuadRebuildSwitch s;
-        uint64_t v[1] = {};
-        if (env_uint_list("VELK_QUAD_REBUILD", v, 1) == 1) {
-            s.on = true;
-            s.frame = v[0];
-        }
-        return s;
-    }();
-    return value;
-}
 
 } // namespace velk
 

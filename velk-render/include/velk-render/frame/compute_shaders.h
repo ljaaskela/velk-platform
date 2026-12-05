@@ -86,22 +86,12 @@ inline constexpr string_view visibility_debug_compute_src = VELK_VISIBILITY_DEBU
 
 // What the deferred compute shaders take of the light code, built on the deferred prelude, which
 // declares the light arena writable: the light grid, whose word is in the light header at
-// CELLS_HEADER (pc.cells_header), word 18, and the area lights' axes.
+// CELLS_HEADER (pc.cells_header), and the area lights' axes.
 #include <velk-render/glsl/light_grid_only.inc>
 
 // Square area lights' shape, for the deferred compute shaders and the probes' hits. Its source
 // is velk-render/shaders/light_area.glsl; this defines VELK_LIGHT_AREA_GLSL.
 #include <velk-render/glsl/light_area.inc>
-
-// The lights by where they reach, rebuilt each frame (DeferredPath::build_light_grid), in the
-// light arena at the light header's word 18, 0xFFFFFFFF if there is none. Its words: how many
-// buckets, a power of two; the size of its cubes, a float; how many lights are listed
-// everywhere, and a spare word; those lights; then two words a bucket, where its lights start
-// from the grid's first word and how many; then the buckets' lights. A light is listed in the
-// cubes its range's box covers, or everywhere. A bucket holds the lights of the cubes that hash
-// to it, so it can list lights that do not reach a place in its cube. Follows the declaration
-// of CELLS_HEADER.
-#include <velk-render/glsl/light_grid.inc>
 
 /// The light code the deferred compute passes are built with (the lighting and the direct
 /// rays): see VELK_LIGHT_GRID_ONLY_GLSL.
