@@ -20,6 +20,10 @@ const float kNearPixels = 2.0;
 // then what the samples nearest the pixel say, not the spread of the blocks around. The receivers
 // move within their blocks from frame to frame, so the nearest stay within a pixel or two.
 const float kStaticNearPixels = 1.0;
+// A history whose point last frame was more than this many times as far from the camera as now
+// (a camera cut toward it) was made over a larger area than the pixel covers. The distance stands
+// for the change of scale under a perspective camera.
+const float kCutRatio = 1.25;
 // A history is held within the weighted mean of the samples it is blended with, kClampSigma of
 // their weighted spread either side, each channel, when there are at least kClampSamples of them:
 // a change that the samples near the pixel agree on reaches it at once, and fewer samples are not
@@ -166,9 +170,11 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
 // pc.spare4 and pc.spare2 (x and y << 16, 0xFFFFFFFF for none), a record of VELK_TRACE_WORDS
 // each from pc.spare3 in the debug arena (DeferredPath::emit_direct_rays_pass logs them): its
 // surface, its history, the blocks around and what each gave, the means and what it wrote.
-#define VELK_TRACE_WORDS 176u
+#define VELK_TRACE_WORDS 194u
 #define VELK_TRACE_BLOCKS 42u  // then 5 words a block: offsets and flags, receiver, D, S, its normal against the pixel's
-#define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's, (16) moving
+#define VELK_TRACE_CLAMP 167u  // after 25 blocks: the history held (1) and moved (2) by the diffuse range, (4, 8) the highlight's, (16) moving, (32) the footprint test
+#define VELK_TRACE_TAPS 176u   // the history's 4 taps, 4 words each: texel, weight, D, passed (1) read (2) and age << 8
+#define VELK_TRACE_TAKEN 192u  // the passing taps' weight, then footprint (1) and a young tap set the age (2)
 uint g_trace = VELK_LIGHT_NONE;
 void velk_trace_put(uint word, uint value)
 {
@@ -278,12 +284,17 @@ void velk_direct_filter_pixel(ivec2 coord)
     velk_trace_put(10u, 0u);
 #endif
 
-    // What the pixel's surface had last frame, where it was on screen then and its history kept
-    // the same surface: as far from the camera within 5%, facing the same way within about 25°.
+    // What the pixel's surface had last frame, read bilinearly from the 2 by 2 pixels around
+    // where it was on screen then: each tap whose history kept the same surface (as far from the
+    // camera within 5%, facing the same way within about 25°) weighs in, renormalised over those
+    // that do. Its age is the least of theirs. A still camera reads one tap.
     vec3 before_diffuse = vec3(0.0);
     vec3 before_specular = vec3(0.0);
     bool before = false;
     uint age = 0u;
+    // Last frame saw this point from much farther (a cut): its history was made over a larger
+    // area than the pixel covers, so this frame it is held as a moving one.
+    bool footprint = false;
 #ifdef VELK_DIRECT_RAY_COUNTS
     velk_filter_add(VELK_FILTER_LIT, 1u);
     uint fate = pc.mode != VELK_LIGHT_NONE ? VELK_FILTER_OFF_SCREEN : VELK_FILTER_NO_LAST;
@@ -291,43 +302,85 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (pc.mode != VELK_LIGHT_NONE) {
         vec3 then_p = p + g.cam_moved;
         vec4 clip = g.prev_view_projection * vec4(then_p, 1.0);
-        if (clip.w > 1e-5) {
-            vec2 at = (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(width), float(height));
-            if (all(greaterThanEqual(at, vec2(0.0))) && at.x < float(width) && at.y < float(height)) {
-                uint was = pc.mode + (uint(at.y) * width + uint(at.x)) * VELK_DIRECT_PIXEL_WORDS;
+        vec2 at = clip.w > 1e-5 ? (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(width), float(height)) : vec2(-2.0);
+        // On screen last frame, or within the half pixel its taps reach past an edge.
+        if (all(greaterThanEqual(at, vec2(-0.5))) && at.x < float(width) + 0.5 && at.y < float(height) + 0.5) {
+            float then_length = length(then_p);
+            footprint = then_length > kCutRatio * dist;
+#ifdef VELK_DIRECT_TRACE
+            velk_trace_put(10u, 2u);
+            velk_trace_float(11u, at.x);
+            velk_trace_float(12u, at.y);
+            velk_trace_float(41u, then_length);
+#endif
+            vec2 c = at - 0.5;
+            ivec2 base = ivec2(floor(c));
+            vec2 f = c - vec2(base);
+            float taken = 0.0;
+            uint least = 0xFFFFFFFFu;
+            uint most_age = 0u;
+#ifdef VELK_DIRECT_RAY_COUNTS
+            float fate_weight = 0.0;
+#endif
+            for (int k = 0; k < 4; ++k) {
+                ivec2 t = base + ivec2(k & 1, k >> 1);
+                float w = ((k & 1) != 0 ? f.x : 1.0 - f.x) * ((k >> 1) != 0 ? f.y : 1.0 - f.y);
+                if (w < 1e-4) continue;
+                if (t.x < 0 || t.y < 0 || t.x >= int(width) || t.y >= int(height)) continue;
+                uint was = pc.mode + (uint(t.y) * width + uint(t.x)) * VELK_DIRECT_PIXEL_WORDS;
                 uint surface = velk_light.data[was + 3u];
                 float then_dist = uintBitsToFloat(velk_light.data[was + 2u]);
+                bool kept = velk_direct_estimated(surface) && then_dist > 0.0 && abs(then_dist - then_length) < 0.05 * then_dist
+                         && dot(velk_direct_normal(surface), N) > 0.9;
 #ifdef VELK_DIRECT_RAY_COUNTS
-                fate = !velk_direct_estimated(surface) ? VELK_FILTER_NOT_ESTIMATE
-                     : !(then_dist > 0.0 && abs(then_dist - length(then_p)) < 0.05 * then_dist) ? VELK_FILTER_DEPTH
-                     : !(dot(velk_direct_normal(surface), N) > 0.9) ? VELK_FILTER_NORMAL
-                     : VELK_FILTER_KEPT;
-#endif
-#ifdef VELK_DIRECT_TRACE
-                velk_trace_put(10u, 2u);
-                velk_trace_float(11u, at.x);
-                velk_trace_float(12u, at.y);
-                velk_trace_float(13u, then_dist);
-                velk_trace_float(14u, dot(velk_direct_normal(surface), N));
-                velk_trace_put(15u, velk_direct_age(surface));
-                velk_trace_put(16u, velk_direct_estimated(surface) ? 1u : 0u);
-                velk_trace_vec3(17u, velk_rgb9e5(velk_light.data[was]));
-                velk_trace_vec3(20u, velk_rgb9e5(velk_light.data[was + 1u]));
-                velk_trace_float(41u, length(then_p));
-#endif
-                if (velk_direct_estimated(surface) && then_dist > 0.0 && abs(then_dist - length(then_p)) < 0.05 * then_dist
-                    && dot(velk_direct_normal(surface), N) > 0.9) {
-#ifdef VELK_DIRECT_TRACE
-                    velk_trace_put(10u, 3u);
-#endif
-                    before_diffuse = velk_rgb9e5(velk_light.data[was]);
-                    before_specular = velk_rgb9e5(velk_light.data[was + 1u]);
-                    before = true;
-                    age = velk_direct_age(surface);
+                if (w > fate_weight) {
+                    fate_weight = w;
+                    fate = !velk_direct_estimated(surface) ? VELK_FILTER_NOT_ESTIMATE
+                         : !(then_dist > 0.0 && abs(then_dist - then_length) < 0.05 * then_dist) ? VELK_FILTER_DEPTH
+                         : !(dot(velk_direct_normal(surface), N) > 0.9) ? VELK_FILTER_NORMAL
+                         : VELK_FILTER_KEPT;
                 }
+#endif
+#ifdef VELK_DIRECT_TRACE
+                // A tap: its texel, bilinear weight, diffuse light, and whether it passed with its age.
+                uint at_tap = VELK_TRACE_TAPS + uint(k) * 4u;
+                velk_trace_put(at_tap, uint(t.x) | (uint(t.y) << 16u));
+                velk_trace_float(at_tap + 1u, w);
+                velk_trace_put(at_tap + 2u, velk_light.data[was]);
+                velk_trace_put(at_tap + 3u, (kept ? 1u : 0u) | (velk_direct_age(surface) << 8u) | 2u);
+                if (taken == 0.0) {
+                    velk_trace_float(13u, then_dist);
+                    velk_trace_float(14u, dot(velk_direct_normal(surface), N));
+                    velk_trace_put(16u, velk_direct_estimated(surface) ? 1u : 0u);
+                }
+#endif
+                if (!kept) continue;
+                before_diffuse += w * velk_rgb9e5(velk_light.data[was]);
+                before_specular += w * velk_rgb9e5(velk_light.data[was + 1u]);
+                taken += w;
+                least = min(least, velk_direct_age(surface));
+                most_age = max(most_age, velk_direct_age(surface));
             }
+            if (taken > 0.0) {
+                before_diffuse /= taken;
+                before_specular /= taken;
+                before = true;
+                age = least;
+            }
+#ifdef VELK_DIRECT_TRACE
+            if (before) velk_trace_put(10u, 3u);
+            velk_trace_put(15u, age);
+            velk_trace_vec3(17u, before_diffuse);
+            velk_trace_vec3(20u, before_specular);
+            velk_trace_float(VELK_TRACE_TAKEN, taken);
+            // 1 the footprint test, 2 a young tap set the age where another was long.
+            velk_trace_put(VELK_TRACE_TAKEN + 1u, (footprint ? 1u : 0u)
+                                                  | (before && least <= VELK_DIRECT_AGE_MAX && most_age > VELK_DIRECT_AGE_MAX ? 2u : 0u));
+#endif
         }
     }
+    // A cut's history is held as a moving one, gathered at the moving width.
+    if (footprint) age = min(age, VELK_DIRECT_AGE_MAX);
 
     // The blocks around: 3 by 3 with a history, 5 by 5 without.
     uvec2 blocks = (uvec2(width, height) + VELK_DIRECT_BLOCK_PIXELS - 1u) / VELK_DIRECT_BLOCK_PIXELS;
@@ -520,9 +573,12 @@ void velk_direct_filter_pixel(ivec2 coord)
     // VELK_DIRECT_ALL_MOVING=1 (debug): every pixel as moving, the history as before the split.
     moving = true;
 #endif
+    // A cut's history is held and aged as a moving one. Kept apart from `moving` in the trace, which
+    // is the light and geometry signal.
+    bool held_moving = moving || footprint;
     // The history within the samples' weighted mean and spread, where there are enough of them. A
     // diffuse light where nothing moved is not held: its samples change only by chance.
-    bool diffuse_clamps = before && diffuse_count >= kClampSamples && moving;
+    bool diffuse_clamps = before && diffuse_count >= kClampSamples && held_moving;
     bool specular_clamps = before && specular_count >= kClampSamples;
     vec3 held_diffuse = before_diffuse;
     vec3 held_specular = before_specular;
@@ -540,7 +596,7 @@ void velk_direct_filter_pixel(ivec2 coord)
 #ifdef VELK_DIRECT_TRACE
     velk_trace_put(VELK_TRACE_CLAMP, (diffuse_clamps ? 1u : 0u) | (any(notEqual(held_diffuse, before_diffuse)) ? 2u : 0u)
                          | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u)
-                         | (moving ? 16u : 0u));
+                         | (moving ? 16u : 0u) | (footprint ? 32u : 0u));
 #endif
     // A diffuse history the clamp moved is stale: it counts from 1 again, so this frame's samples
     // weigh 1/2, then 1/3 and on. A moved highlight alone keeps the age.
@@ -568,7 +624,7 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (diffuse_count > 0.0) {
         // Where nothing moved, the diffuse light counts up to VELK_DIRECT_STATIC_AGE frames; the
         // highlight, which changes with the view, up to VELK_DIRECT_AGE_MAX either way.
-        uint most = moving ? VELK_DIRECT_AGE_MAX : VELK_DIRECT_STATIC_AGE;
+        uint most = held_moving ? VELK_DIRECT_AGE_MAX : VELK_DIRECT_STATIC_AGE;
         float blend = before ? 1.0 / float(min(age + 1u, most)) : 1.0;
         float highlight_blend = before ? 1.0 / float(min(age + 1u, VELK_DIRECT_AGE_MAX)) : 1.0;
         diffuse = mix(before_diffuse, diffuse_sum / diffuse_weight, blend);

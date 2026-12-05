@@ -468,7 +468,7 @@ void log_direct_reuse(const int64_t* t, uint64_t frames)
 // VELK_DIRECT_TRACE=x,y[;x,y] (debug): what the direct light's filter read and found at up to
 // two pixels, logged each frame (direct_filter.glsl, VELK_TRACE_WORDS words a pixel, a frame slot
 // each as the counts have). The pixels as x | y << 16, 0xFFFFFFFF for none.
-constexpr uint32_t kDirectTraceWords = 176;
+constexpr uint32_t kDirectTraceWords = 194;
 constexpr uint32_t kDirectTracePixels = 2;
 bool direct_trace_pixels(uint32_t (&pixels)[kDirectTracePixels])
 {
@@ -2735,18 +2735,35 @@ void log_direct_trace(const IGpuArena& debug, uint64_t records, uint32_t slot, u
                               "direct trace %u: frame %llu p (%.2f %.2f %.2f) n (%.2f %.2f %.2f) dist %.2f rough %.2f f0 %.3f | "
                               "history %s at (%.1f %.1f) then_dist %.2f want %.2f n.n %.3f age %u est %u D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
                               "reach %u diffuse %.0f specular %.0f fallback %u mean D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) | "
-                              "clamp D %s S %s moving %u | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
+                              "clamp D %s S %s moving %u footprint %u | out D (%.3f %.3f %.3f) S (%.3f %.3f %.3f) age %u est %u | "
                               "penumbra %.2f px (found %.2f from %s, own block %.2f, parity %u) wide taps %u (near %u, off %u, "
                               "unsampled %u, other surface %u, taken %u, distinct %u) | gradient own %s%s, tile changed %u, "
-                              "pick %s | blocks",
+                              "pick %s",
                               k, static_cast<unsigned long long>(frame), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9),
                               kHistory[w[10] & 3u], f(11), f(12), f(13), f(41), f(14), w[15], w[16], f(17), f(18), f(19), f(20),
                               f(21), f(22), w[23], f(24), f(25), w[26], f(27), f(28), f(29), f(30), f(31), f(32),
-                              kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], (w[167] >> 4) & 1u, f(33), f(34),
+                              kClamp[w[167] & 3u], kClamp[(w[167] >> 2) & 3u], (w[167] >> 4) & 1u, (w[167] >> 5) & 1u, f(33), f(34),
                               f(35), f(36), f(37), f(38), w[39] & 0xFFu, (w[39] >> 8) & 1u, f(168), f(170), kPenumbraFrom[w[172] & 3u], f(171), (w[172] >> 4) & 1u,
                               w[169], w[173] & 63u, (w[173] >> 6) & 63u, (w[173] >> 12) & 63u, (w[173] >> 18) & 63u,
                               (w[173] >> 24) & 63u, w[174], (w[175] & 8u) ? kReplay[w[175] & 3u] : "idle",
                               (w[175] & 4u) ? " (pick)" : "", (w[175] >> 4) & 1u, (w[175] & 128u) ? kReplay[(w[175] >> 5) & 3u] : "none");
+        // The history's taps (direct_filter.glsl VELK_TRACE_TAPS): texel, bilinear weight, D, and
+        // p passed or x not, with the tap's age; then the passing weight and whether a young tap
+        // set the age.
+        n += std::snprintf(line + n, sizeof(line) - n, " | taps");
+        for (uint32_t t = 0; t < 4 && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++t) {
+            const uint32_t* e = w + 176 + t * 4;
+            if ((e[3] & 2u) == 0u) continue;
+            float d[3];
+            unpack_rgb9e5(e[2], d);
+            float tw;
+            std::memcpy(&tw, &e[1], sizeof(tw));
+            n += std::snprintf(line + n, sizeof(line) - n, " [(%u,%u) w %.3f D %.3f %s age %u]", e[0] & 0xFFFFu, e[0] >> 16, tw, d[0],
+                               (e[3] & 1u) ? "p" : "x", e[3] >> 8);
+        }
+        if (n > 0 && n < static_cast<int>(sizeof(line)) - 80) {
+            n += std::snprintf(line + n, sizeof(line) - n, " taken %.3f young %u | blocks", f(192), (w[193] >> 1) & 1u);
+        }
         const uint32_t blocks = std::min<uint32_t>(w[40], 25u);
         for (uint32_t b = 0; b < blocks && n > 0 && n < static_cast<int>(sizeof(line)) - 160; ++b) {
             const uint32_t* e = w + 42 + b * 5;
