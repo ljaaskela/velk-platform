@@ -49,25 +49,48 @@ void main()
         float F90;
         vec3 F0 = velk_specular_f0(e.color.rgb, metallic, e.specular_color_factor, e.specular_factor, F90);
 
-        // With VELK_TRANSPARENT_DIRECT_RAYS, its lights (velk_light_slots_at), each shadowed by a
-        // ray to it (velk_points_blocked); a helper invocation, which writes nothing, casts no
-        // rays. Without, every light, unshadowed.
-        uint point_lights[VELK_LIGHT_SLOTS];
-        float point_through[VELK_LIGHT_SLOTS];
-        bool points = false;
+        // With VELK_TRANSPARENT_DIRECT_RAYS, evaluate all lights in the cell and trace at most 1
+        // shadow ray for the single strongest light (noise-free, since transparent fragments have
+        // no temporal denoiser); a helper invocation casts no rays. Without, every light unshadowed.
+        vec3 direct = vec3(0.0);
+        vec3 highlights = vec3(0.0);
+        vec3 area_irr = vec3(0.0);
+        vec3 area_spec = vec3(0.0);
 #ifdef VELK_TRANSPARENT_DIRECT_RAYS
+        uint point_lights[VELK_LIGHT_SLOTS];
         velk_light_slots_at(v_rel_pos, point_lights);
-        float lift = velk_point_lift(v_rel_pos);
+        uint best_light = VELK_LIGHT_NONE;
+        float best_lum = 0.0;
+        vec3 best_d = vec3(0.0), best_s = vec3(0.0), best_ad = vec3(0.0), best_as = vec3(0.0);
         for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
-            point_through[k] = 1.0;
-            if (point_lights[k] == VELK_LIGHT_NONE || gl_HelperInvocation) continue;
-            Light light = velk_light_at(pc.lights_base + point_lights[k]);
-            // Its centre: a fragment has no history to make a penumbra of samples.
+            uint li = point_lights[k];
+            if (li == VELK_LIGHT_NONE) continue;
+            vec3 ld = vec3(0.0), ls = vec3(0.0), lad = vec3(0.0), las = vec3(0.0);
+            velk_surface_light(li, 1.0, v_rel_pos, N, V, F0, F90, roughness, -1.0, transmission, ld, ls, lad, las);
+            float lum = dot(ld + ls + lad + las, vec3(0.2126, 0.7152, 0.0722));
+            direct += ld;
+            highlights += ls;
+            area_irr += lad;
+            area_spec += las;
+            if (lum > best_lum) {
+                best_lum = lum;
+                best_light = li;
+                best_d = ld; best_s = ls; best_ad = lad; best_as = las;
+            }
+        }
+        if (best_light != VELK_LIGHT_NONE && !gl_HelperInvocation) {
+            Light light = velk_light_at(pc.lights_base + best_light);
             float dist;
             vec3 way = velk_light_centre_way(light, v_rel_pos, dist);
-            point_through[k] = 1.0 - velk_points_blocked(v_rel_pos, N, lift, transmission > 0.0, way, dist);
+            float lift = velk_point_lift(v_rel_pos);
+            float blocked = velk_points_blocked(v_rel_pos, N, lift, transmission > 0.0, way, dist);
+            if (blocked > 0.0) {
+                direct -= best_d * blocked;
+                highlights -= best_s * blocked;
+                area_irr -= best_ad * blocked;
+                area_spec -= best_as * blocked;
+            }
         }
-        points = true;
 #if defined(VELK_DIRECT_RAY_COUNTS) && defined(VELK_FRAGMENT_STORES)
         // One pixel in 16 counts its rays and itself into this frame's slot of the direct rays'
         // counts (pc.ray_counts is the slot's first word). The log scales them up.
@@ -77,13 +100,12 @@ void main()
             atomicAdd(velk_debug.data[pc.ray_counts + VELK_DIRECT_TRANSPARENT_FRAGMENTS], 1u);
         }
 #endif
-#endif
-        vec3 direct;
-        vec3 highlights;
-        vec3 area_irr;
-        vec3 area_spec;
-        velk_surface_lights(points, point_lights, point_through, v_rel_pos, N, V, F0, F90, roughness, -1.0, transmission, direct,
+#else
+        uint point_lights[VELK_LIGHT_SLOTS];
+        float point_through[VELK_LIGHT_SLOTS];
+        velk_surface_lights(false, point_lights, point_through, v_rel_pos, N, V, F0, F90, roughness, -1.0, transmission, direct,
                             highlights, area_irr, area_spec);
+#endif
 
         float env_max_lod = float(textureQueryLevels(velk_textures[nonuniformEXT(pc.env_texture_id)])) - 1.0;
         vec3 env_specular = env_miss_color_lod(reflect(-V, N), roughness * env_max_lod);

@@ -292,10 +292,13 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     if (fast) rays_defines.append(string_view("#define VELK_DIRECT_FAST\n"));
     const bool closest = switches.direct_closest;
     if (closest) rays_defines.append(string_view("#define VELK_DIRECT_CLOSEST\n"));
+    const bool multi_ray = switches.no_direct_ris;
+    if (multi_ray) rays_defines.append(string_view("#define VELK_DIRECT_MULTI_RAY\n"));
     if (reuse) rays_defines.append(string_view("#define VELK_DIRECT_REUSE\n"));
     const uint64_t rays_tag = kDirectRaysTag ^ (counts ? 0x434e'5400'0000'0000ULL : 0ULL) ^ (gradient ? kGradientTag : 0ULL)
                             ^ (fast ? kFastTag : 0ULL) ^ (closest ? 0x0000'0000'434c'4f53ULL : 0ULL)
-                            ^ (reuse ? 0x0000'5255'0000'0000ULL : 0ULL) ^ (camera_place ? 0x4350'0000'0000'0000ULL : 0ULL);
+                            ^ (reuse ? 0x0000'5255'0000'0000ULL : 0ULL) ^ (camera_place ? 0x4350'0000'0000'0000ULL : 0ULL)
+                            ^ (multi_ray ? 0x4d52'4159'0000'0000ULL : 0ULL);
     // Each pass on its own push constants (DirectRaysPushC, DirectFilterPushC).
     const string_view rays_pc("#define VELK_DIRECT_RAYS_PC\n");
     const string_view filter_pc("#define VELK_DIRECT_FILTER_PC\n");

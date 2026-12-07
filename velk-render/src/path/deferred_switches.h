@@ -38,6 +38,7 @@ struct DeferredSwitches
     uint32_t light_changes_room = kLightChanges;  ///< VELK_LIGHT_CHANGES_ROOM
     uint64_t light_log_every = 0;        ///< VELK_LIGHT_LOG_EVERY: 0 for no periodic light log
     bool direct_ray_counts = false;      ///< VELK_DIRECT_RAY_COUNTS
+    bool no_direct_ris = false;          ///< VELK_NO_DIRECT_RIS
     bool direct_closest = false;         ///< VELK_DIRECT_CLOSEST
     bool direct_receiver_cycle = false;  ///< VELK_DIRECT_RECEIVER_CYCLE
     uint32_t direct_hold_from = 0;       ///< VELK_DIRECT_HOLD_FROM

@@ -14,12 +14,12 @@
 // With a history, a sample's weight falls off with its receiver's distance from the pixel on
 // screen as a Gaussian of this many pixels, so that a shadow narrower than the blocks around
 // stays where its nearest samples put it; the history smooths what one frame's few samples leave.
-const float kNearPixels = 2.0;
+const float kNearPixels = 3.0;
 // A diffuse history that has stayed where nothing moved past VELK_DIRECT_AGE_MAX frames weighs its
 // samples narrower, down to this many pixels at VELK_DIRECT_STATIC_AGE: what it converges to is
 // then what the samples nearest the pixel say, not the spread of the blocks around. The receivers
 // move within their blocks from frame to frame, so the nearest stay within a pixel or two.
-const float kStaticNearPixels = 1.0;
+const float kStaticNearPixels = 2.0;
 // A history whose point last frame was more than this many times as far from the camera as now
 // (a camera cut toward it) was made over a larger area than the pixel covers. The distance stands
 // for the change of scale under a perspective camera.
@@ -31,7 +31,7 @@ const float kCutRatio = 1.25;
 // A diffuse history held this way counts its age from 1 again. Only a pixel with a sample from a
 // moving block (VELK_DIRECT_MOVING) holds its diffuse history; its highlight is always held.
 const float kClampSamples = 3.0;
-const float kClampSigma = 1.0;
+const float kClampSigma = 2.0;
 
 // A sample's weight at `q` for the pixel at `coord`, a Gaussian of `sigma` pixels: 1 without a
 // history.
@@ -375,10 +375,11 @@ void velk_direct_filter_pixel(ivec2 coord)
     // A cut's history is held as a moving one, gathered at the moving width.
     if (footprint) age = min(age, VELK_DIRECT_AGE_MAX);
 
-    // The blocks around: 3 by 3 with a history, 5 by 5 without.
+    // The blocks around: 5 by 5 (12-13 active checkerboard blocks) so 1-ray RIS averages
+    // overlapping lights smoothly while demodulation preserves sharp per-pixel detail.
     uvec2 blocks = (uvec2(width, height) + VELK_DIRECT_BLOCK_PIXELS - 1u) / VELK_DIRECT_BLOCK_PIXELS;
     ivec2 own = coord / int(VELK_DIRECT_BLOCK_PIXELS);
-    int reach = before ? 1 : 2;
+    int reach = 2;
     vec3 diffuse_sum = vec3(0.0);
     vec3 specular_sum = vec3(0.0);
     float diffuse_count = 0.0;
@@ -589,9 +590,9 @@ void velk_direct_filter_pixel(ivec2 coord)
                          | (specular_clamps ? 4u : 0u) | (any(notEqual(held_specular, before_specular)) ? 8u : 0u)
                          | (moving ? 16u : 0u) | (footprint ? 32u : 0u));
 #endif
-    // A diffuse history the clamp moved is stale: it counts from 1 again, so this frame's samples
-    // weigh 1/2, then 1/3 and on. A moved highlight alone keeps the age.
-    if (any(notEqual(held_diffuse, before_diffuse))) age = 1u;
+    // A diffuse history the clamp moved decays its age rather than hard-resetting to 1, so moving
+    // shadows still respond within a few frames without 1-ray RIS variance causing constant flicker.
+    if (any(notEqual(held_diffuse, before_diffuse))) age = max(age >> 1u, 2u);
     before_diffuse = held_diffuse;
     before_specular = held_specular;
 #ifdef VELK_DIRECT_RAY_COUNTS

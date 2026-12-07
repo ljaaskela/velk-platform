@@ -257,9 +257,69 @@ void main()
             }
             if (total > 0.0) {
                 receiver = 1u;
-                // The lights it traces: those bringing at least kDirectShare of the most any
-                // brings, the most first and equal ones in slot order, up to kDirectTraced, each at
-                // chance 1; then one of the rest, picked in proportion to what it brings among them.
+                float lift = velk_point_lift(p);
+                // This block's sample count: it traces every other frame (velk_direct_block_active).
+                uint sample_index = VELK_GLOBALS.present_counter >> 1u;
+                uint place = block.y * blocks.x + block.x;
+#ifndef VELK_DIRECT_MULTI_RAY
+                // 1-ray RIS: pick 1 light per active block in proportion to its unshadowed
+                // contribution (spatially & temporally decorrelated so direct_filter averages
+                // multi-colored lights without blotches), then trace exactly 1 shadow ray.
+                float init_chance;
+                uint init_slot = velk_direct_pick(weights, total, h, init_chance);
+                uint r_light = slots[init_slot];
+                float r_phat = weights[init_slot];
+                float r_W = (init_chance > 0.0) ? min(1.0 / init_chance, 1e6) : 0.0;
+                Light light = velk_light_at(pc.lights_base + r_light);
+                float to_light;
+                vec3 way = velk_light_sample_way(light, p, velk_direct_xi(block, place, r_light, sample_index), to_light);
+                moving = (velk_direct_moved(light, r_light, p, way) & VELK_DIRECT_LIST_MOVES) != 0u;
+#ifdef VELK_DIRECT_RAY_COUNTS
+                uint split_rays = g_rays;
+                uint split_steps = velk_ray_steps;
+                uint split_nodes = velk_ray_top_nodes + velk_ray_partition_nodes + velk_ray_mesh_nodes;
+#endif
+#ifdef VELK_DIRECT_GRADIENT
+                bool motion_before = velk_ray_met_motion;
+                velk_ray_met_motion = false;
+#endif
+                bool hit = velk_points_blocked(p, nrm, lift, two_sided, way, to_light) > 0.0;
+#ifdef VELK_DIRECT_GRADIENT
+                bool met_motion = velk_ray_met_motion;
+                velk_ray_met_motion = motion_before || met_motion;
+#endif
+#ifdef VELK_DIRECT_RAY_COUNTS
+                if (g_rays != split_rays) {
+                    uint at = hit ? 0u : 3u;
+                    atomicAdd(s_direct_split[at], 1u);
+                    atomicAdd(s_direct_split[at + 1u], velk_ray_steps - split_steps);
+                    atomicAdd(s_direct_split[at + 2u],
+                              velk_ray_top_nodes + velk_ray_partition_nodes + velk_ray_mesh_nodes - split_nodes);
+                }
+#endif
+                by_ray = hit;
+#ifdef VELK_DIRECT_GRADIENT
+                velk_gradient_capture(block, place, sample_index, r_light, light, p, N, lift, stand_in, two_sided, hit, met_motion, current);
+#endif
+                float penumbra = hit ? velk_direct_penumbra(light.params.w, light.flags.x == 0u, p, velk_ray_blocker_t, to_light)
+                                     : 0.0;
+                if (!hit) {
+                    vec3 facing = dot(nrm, nrm) > 0.0 && two_sided && dot(nrm, way) < 0.0 ? -nrm : nrm;
+                    hit = velk_direct_contact(p, facing, way, to_light * 0.999, lift, kContactPixels);
+                    by_contact = hit;
+                }
+                if (hit) {
+                    penumbra_sum = r_phat * penumbra;
+                    penumbra_weight = r_phat;
+                    blocked = 1u;
+                } else if (r_W > 0.0) {
+                    vec3 d = vec3(0.0), s = vec3(0.0), area_d = vec3(0.0), area_s = vec3(0.0);
+                    velk_surface_light(r_light, 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
+                    diffuse_out = (d + area_d) * r_W;
+                    specular_out = (s + area_s) * r_W;
+                }
+#else
+                // Legacy path (VELK_NO_DIRECT_RIS=1): trace up to kDirectTraced + 1 lights.
                 float most = 0.0;
                 for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) most = max(most, weights[k]);
                 uint chosen[kDirectTraced + 1u];
@@ -288,10 +348,6 @@ void main()
                     chances[count] = chance;
                     ++count;
                 }
-                float lift = velk_point_lift(p);
-                // This block's sample count: it traces every other frame (velk_direct_block_active).
-                uint sample_index = VELK_GLOBALS.present_counter >> 1u;
-                uint place = block.y * blocks.x + block.x;
                 for (uint c = 0u; c < count; ++c) {
                     uint i = slots[chosen[c]];
                     Light light = velk_light_at(pc.lights_base + i);
@@ -353,17 +409,18 @@ void main()
                     diffuse_out += (d + area_d) / chances[c];
                     specular_out += (s + area_s) / chances[c];
                 }
+#endif
             }
             // Demodulate by unshadowed radiance so direct_filter smooths shadow visibility
             // rather than blurring per-pixel normal-map NdotL and GGX highlights.
             vec3 diff_ratio = vec3(0.0);
             if (any(greaterThan(unshadowed_diff, vec3(1e-6)))) {
-                diff_ratio = mix(vec3(0.0), clamp(diffuse_out / max(unshadowed_diff, vec3(1e-6)), vec3(0.0), vec3(4.0)),
+                diff_ratio = mix(vec3(0.0), clamp(diffuse_out / max(unshadowed_diff, vec3(1e-6)), vec3(0.0), vec3(16.0)),
                                  greaterThan(unshadowed_diff, vec3(1e-6)));
             }
             vec3 spec_ratio = diff_ratio;
             if (dot(unshadowed_spec, vec3(0.2126, 0.7152, 0.0722)) > 1e-4) {
-                spec_ratio = mix(diff_ratio, clamp(specular_out / max(unshadowed_spec, vec3(1e-6)), vec3(0.0), vec3(4.0)),
+                spec_ratio = mix(diff_ratio, clamp(specular_out / max(unshadowed_spec, vec3(1e-6)), vec3(0.0), vec3(16.0)),
                                  greaterThan(unshadowed_spec, vec3(1e-6)));
             }
             diffuse_out = diff_ratio;

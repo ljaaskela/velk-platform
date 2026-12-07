@@ -159,6 +159,8 @@ DeferredSwitches DeferredPath::read_switches()
     }
     // VELK_DIRECT_RAY_COUNTS=1: the direct light's passes count what they did (kDirectRaySlots).
     s.direct_ray_counts = env_on("VELK_DIRECT_RAY_COUNTS");
+    // VELK_NO_DIRECT_RIS=1: fall back from 1-ray RIS to the legacy multi-ray direct loop.
+    s.no_direct_ris = env_on("VELK_NO_DIRECT_RIS");
     // VELK_DIRECT_CLOSEST=1 (design-notes/direct_occlusion_reuse_trial.md): the direct rays ask for
     // the nearest blocker instead of the first the walk meets, to measure what that costs.
     s.direct_closest = env_on("VELK_DIRECT_CLOSEST");
