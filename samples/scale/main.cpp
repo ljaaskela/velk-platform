@@ -714,12 +714,13 @@ velk::vector<uint8_t> build_sky_hdr(const velk::vec3& sun)
     return bytes;
 }
 
-/// Builds a square of grass blades @p size across on y = 0, growing towards -y. A blade's
-/// first uv is its height, from 0 to 1, for the vertex shader to move its tip the most.
+/// Builds a soft meadow patch @p size across on y = 0, growing towards -y: radiating grass
+/// tussocks of gently curving 3-segment blades. uv.x is height (0 at root -> 1 at tip) for
+/// wind sway and root-to-tip ambient occlusion.
 velk::IMesh::Ptr build_grass_patch(velk::IRenderContext& ctx, float size, const velk::IMaterial::Ptr& material)
 {
-    constexpr int kBlades = 200;
-    constexpr int kSegments = 2;
+    constexpr int kClumps = 38;
+    constexpr int kBladesPerClump = 9; // 342 curved blades per patch, 5 tris/blade = 1,710 tris
     uint32_t state = 2166136261u;
     const auto random = [&state]() {
         state ^= state << 13;
@@ -730,33 +731,45 @@ velk::IMesh::Ptr build_grass_patch(velk::IRenderContext& ctx, float size, const 
     const velk::vec3 up{0.f, -1.f, 0.f};
     velk::vector<Vertex> vertices;
     velk::vector<uint32_t> indices;
-    for (int blade = 0; blade < kBlades; ++blade) {
-        const velk::vec3 base{(random() - 0.5f) * size, 0.f, (random() - 0.5f) * size};
-        const float height = 3.f + random() * 2.f;
-        const float turn = random() * 6.2831853f;
-        const velk::vec3 lean{std::cos(turn), 0.f, std::sin(turn)};
-        const velk::vec3 side{-lean.z * 0.28f, 0.f, lean.x * 0.28f};
-        const velk::vec3 normal = velk::vec3::normalize(up * 0.8f + lean * 0.6f);
-        const auto first = static_cast<uint32_t>(vertices.size());
-        for (int s = 0; s <= kSegments; ++s) {
-            const float f = static_cast<float>(s) / static_cast<float>(kSegments + 1);
-            const velk::vec3 at = base + up * (f * height) + lean * (f * f * height * 0.5f);
-            const velk::vec3 half = side * (1.f - f);
-            for (const velk::vec3& p : {at - half, at + half}) {
-                vertices.push_back({{p.x, p.y, p.z}, {normal.x, normal.y, normal.z}, {f, 0.f}, {side.x, side.y, side.z, 1.f}});
+    vertices.reserve(static_cast<size_t>(kClumps * kBladesPerClump * 7));
+    indices.reserve(static_cast<size_t>(kClumps * kBladesPerClump * 15));
+
+    for (int clump = 0; clump < kClumps; ++clump) {
+        const velk::vec3 center{(random() - 0.5f) * size, 0.f, (random() - 0.5f) * size};
+        const float clump_tall = 0.72f + random() * 0.48f;
+        const float clump_spin = random() * 6.2831853f;
+        for (int b = 0; b < kBladesPerClump; ++b) {
+            const float turn = clump_spin + static_cast<float>(b) * 2.39996f + (random() - 0.5f) * 0.6f;
+            const float offset_r = 0.2f + random() * 1.4f;
+            const velk::vec3 lean{std::cos(turn), 0.f, std::sin(turn)};
+            const velk::vec3 base = center + lean * offset_r;
+            const float height = (2.4f + random() * 2.6f) * clump_tall;
+            const float half_w = 0.22f + random() * 0.14f;
+            const float arch = 0.62f + random() * 0.48f;
+            const velk::vec3 side{-lean.z * half_w, 0.f, lean.x * half_w};
+            // Gently upward-biased normals prevent sub-pixel specular/GI shimmer across the meadow.
+            const velk::vec3 normal = velk::vec3::normalize(up * 0.94f + lean * 0.34f);
+
+            const auto first = static_cast<uint32_t>(vertices.size());
+            // Smooth drooping curve: rises upward, then arches gracefully over toward the tip.
+            constexpr float kFrac[3] = {0.f, 0.38f, 0.72f};
+            constexpr float kWidth[3] = {1.0f, 0.78f, 0.42f};
+            for (int s = 0; s < 3; ++s) {
+                const float f = kFrac[s];
+                const float rise = f * (1.12f - 0.12f * f);
+                const velk::vec3 at = base + up * (rise * height) + lean * (f * f * height * arch);
+                const velk::vec3 half = side * kWidth[s];
+                for (const velk::vec3& p : {at - half, at + half}) {
+                    vertices.push_back({{p.x, p.y, p.z}, {normal.x, normal.y, normal.z}, {f, 0.f}, {side.x, side.y, side.z, 1.f}});
+                }
             }
-        }
-        const velk::vec3 tip = base + up * height + lean * (height * 0.5f);
-        vertices.push_back({{tip.x, tip.y, tip.z}, {normal.x, normal.y, normal.z}, {1.f, 0.f}, {side.x, side.y, side.z, 1.f}});
-        for (uint32_t s = 0; s < kSegments; ++s) {
-            const uint32_t a = first + s * 2u;
-            for (uint32_t i : {a, a + 1u, a + 3u, a, a + 3u, a + 2u}) {
-                indices.push_back(i);
+            // Gently drooping tip (bends slightly downward at the very end so blades look soft, not spiky).
+            const velk::vec3 tip = base + up * (height * 0.92f) + lean * (height * arch * 1.12f);
+            vertices.push_back({{tip.x, tip.y, tip.z}, {normal.x, normal.y, normal.z}, {1.f, 0.f}, {side.x, side.y, side.z, 1.f}});
+
+            for (uint32_t idx : {0u, 1u, 3u, 0u, 3u, 2u, 2u, 3u, 5u, 2u, 5u, 4u, 4u, 5u, 6u}) {
+                indices.push_back(first + idx);
             }
-        }
-        const uint32_t top = first + kSegments * 2u;
-        for (uint32_t i : {top, top + 1u, top + 2u}) {
-            indices.push_back(i);
         }
     }
     velk::IMeshPrimitive::Ptr primitives[] = {TreeGrower::make_primitive(ctx, vertices, indices, material)};
@@ -1412,16 +1425,19 @@ mat4 velk_instance_motion(mat4 rest, uint slot, vec4 params)
                 if (height > kGrassLine || std::sqrt(dx * dx + dz * dz) > kMaxGrassSlope) {
                     continue;
                 }
-                // Turned and sheared to lie along the slope. Up is -y.
+                // Turned and sheared to lie along the slope, taller in sunlit clearings. Up is -y.
+                const float clearing = Terrain::noise(x / 720.f + 1.9f, z / 720.f - 4.3f);
+                const float tall = std::clamp(0.82f + 0.32f * clearing + 0.22f * forest_jitter(i, 23.1f), 0.65f, 1.18f);
                 const float turn = (forest_jitter(i, 17.9f) + 0.5f) * 6.2831853f;
                 const float c = std::cos(turn);
                 const float s = std::sin(turn);
                 patches.push_back(velk::InstanceTransform{{{c, 0.f, s, x},
-                                                           {-(dx * c - dz * s), 1.f, -(dx * s + dz * c), kFloorY - height},
+                                                           {-(dx * c - dz * s), tall, -(dx * s + dz * c), kFloorY - height},
                                                            {-s, 0.f, c, z}}});
             }
             auto grass_visual = velk::trait::visual::create_instanced_mesh();
-            grass_visual.set_mesh(velk::Mesh(build_grass_patch(*render_context, patch_size * 1.3f, foliage(velk::color{0.17f, 0.29f, 0.07f, 1.f}))));
+            auto grass_mat = velk_samples::tree_material(velk::color{0.17f, 0.29f, 0.07f, 1.f}, 0.90f, true, !no_wind, velk_samples::kLeafTransmission);
+            grass_visual.set_mesh(velk::Mesh(build_grass_patch(*render_context, patch_size * 1.3f, grass_mat)));
             grass_visual.add_instances({patches.data(), patches.size()});
             auto grass_element = velk::create_element();
             grass_element.add_trait(grass_visual);

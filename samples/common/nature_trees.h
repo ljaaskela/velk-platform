@@ -87,7 +87,8 @@ MaterialEval velk_eval_tree(EvalContext ctx)
         vec3 col = mix(varied * 0.62, varied * vec3(1.16, 1.10, 0.78), tip);
         e.color = vec4(col, d.albedo.a);
         e.normal = n;
-        e.roughness = mix(d.roughness_transmission.x, max(d.roughness_transmission.x - 0.26, 0.32), tip);
+        // Keep foliage roughness soft enough to avoid sub-pixel specular shimmer on grass.
+        e.roughness = mix(d.roughness_transmission.x, max(d.roughness_transmission.x - 0.12, 0.62), tip);
         e.occlusion = mix(0.45, 1.0, tip);
         e.transmission = trans * mix(0.6, 1.15, tip);
     } else {
@@ -117,8 +118,8 @@ MaterialEval velk_eval_tree(EvalContext ctx)
 }
 )";
 
-// Branches bend further the further out they are, and leaves, whose first uv is 1, move on
-// their own. Rays see the mesh at rest.
+// Gentle wind sway kept within ray shadow-bias tolerance so rasterized leaves do not cross
+// behind their rest-pose BVH triangles and self-shadow unpredictably.
 inline constexpr velk::string_view kTreeVertexFn = R"(
 VelkVaryings velk_vertex_tree(VelkVertex3D v, ElementInstance inst, GlobalData globals)
 {
@@ -127,9 +128,9 @@ VelkVaryings velk_vertex_tree(VelkVertex3D v, ElementInstance inst, GlobalData g
     float phase = at.x * 0.013 + at.z * 0.017;
     vec3 p = v.position;
     float out_from_trunk = length(p.xz);
-    p.y += sin(t * 1.9 + phase + out_from_trunk * 0.15) * out_from_trunk * 0.03;
-    p.x += sin(t * 1.3 + phase + p.y * 0.05) * out_from_trunk * 0.02;
-    p += vec3(sin(t * 5.0 + p.x * 0.7 + p.y), sin(t * 6.0 + p.z * 0.9), sin(t * 5.5 + p.y * 0.8)) * 0.35 * v.uv.x;
+    p.y += sin(t * 1.4 + phase + out_from_trunk * 0.12) * min(out_from_trunk * 0.006, 0.08);
+    p.x += sin(t * 1.1 + phase + p.y * 0.05) * min(out_from_trunk * 0.005, 0.06);
+    p += vec3(sin(t * 2.8 + p.x * 0.4 + p.y), sin(t * 3.1 + p.z * 0.5), sin(t * 2.6 + p.y * 0.4)) * 0.04 * v.uv.x;
 
     v.position = p;
     return velk_default_varyings(v, inst, globals);
