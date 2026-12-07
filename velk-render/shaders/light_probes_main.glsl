@@ -803,6 +803,7 @@ void velk_probes_trace(uint lane)
 // on miss), and roughness below which the reflection is a mirror's.
 #define VELK_REFLECT_CUTOFF 0.6
 #define VELK_REFLECT_BVH_CUTOFF 0.3
+#define VELK_REFLECT_WIDE 0.2
 #define VELK_REFLECT_SHARP 0.05
 
 // The depth pyramid, in its arena (velk_pyramid). Its header (instance_cull_layout.h): its level
@@ -976,7 +977,14 @@ uint velk_reflect_trace(uint lane)
     float roughness = clamp(mat.g, 0.04, 1.0);
     uint mode = uint(mat.b * 255.0 + 0.5);
     vec3 n4 = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], pixel, 0).xyz;
-    if (mode == 0u || dot(n4, n4) < 1e-6 || roughness >= VELK_REFLECT_CUTOFF) {
+    uint f = g.present_counter;
+    // Rougher glossy blocks are gathered over a 5x5 block window in reflect_resolve and accumulated
+    // temporally: trace 1/2 (checkerboard) in 0.2..0.3 and 1/4 in 0.3..0.6.
+    bool skip_sparse = (roughness >= VELK_REFLECT_BVH_CUTOFF
+                        && (((block.x & 1u) | ((block.y & 1u) << 1u)) != ((f + (f >> 2u)) & 3u)))
+                    || (roughness >= VELK_REFLECT_WIDE && roughness < VELK_REFLECT_BVH_CUTOFF
+                        && (((block.x ^ block.y ^ f ^ (f >> 2u)) & 1u) != 0u));
+    if (mode == 0u || dot(n4, n4) < 1e-6 || roughness >= VELK_REFLECT_CUTOFF || skip_sparse) {
         imageStore(gStorageImagesF16[nonuniformEXT(pc.extras.x)], ivec2(block), vec4(0.0));
         return 1u;
     }
@@ -1002,33 +1010,36 @@ uint velk_reflect_trace(uint lane)
     // to the BVH, while rougher mid-gloss surfaces fall back to the local probe cell (zero BVH cost).
     if (pc.more.y != 0xFFFFFFFFu && velk_reflect_screen(pc.more.y, pc.more.z, rr.origin, dir, width, height, light, t)) {
         did |= 64u;
-    } else if (roughness < VELK_REFLECT_BVH_CUTOFF && trace_closest_hit(rr, 1e30, hit)) {
-        vec3 at = rr.origin + dir * hit.t;
-        vec3 hn = normalize(hit.normal);
-        if (dot(hn, dir) > 0.0) hn = -hn;
-        vec3 albedo;
-        vec3 metal;
-        vec3 emission;
-        bool lit;
-        float transmission;
-        velk_probe_surface(hit, albedo, metal, emission, lit, transmission);
-        vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.w, at, hn, width, height, across) : vec3(0.0);
-        uint h = velk_direct_hash((uint(pixel.y) * width + uint(pixel.x)) ^ velk_direct_hash(g.present_counter ^ 0x5245464cu));
-        vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h, uint(pixel.y) * width + uint(pixel.x));
-        // Its metal: what it mirrors of the environment, half blurred, its own roughness not known.
-        light = albedo * (direct + indirect)
-              + emission
-              + metal * velk_probe_env(reflect(dir, hn), 0.5);
-        // Within what half floats hold.
-        t = clamp(hit.t, 1e-4, 65000.0);
-    } else if (roughness >= VELK_REFLECT_BVH_CUTOFF) {
+    } else if (roughness < VELK_REFLECT_BVH_CUTOFF) {
+        did |= 128u;
+        if (trace_closest_hit(rr, 1e30, hit)) {
+            vec3 at = rr.origin + dir * hit.t;
+            vec3 hn = normalize(hit.normal);
+            if (dot(hn, dir) > 0.0) hn = -hn;
+            vec3 albedo;
+            vec3 metal;
+            vec3 emission;
+            bool lit;
+            float transmission;
+            velk_probe_surface(hit, albedo, metal, emission, lit, transmission);
+            vec3 indirect = lit ? velk_probe_hit_indirect(pc.more.w, at, hn, width, height, across) : vec3(0.0);
+            uint h = velk_direct_hash((uint(pixel.y) * width + uint(pixel.x)) ^ velk_direct_hash(g.present_counter ^ 0x5245464cu));
+            vec3 direct = velk_probe_direct_sampled(hit, at, hn, -dir, transmission, h, uint(pixel.y) * width + uint(pixel.x));
+            // Its metal: what it mirrors of the environment, half blurred, its own roughness not known.
+            light = albedo * (direct + indirect)
+                  + emission
+                  + metal * velk_probe_env(reflect(dir, hn), 0.5);
+            // Within what half floats hold.
+            t = clamp(hit.t, 1e-4, 65000.0);
+        } else {
+            // As the lighting blurs the environment for a lobe; a sampled ray is one of the lobe already.
+            light = velk_probe_env(dir, roughness < VELK_REFLECT_SHARP ? roughness : 0.0);
+        }
+    } else {
         uint cell = pc.more.w != 0xFFFFFFFFu ? velk_cell_light_at(pc.more.w, pos, n) : 0xFFFFFFFFu;
         light = cell != 0xFFFFFFFFu
               ? velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), dir)
               : velk_probe_env(dir, roughness);
-    } else {
-        // As the lighting blurs the environment for a lobe; a sampled ray is one of the lobe already.
-        light = velk_probe_env(dir, roughness < VELK_REFLECT_SHARP ? roughness : 0.0);
     }
     imageStore(gStorageImagesF16[nonuniformEXT(pc.extras.x)], ivec2(block), vec4(min(light, vec3(65000.0)), t));
     return did;
@@ -1052,8 +1063,8 @@ void main()
 #endif
     uint did = velk_reflect_trace(lane);
 #ifdef VELK_PROBE_COUNTING
-    // A ray the screen answered walked no BVH.
-    velk_walk_counts_add((did & 2u) != 0u && (did & 64u) == 0u ? 1u : 0u);
+    // Only rays that missed the screen and fell back to trace_closest_hit walked the BVH.
+    velk_walk_counts_add((did & 128u) != 0u ? 1u : 0u);
     for (uint b = 0u; b < 7u; ++b) {
         if ((did & (1u << b)) != 0u) atomicAdd(s_reflect[b], 1u);
     }
