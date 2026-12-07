@@ -1804,7 +1804,23 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.cam_pos[0] = render_view.cam_pos.x;
     pc.cam_pos[1] = render_view.cam_pos.y;
     pc.cam_pos[2] = render_view.cam_pos.z;
-    pc.cam_pos[3] = 0.f;
+    // Pack (fog_density * 1000, fog_height_falloff * 1000) as two FP16s in cam_pos[3] (0 = fog off).
+    auto f32_to_f16 = [](float f) -> uint16_t {
+        if (!(f > 0.f)) return 0u;
+        uint32_t b = 0;
+        std::memcpy(&b, &f, sizeof(b));
+        int exp = int((b >> 23) & 0xFFu) - 127 + 15;
+        uint32_t mant = (b >> 13) & 0x3FFu;
+        if (exp <= 0) return 0u;
+        if (exp >= 31) return 0x7BFFu;
+        return static_cast<uint16_t>((exp << 10) | mant);
+    };
+    uint32_t fog_packed = 0u;
+    if (render_view.env.fog_density > 0.f) {
+        fog_packed = uint32_t(f32_to_f16(render_view.env.fog_density * 1000.f))
+                   | (uint32_t(f32_to_f16(render_view.env.fog_height_falloff * 1000.f)) << 16u);
+    }
+    std::memcpy(&pc.cam_pos[3], &fog_packed, sizeof(fog_packed));
     pc.output_image_id = static_cast<uint32_t>(vs.deferred_output->get_gpu_handle(GpuResourceKey::Default));
     pc.albedo_tex_id   = albedo_id;
     pc.normal_tex_id   = normal_id;

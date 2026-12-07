@@ -27,8 +27,10 @@ class IEnvironment : public Interface<IEnvironment, IResource>
 {
 public:
     VELK_INTERFACE(
-        (PROP, float, intensity, 1.f),  ///< Exposure multiplier applied to sampled color.
-        (PROP, float, rotation, 0.f)    ///< Y-axis rotation in degrees.
+        (PROP, float, intensity, 1.f),          ///< Exposure multiplier applied to sampled color.
+        (PROP, float, rotation, 0.f),           ///< Y-axis rotation in degrees.
+        (PROP, float, fog_density, 0.f),        ///< Exponential aerial-perspective fog density (0 = off).
+        (PROP, float, fog_height_falloff, 0.f)  ///< Height falloff rate (0 = uniform, >0 = valley mist).
     )
 
     /**

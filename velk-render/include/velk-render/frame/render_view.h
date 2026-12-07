@@ -25,6 +25,8 @@ struct ViewEnv
     uint32_t material_id = 0;     ///< Snippet id of the env material (0 = none).
     float    intensity = 0.f;     ///< Env exposure multiplier; pushed inline to the RT / deferred compute.
     float    rotation_rad = 0.f;  ///< Env yaw rotation in radians; pushed inline alongside intensity.
+    float    fog_density = 0.f;   ///< Exponential aerial-perspective density (0 = off).
+    float    fog_height_falloff = 0.f; ///< Height falloff rate for valley mist.
 };
 
 /**

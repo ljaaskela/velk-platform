@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include <velk-render/ext/effect.h>
+#include <velk-render/interface/intf_gpu_texture.h>
 #include <velk-render/interface/intf_render_pass.h>
 #include <velk-render/interface/intf_render_target.h>
 #include <velk-render/interface/intf_tonemap.h>
@@ -44,14 +45,17 @@ private:
     /// miss. Returns a strong Ptr the caller keeps alive (the tonemap pass
     /// holds it); nullptr on failure.
     ::velk::IGpuPipeline::Ptr ensure_pipeline(::velk::FrameContext& ctx);
+    ::velk::IGpuPipeline::Ptr ensure_exposure_pipeline(::velk::FrameContext& ctx);
 
-    /// Cached pass + the snapshot of what its command buffer baked, per view.
+    /// Cached passes + the snapshot of what their command buffers baked, per view.
     struct ViewState
     {
+        ::velk::IRenderPass::Ptr exposure_pass;
         ::velk::IRenderPass::Ptr pass;
+        ::velk::IGpuTexture::Ptr exposure_tex;
         bool snapshot_valid = false;
         float exposure = 0.f;
-        uint32_t input_id = 0, output_id = 0;
+        uint32_t input_id = 0, output_id = 0, exposure_id = 0;
         ::velk::uvec2 dims{};
     };
 

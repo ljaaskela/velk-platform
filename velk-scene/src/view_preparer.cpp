@@ -509,6 +509,10 @@ void ViewPreparer::prepare_env(IViewEntry& entry,
             rv.env.rotation_rad = env_data[1];
         }
     }
+    if (auto es = read_state<IEnvironment>(resolved.env)) {
+        rv.env.fog_density = es->fog_density;
+        rv.env.fog_height_falloff = es->fog_height_falloff;
+    }
 
     // Forward-only env Batch (fullscreen quad with env material).
     // Built here so the forward path doesn't need to reach back into

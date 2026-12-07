@@ -60,6 +60,30 @@ public:
     {
         return read_state_value<IEnvironment>(&IEnvironment::State::rotation);
     }
+
+    /** @brief Sets the exponential aerial-perspective fog density (0 = off). */
+    void set_fog_density(float v)
+    {
+        write_state_value<IEnvironment>(&IEnvironment::State::fog_density, v);
+    }
+
+    /** @brief Returns the fog density. */
+    auto get_fog_density() const
+    {
+        return read_state_value<IEnvironment>(&IEnvironment::State::fog_density);
+    }
+
+    /** @brief Sets the exponential height falloff rate (0 = uniform, >0 = valley mist). */
+    void set_fog_height_falloff(float v)
+    {
+        write_state_value<IEnvironment>(&IEnvironment::State::fog_height_falloff, v);
+    }
+
+    /** @brief Returns the fog height falloff rate. */
+    auto get_fog_height_falloff() const
+    {
+        return read_state_value<IEnvironment>(&IEnvironment::State::fog_height_falloff);
+    }
 };
 
 /**

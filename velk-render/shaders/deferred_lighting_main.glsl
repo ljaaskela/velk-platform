@@ -316,5 +316,33 @@ void main()
 #endif
     }
 
-    imageStore(gStorageImagesF16[nonuniformEXT(pc.output_image_id)], coord, vec4(color + emissive, 1.0));
+    vec3 lit_out = color + emissive;
+    // Optional analytic exponential height fog + aerial perspective (driven by IEnvironment).
+    uint fog_bits = floatBitsToUint(pc.cam_pos.w);
+    if (fog_bits != 0u) {
+        vec2 fog_p = unpackHalf2x16(fog_bits) * 0.001;
+        float fog_density = fog_p.x;
+        float fog_falloff = fog_p.y;
+        float dist = length(world_pos);
+        // Up is -y in Velk world space.
+        float h0 = -pc.cam_pos.y;
+        float h1 = -(pc.cam_pos.y + world_pos.y);
+        float dh = h1 - h0;
+        float optical_depth;
+        if (fog_falloff > 1e-6 && abs(fog_falloff * dh) > 1e-4) {
+            optical_depth = fog_density * dist * (exp(-fog_falloff * h0) - exp(-fog_falloff * h1)) / (fog_falloff * dh);
+        } else {
+            optical_depth = fog_density * dist * exp(-fog_falloff * 0.5 * (h0 + h1));
+        }
+        float transmittance = exp(-max(optical_depth, 0.0));
+        vec3 rd = world_pos / max(dist, 1e-5);
+        float max_lod = pc.env_texture_id != 0u
+            ? float(textureQueryLevels(velk_textures[nonuniformEXT(pc.env_texture_id)])) - 1.0
+            : 0.0;
+        // Sample blurred horizon/sky along the view ray so distant ridges blend seamlessly into the sky.
+        vec3 fog_col = env_miss_color_lod(vec3(rd.x, min(rd.y, -0.02), rd.z), max_lod * 0.45);
+        lit_out = mix(fog_col, lit_out, transmittance);
+    }
+
+    imageStore(gStorageImagesF16[nonuniformEXT(pc.output_image_id)], coord, vec4(lit_out, 1.0));
 }
