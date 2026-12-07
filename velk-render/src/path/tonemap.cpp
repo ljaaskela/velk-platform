@@ -12,6 +12,7 @@
 #include <velk-render/interface/intf_render_pass.h>
 #include <velk-render/plugin.h>
 
+#include <cstdlib>
 #include <cstring>
 
 namespace velk::impl {
@@ -19,8 +20,8 @@ namespace velk::impl {
 namespace {
 
 /// Compute shader source. Single dispatch reads `input_tex_id` via
-/// bindless sampling, applies the ACES filmic curve, and writes to
-/// `output_image_id` (a storage image). Operates per-pixel; 8x8 tile.
+/// bindless sampling, applies AgX (default: base, or punchy / legacy ACES via
+/// VELK_TONEMAP), and writes linear LDR to `output_image_id`. 8x8 tile.
 constexpr ::velk::string_view tonemap_compute_src = R"(
 #version 450
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -28,9 +29,9 @@ constexpr ::velk::string_view tonemap_compute_src = R"(
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// Tonemap reads HDR (RGBA16F path target) and writes the clamped LDR
+// Tonemap reads HDR (RGBA16F path target) and writes the clamped linear LDR
 // result back into a RGBA16F storage target. The pipeline blits that
-// to the swapchain's BGRA8 image as a single GPU op.
+// to the swapchain's BGRA8_SRGB image as a single GPU op.
 layout(set = 0, binding = 3, rgba16f) uniform image2D gStorageImagesF16[];
 
 layout(push_constant) uniform PC {
@@ -39,7 +40,7 @@ layout(push_constant) uniform PC {
     uint width;
     uint height;
     float exposure;
-    uint _pad0;
+    uint mode; // 0 = AgX Base, 1 = AgX Punchy, 2 = ACES (Narkowicz)
     uint _pad1;
     uint _pad2;
 } pc;
@@ -53,6 +54,45 @@ vec3 tonemap_aces(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Troy Sobotka's AgX (Benjamin Wrensch polynomial approximation), returning
+// linear [0, 1] radiance for the RGBA16F -> BGRA8_SRGB blit.
+vec3 tonemap_agx(vec3 val, bool punchy) {
+    const mat3 agx_mat = mat3(
+        0.842479062253094,  0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772,  0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    const mat3 agx_mat_inv = mat3(
+         1.19687900512017,   -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368,  1.15190312990417,   -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433,  1.15107367264116);
+    const float min_ev = -12.47393;
+    const float max_ev = 4.026069;
+
+    val = agx_mat * max(val, vec3(0.0));
+    val = clamp(log2(max(val, vec3(1e-10))), min_ev, max_ev);
+    val = (val - min_ev) / (max_ev - min_ev);
+
+    vec3 x2 = val * val;
+    vec3 x4 = x2 * x2;
+    val = + 15.5     * x4 * x2
+          - 40.14    * x4 * val
+          + 31.96    * x4
+          - 6.868    * x2 * val
+          + 0.4298   * x2
+          + 0.1191   * val
+          - 0.00232;
+
+    if (punchy) {
+        const vec3 lw = vec3(0.2126, 0.7152, 0.0722);
+        val = pow(max(val, vec3(0.0)), vec3(1.35));
+        float luma = dot(val, lw);
+        val = luma + 1.4 * (val - luma);
+    }
+
+    val = agx_mat_inv * val;
+    return pow(clamp(val, 0.0, 1.0), vec3(2.2));
+}
+
 void main()
 {
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
@@ -60,17 +100,25 @@ void main()
 
     vec2 uv = (vec2(coord) + 0.5) / vec2(float(pc.width), float(pc.height));
     vec4 src = velk_texture(pc.input_tex_id, uv);
-    vec3 mapped = tonemap_aces(src.rgb * pc.exposure);
+    vec3 hdr = src.rgb * pc.exposure;
+    vec3 mapped = pc.mode == 2u ? tonemap_aces(hdr) : tonemap_agx(hdr, pc.mode == 1u);
     imageStore(gStorageImagesF16[nonuniformEXT(pc.output_image_id)], coord,
                vec4(mapped, src.a));
 }
 )";
 
 /// Stable compile-cache key for the tonemap pipeline. Bumped when the
-/// shader source changes (here: added the exposure push constant).
-/// Exposure itself is a runtime push constant, not a compile variant,
-/// so a single pipeline still serves every exposure value.
-constexpr uint64_t kTonemapPipelineKey = 0x546f6e656d617002ULL; // "Tonema\2"
+/// shader source changes (here: AgX Base default, Punchy / ACES via mode).
+constexpr uint64_t kTonemapPipelineKey = 0x546f6e656d617004ULL; // "Tonema\4"
+
+uint32_t read_tonemap_mode()
+{
+    const char* env = std::getenv("VELK_TONEMAP");
+    if (!env || !*env) return 0u; // AgX Base
+    if (std::strcmp(env, "aces") == 0) return 2u;
+    if (std::strcmp(env, "agx_punchy") == 0 || std::strcmp(env, "punchy") == 0) return 1u;
+    return 0u;
+}
 
 } // namespace
 
@@ -134,18 +182,20 @@ void Tonemap::emit(::velk::IViewEntry& view,
                 uint32_t width;
                 uint32_t height;
                 float exposure;
-                uint32_t _pad0;
+                uint32_t mode;
                 uint32_t _pad1;
                 uint32_t _pad2;
             };
             static_assert(sizeof(PushC) == 32, "Tonemap PushC layout mismatch");
 
+            static const uint32_t kMode = read_tonemap_mode();
             PushC pc{};
             pc.input_tex_id    = input_id;
             pc.output_image_id = output_id;
             pc.width  = dims.x;
             pc.height = dims.y;
             pc.exposure = exposure;
+            pc.mode = kMode;
 
             ::velk::DispatchCall dc{};
             dc.pipeline = pipeline.get();
