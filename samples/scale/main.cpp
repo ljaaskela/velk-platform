@@ -385,17 +385,6 @@ public:
         return builder.build({primitives, 1});
     }
 
-private:
-    size_t index(uint32_t x, uint32_t z) const { return static_cast<size_t>(z) * (cells_ + 1) + x; }
-    float grid_coord(uint32_t i) const { return static_cast<float>(i) * cell_size_ - half_size_; }
-
-    static float lattice(int x, int z)
-    {
-        auto h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u;
-        h = (h ^ (h >> 13)) * 1274126177u;
-        return static_cast<float>(h ^ (h >> 16)) / 4294967295.f * 2.f - 1.f;
-    }
-
     static float noise(float x, float z)
     {
         const float fx = std::floor(x);
@@ -411,7 +400,18 @@ private:
         return a + (b - a) * uz;
     }
 
-    /// Rolling ground, with ridged mountains over part of it.
+private:
+    size_t index(uint32_t x, uint32_t z) const { return static_cast<size_t>(z) * (cells_ + 1) + x; }
+    float grid_coord(uint32_t i) const { return static_cast<float>(i) * cell_size_ - half_size_; }
+
+    static float lattice(int x, int z)
+    {
+        auto h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(z) * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return static_cast<float>(h ^ (h >> 16)) / 4294967295.f * 2.f - 1.f;
+    }
+
+    /// Rolling ground, with sharp ridged alpine mountains over part of it.
     static float generate(float x, float z)
     {
         struct Octave
@@ -419,12 +419,15 @@ private:
             float wavelength;
             float amplitude;
         };
-        const float rolling = noise(x / 6000.f, z / 6000.f) * 350.f + noise(x / 2400.f, z / 2400.f) * 120.f;
+        const float rolling = noise(x / 6000.f, z / 6000.f) * 350.f + noise(x / 2400.f, z / 2400.f) * 120.f
+            + noise(x / 850.f, z / 850.f) * 28.f;
 
         const float t = std::clamp((noise(x / 16000.f + 3.7f, z / 16000.f + 8.1f) + 0.25f) / 0.6f, 0.f, 1.f);
         const float mountains = t * t * (3.f - 2.f * t);
 
-        static constexpr Octave kRidges[] = {{7000.f, 2400.f}, {3100.f, 900.f}, {1400.f, 320.f}, {700.f, 90.f}};
+        static constexpr Octave kRidges[] = {
+            {7000.f, 2550.f}, {3100.f, 1020.f}, {1400.f, 410.f}, {680.f, 155.f}, {330.f, 58.f}, {165.f, 22.f}
+        };
         float ridges = 0.f;
         float weight = 1.f;
         float offset = 11.3f;
@@ -433,7 +436,7 @@ private:
             ridge *= ridge;
             ridges += ridge * o.amplitude * weight;
             // Detail follows the ridges, and valleys stay smooth.
-            weight = std::min(ridge * 1.2f, 1.f);
+            weight = std::min(ridge * 1.25f, 1.f);
             offset += 5.9f;
         }
         return rolling + mountains * ridges;
@@ -1140,7 +1143,7 @@ int main(int argc, char* argv[])
     const float tree_spacing = nature ? kTerrainExtent / static_cast<float>(columns) : dense ? 30.f : kElementSpacing;
     const float extent = static_cast<float>(columns) * (forest ? tree_spacing : kElementSpacing);
 
-    constexpr uint32_t kTerrainCells = 256;
+    constexpr uint32_t kTerrainCells = 512;
     const Terrain terrain(nature ? extent * 0.5f + 400.f : 1.f, nature ? kTerrainCells : 1u, flat_terrain ? 0.f : 1.f);
     const auto ground_y = [&](float x, float z) { return nature ? kFloorY - terrain.height_at(x, z) : kFloorY; };
 
@@ -1199,6 +1202,7 @@ int main(int argc, char* argv[])
     }
     camera.add_trait(orbit);
     camera.find_trait<velk::ICamera>()->far_clip().set_value(std::max(distance, extent) * 10.f);
+    velk::IMaterial::Ptr terrain_material;
     if (nature) {
         velk::instance().type_registry().register_type<TerrainMaterial>();
         auto ground = velk::create_element();
@@ -1206,6 +1210,7 @@ int main(int argc, char* argv[])
         velk::Material material(velk::instance().create<velk::IObject>(kTerrainMaterialClass));
         // The options bring depth testing and opaque drawing, which lights it.
         material.options();
+        terrain_material = material;
         visual.set_mesh(velk::Mesh(terrain.build_mesh(*render_context, kFloorY, material)));
         ground.add_trait(visual);
         scene.add(root, ground);
@@ -1293,11 +1298,13 @@ int main(int argc, char* argv[])
         const velk::IMesh::Ptr oak_mesh = trees.oak;
         const velk::IMesh::Ptr birch_mesh = trees.birch;
         const velk::IMesh::Ptr pine_mesh = trees.pine;
+        const velk::IMesh::Ptr scots_mesh = trees.scots_pine;
         velk::Mesh oak(oak_mesh);
         velk::Mesh birch(birch_mesh);
         velk::Mesh pine(pine_mesh);
+        velk::Mesh scots(scots_mesh);
         float tree_reach = 0.f;
-        for (const auto& mesh : {oak_mesh, birch_mesh, pine_mesh}) {
+        for (const auto& mesh : {oak_mesh, birch_mesh, pine_mesh, scots_mesh}) {
             const velk::aabb bounds = mesh->get_bounds();
             const velk::vec3 lo = bounds.min();
             const velk::vec3 hi = bounds.max();
@@ -1312,7 +1319,7 @@ int main(int argc, char* argv[])
         constexpr float kTreeLine = 1300.f;
         constexpr float kConiferLine = 500.f;
         constexpr float kMaxSlope = 0.55f;
-        velk::vector<velk::InstanceTransform> per_mesh[3];
+        velk::vector<velk::InstanceTransform> per_mesh[4];
         if (lod_test) {
             // Spread across the view, each half as far again as the last.
             float away = 100.f;
@@ -1330,15 +1337,31 @@ int main(int argc, char* argv[])
             if (height > kTreeLine || std::sqrt(dx * dx + dz * dz) / 80.f > kMaxSlope) {
                 continue;
             }
+            // Natural sunlit alpine meadows & clearings break up the canopy.
+            const float clearing = Terrain::noise(at.x / 720.f + 1.9f, at.z / 720.f - 4.3f);
+            if (clearing > 0.34f && forest_jitter(i, 13.7f) > -0.38f) {
+                continue;
+            }
+            // Ecological groves & altitude zonation: broadleaf + spruce groves in valleys,
+            // dense dark conifers on upper slopes, stunted near treeline.
+            const float grove = Terrain::noise(at.x / 460.f - 6.1f, at.z / 460.f + 2.7f);
             const float pick = forest_jitter(i, 41.17f) + 0.5f;
-            const float conifer_chance = std::clamp((height - kConiferLine + 300.f) / 600.f, 0.f, 1.f);
-            const int species = pick < conifer_chance ? 2 : (forest_jitter(i, 7.31f) > 0.f ? 0 : 1);
+            const float conifer_chance = std::clamp((height - kConiferLine + 350.f) / 600.f + grove * 0.25f, 0.14f, 1.f);
+            const int species = pick < conifer_chance
+                ? (forest_jitter(i, 19.7f) > 0.12f ? 3 : 2)
+                : (grove + forest_jitter(i, 7.31f) * 0.6f > 0.f ? 0 : 1);
             const float yaw = (forest_jitter(i, 91.7f) + 0.5f) * 6.2831853f;
-            const float size = 0.75f + (forest_jitter(i, 57.3f) + 0.5f) * 0.6f;
+            const float treeline_scale = std::clamp(1.f - std::max(height - 950.f, 0.f) / 480.f, 0.45f, 1.f);
+            const float size = (0.58f + (forest_jitter(i, 57.3f) + 0.5f) * 0.82f) * treeline_scale;
+            const float tilt_x = forest_jitter(i, 113.1f) * 0.07f;
+            const float tilt_z = forest_jitter(i, 127.9f) * 0.07f;
             const float c = std::cos(yaw) * size;
             const float s = std::sin(yaw) * size;
             // Sunk a little, so a trunk on a slope has no gap under it.
-            per_mesh[species].push_back(velk::InstanceTransform{{{c, 0.f, s, at.x}, {0.f, size, 0.f, at.y + 1.5f}, {-s, 0.f, c, at.z}}});
+            per_mesh[species].push_back(velk::InstanceTransform{
+                {{c, tilt_x * size, s, at.x},
+                 {-tilt_x * size, size, -tilt_z * size, at.y + 1.8f},
+                 {-s, tilt_z * size, c, at.z}}});
         }
         forest_visual = velk::trait::visual::create_instanced_mesh();
         if (wind) {
@@ -1362,9 +1385,11 @@ mat4 velk_instance_motion(mat4 rest, uint slot, vec4 params)
         forest_visual.set_mesh(oak);
         const uint32_t birch_index = forest_visual.add_mesh(birch);
         const uint32_t pine_index = forest_visual.add_mesh(pine);
+        const uint32_t scots_index = forest_visual.add_mesh(scots);
         forest_visual.add_instances({per_mesh[0].data(), per_mesh[0].size()});
         forest_visual.add_instances({per_mesh[1].data(), per_mesh[1].size()}, birch_index);
         forest_visual.add_instances({per_mesh[2].data(), per_mesh[2].size()}, pine_index);
+        forest_visual.add_instances({per_mesh[3].data(), per_mesh[3].size()}, scots_index);
         auto forest_element = velk::create_element();
         forest_trs = velk::trait::transform::create_trs();
         forest_element.add_trait(forest_trs);
@@ -1402,6 +1427,83 @@ mat4 velk_instance_motion(mat4 rest, uint slot, vec4 params)
             grass_element.add_trait(grass_visual);
             scene.add(root, grass_element);
             VELK_LOG(I, "scale: %zu grass patches", patches.size());
+        }
+
+        if (!lod_test && terrain_material) {
+            // Scattered mossy alpine boulders: clustered on rocky slopes, talus, and forest glades.
+            constexpr long kBoulderGrid = 190;
+            const float boulder_step = kTerrainExtent / static_cast<float>(kBoulderGrid);
+            velk::vector<velk::InstanceTransform> boulders;
+            boulders.reserve(24000);
+            for (long i = 0; i < kBoulderGrid * kBoulderGrid; ++i) {
+                const float x = (static_cast<float>(i % kBoulderGrid) + 0.5f + 0.85f * forest_jitter(i, 29.3f)) * boulder_step - kTerrainExtent * 0.5f;
+                const float z = (static_cast<float>(i / kBoulderGrid) + 0.5f + 0.85f * forest_jitter(i, 47.1f)) * boulder_step - kTerrainExtent * 0.5f;
+                const float height = terrain.height_at(x, z);
+                const float dx = (terrain.height_at(x + 25.f, z) - terrain.height_at(x - 25.f, z)) / 50.f;
+                const float dz = (terrain.height_at(x, z + 25.f) - terrain.height_at(x, z - 25.f)) / 50.f;
+                const float slope = std::sqrt(dx * dx + dz * dz);
+                const float cluster = Terrain::noise(x / 380.f + 5.1f, z / 380.f - 2.9f);
+                const float keep_chance = (slope > 0.22f || height > 850.f) ? 0.68f : (cluster > 0.15f ? 0.42f : 0.16f);
+                if (forest_jitter(i, 71.3f) + 0.5f > keep_chance) {
+                    continue;
+                }
+                const float yaw = (forest_jitter(i, 83.7f) + 0.5f) * 6.2831853f;
+                const float base_s = (slope > 0.25f || height > 900.f)
+                    ? (0.75f + (forest_jitter(i, 61.9f) + 0.5f) * 1.45f)
+                    : (0.45f + (forest_jitter(i, 61.9f) + 0.5f) * 0.85f);
+                const float sx = base_s * (0.8f + 0.45f * (forest_jitter(i, 19.1f) + 0.5f));
+                const float sy = base_s * (0.65f + 0.50f * (forest_jitter(i, 23.7f) + 0.5f));
+                const float sz = base_s * (0.8f + 0.45f * (forest_jitter(i, 31.3f) + 0.5f));
+                const float c = std::cos(yaw);
+                const float s = std::sin(yaw);
+                boulders.push_back(velk::InstanceTransform{
+                    {{c * sx, 0.f, s * sz, x},
+                     {0.f, sy, 0.f, kFloorY - height + 1.5f * sy},
+                     {-s * sx, 0.f, c * sz, z}}});
+            }
+            if (!boulders.empty()) {
+                auto boulder_visual = velk::trait::visual::create_instanced_mesh();
+                boulder_visual.set_mesh(velk::Mesh(velk_samples::build_alpine_boulder(*render_context, 8.5f, terrain_material)));
+                boulder_visual.add_instances({boulders.data(), boulders.size()});
+                auto boulder_element = velk::create_element();
+                boulder_element.add_trait(boulder_visual);
+                scene.add(root, boulder_element);
+                VELK_LOG(I, "scale: %zu alpine boulders", boulders.size());
+            }
+
+            // Understory woodland ferns clustered in shaded forest areas.
+            constexpr long kFernGrid = 380;
+            const float fern_step = kTerrainExtent / static_cast<float>(kFernGrid);
+            velk::vector<velk::InstanceTransform> ferns;
+            ferns.reserve(90000);
+            for (long i = 0; i < kFernGrid * kFernGrid; ++i) {
+                const float x = (static_cast<float>(i % kFernGrid) + 0.5f + 0.85f * forest_jitter(i, 11.9f)) * fern_step - kTerrainExtent * 0.5f;
+                const float z = (static_cast<float>(i / kFernGrid) + 0.5f + 0.85f * forest_jitter(i, 17.3f)) * fern_step - kTerrainExtent * 0.5f;
+                const float height = terrain.height_at(x, z);
+                if (height > 950.f) continue;
+                const float dx = (terrain.height_at(x + 20.f, z) - terrain.height_at(x - 20.f, z)) / 40.f;
+                const float dz = (terrain.height_at(x, z + 20.f) - terrain.height_at(x, z - 20.f)) / 40.f;
+                if (std::sqrt(dx * dx + dz * dz) > 0.48f) continue;
+                const float patch = Terrain::noise(x / 260.f - 3.3f, z / 260.f + 7.1f);
+                if (patch < -0.05f && forest_jitter(i, 53.7f) > -0.2f) continue;
+                const float yaw = (forest_jitter(i, 97.1f) + 0.5f) * 6.2831853f;
+                const float sz = 0.65f + (forest_jitter(i, 67.3f) + 0.5f) * 0.80f;
+                const float c = std::cos(yaw) * sz;
+                const float s = std::sin(yaw) * sz;
+                ferns.push_back(velk::InstanceTransform{
+                    {{c, 0.f, s, x},
+                     {0.f, sz, 0.f, kFloorY - height + 0.4f},
+                     {-s, 0.f, c, z}}});
+            }
+            if (!ferns.empty()) {
+                auto fern_visual = velk::trait::visual::create_instanced_mesh();
+                fern_visual.set_mesh(velk::Mesh(velk_samples::build_fern_clump(*render_context, 6.8f, foliage(velk::color{0.08f, 0.25f, 0.05f, 1.f}))));
+                fern_visual.add_instances({ferns.data(), ferns.size()});
+                auto fern_element = velk::create_element();
+                fern_element.add_trait(fern_visual);
+                scene.add(root, fern_element);
+                VELK_LOG(I, "scale: %zu woodland ferns", ferns.size());
+            }
         }
     } else if (forest && !nature) {
         auto trunk_material = velk::material::create_standard(velk::color{0.3f, 0.2f, 0.12f, 1.f}, 0.f, 0.8f);
@@ -1444,7 +1546,7 @@ mat4 velk_instance_motion(mat4 rest, uint slot, vec4 params)
                 const velk::IMaterial::Ptr dark = velk::material::create_standard(velk::color{0.05f, 0.25f, 0.16f, 1.f}, 0.f, 0.7f);
                 const uint32_t tall = forest_visual.add_mesh(build_tree_mesh(*render_context, kTreeHeight * 1.6f, trunk_material, dark));
                 const uint32_t small = forest_visual.add_mesh(build_tree_mesh(*render_context, kTreeHeight * 0.6f, trunk_material, pale));
-                velk::vector<velk::InstanceTransform> per_mesh[3];
+                velk::vector<velk::InstanceTransform> per_mesh[4];
                 for (long i = 0; i < element_count; ++i) {
                     per_mesh[i % 3].push_back(transforms[static_cast<size_t>(i)]);
                 }

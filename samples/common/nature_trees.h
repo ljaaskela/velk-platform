@@ -245,7 +245,11 @@ private:
     float random();
     velk::vec3 random_direction();
     void grow(int level, const velk::vec3& base, const velk::vec3& direction, float length, float radius);
+    void grow_conifer();
+    void add_tube(const velk::vector<velk::vec3>& points, const velk::vector<velk::vec3>& directions,
+                  float radius, uint32_t sides, bool root_flare);
     void add_leaf(const velk::vec3& at, const velk::vec3& direction);
+    void add_needle_frond(const velk::vec3& at, const velk::vec3& bough_dir, const velk::vec3& side, float length, float width);
     void shade_leaves();
 
     TreeShape shape_;
@@ -256,15 +260,21 @@ private:
     velk::vector<uint32_t> leaf_indices_;
 };
 
-/// Nature's three species, oak, birch and pine, as one mesh each: bark one sided, foliage two
-/// sided. @p leaf_density times as many leaves, larger or smaller to keep a crown's area.
+/// Nature's species: oak, birch, wild alpine spruce, and tall gnarled Scots pine.
 struct NatureTrees
 {
     velk::IMesh::Ptr oak;
     velk::IMesh::Ptr birch;
     velk::IMesh::Ptr pine;
+    velk::IMesh::Ptr scots_pine;
 };
 NatureTrees build_nature_trees(velk::IRenderContext& ctx, bool wind, float leaf_density = 1.f);
+
+/// Builds a faceted alpine granite boulder sitting on y = 0 (extending toward -y).
+velk::IMesh::Ptr build_alpine_boulder(velk::IRenderContext& ctx, float radius, const velk::IMaterial::Ptr& material);
+
+/// Builds a woodland fern / understory shrub clump of radiating arched fronds on y = 0.
+velk::IMesh::Ptr build_fern_clump(velk::IRenderContext& ctx, float radius, const velk::IMaterial::Ptr& material);
 
 } // namespace velk_samples
 
