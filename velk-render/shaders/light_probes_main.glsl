@@ -168,7 +168,7 @@ shared vec3 s_dir[VELK_RT_GROUP_THREADS];
 // The luminance each ray found before the emission ceiling, for the next frame's ceiling.
 shared float s_uncapped[VELK_RT_GROUP_THREADS];
 
-// The most frames of rays the last frame's probe counts for in an unsettled cell's light as shown.
+// The most frames represented by screen history when a cell is missing or still accumulating.
 #define VELK_PROBE_PRIOR 16.0
 #ifdef VELK_PROBE_COUNTING
 // With VELK_PROBE_COUNTING (VELK_PROBE_COUNTS=1), the probes and reflections count what they did
@@ -350,6 +350,17 @@ uint velk_probe_reproject(vec3 at, vec3 n, uint width, uint height, uint across,
     return before;
 }
 
+// Rotate the previous estimate to the current normal, then average the two estimates
+// using the number of frames of rays each represents.
+void velk_probe_blend_prior(inout VelkProbeLight light, uint before, vec3 then_n, vec3 n, float current_weight)
+{
+    VelkProbeLight prior = velk_probe_read(before);
+    light.e = mix(velk_probe_eval_raw(prior, then_n, n), light.e, current_weight);
+    light.r = mix(prior.r, light.r, current_weight);
+    light.g = mix(prior.g, light.g, current_weight);
+    light.b = mix(prior.b, light.b, current_weight);
+}
+
 // The indirect light a hit at `at` facing `n` gets, as the lighting pass would light it: its
 // probes' cell in the table at word `cells` (VELK_PROBE_CELL_GLSL), as wide as a probe there takes
 // or the next width up, so that light bounces once more each frame and stays where the camera
@@ -444,6 +455,8 @@ void velk_probes_decide(uint probe)
         velk_cell_key(pos, n, key, check, level);
         bool claimed;
         cell = velk_cell_find(pc.more.x, key, check, claimed);
+        // A local change also invalidates screen history when this probe couldn't get a cell.
+        cell_changed = velk_cell_changed(pc.more.z, pos, level);
         if (cell != 0xFFFFFFFFu) {
             uint now = VELK_GLOBALS.present_counter;
             velk_light.data[cell + VELK_CELL_READ] = now;
@@ -451,7 +464,6 @@ void velk_probes_decide(uint probe)
             uint updated = velk_light.data[cell + VELK_CELL_UPDATED];
             // A change near it this frame, apart from one everywhere since it was last updated: the
             // trace takes the last frame's probe at its place only without one (VELK_PROBE_LIST_CHANGED).
-            cell_changed = velk_cell_changed(pc.more.z, pos, level);
             bool woken = updated < pc.more.y || cell_changed;
             had = woken ? min(samples, VELK_CELL_WOKEN) : samples;
             cell_samples = samples;
@@ -752,13 +764,8 @@ void velk_probes_trace(uint lane)
         float shown_frames = float(samples);
 #ifndef VELK_NO_PROBE_PRIOR
         if (seed > 0.0) {
-            VelkProbeLight prior = velk_probe_read(before);
-            prior.e = velk_probe_eval_raw(prior, then_n, cn);
             float w = float(samples) / (float(samples) + seed);
-            p.e = mix(prior.e, p.e, w);
-            p.r = mix(prior.r, p.r, w);
-            p.g = mix(prior.g, p.g, w);
-            p.b = mix(prior.b, p.b, w);
+            velk_probe_blend_prior(p, before, then_n, cn, w);
             shown_frames = max(min(float(samples) + seed, VELK_PROBE_PRIOR), float(samples));
         }
 #endif
@@ -769,8 +776,21 @@ void velk_probes_trace(uint lane)
         }
         return;
     }
-    velk_probe_write(raw, p, pos, n, 1.0);
-    velk_probe_read_raw(square, p.e, 0u, 1u);
+    float shown_frames = 1.0;
+#ifndef VELK_NO_PROBE_PRIOR
+    // When the table can't supply an estimate, accumulate on the matching screen surface.
+    // A disabled table is the diagnostic that asks each probe to show its own rays alone.
+    if (pc.more.x != 0xFFFFFFFFu && !changed_here && pc.more.y < g.present_counter) {
+        vec3 then_n;
+        uint before = velk_probe_reproject(pos, n, width, height, across, then_n);
+        if (before != 0xFFFFFFFFu) {
+            shown_frames = min(1.0 + uintBitsToFloat(velk_light.data[before + VELK_PROBE_FRAMES]), VELK_PROBE_PRIOR);
+            velk_probe_blend_prior(p, before, then_n, n, 1.0 / shown_frames);
+        }
+    }
+#endif
+    velk_probe_write(raw, p, pos, n, shown_frames);
+    velk_probe_read_raw(square, p.e, 0u, uint(shown_frames));
     if (read_block != 0xFFFFFFFFu) {
         for (uint c = 0u; c < 3u; ++c) velk_light.data[read_block + VELK_PROBE_READ_TRACE + 7u + c] = floatBitsToUint(p.e[c]);
     }

@@ -1336,8 +1336,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     constexpr uint64_t kFnvPrime = 0x100000001b3ULL;
     // While VELK_LIGHT_READ names pixels, the probes under them log their rays (VELK_PROBE_READS).
     const bool reads = vs.probe_reads.valid();
-    // VELK_NO_PROBE_PRIOR=1: a young cell's probe shows its cell's own rays alone, without the
-    // last frame's probe at its place (VELK_NO_PROBE_PRIOR).
+    // VELK_NO_PROBE_PRIOR=1: omit screen history on a cache miss and when seeding young cells.
     const bool no_prior = switches_.no_probe_prior;
     const bool prior_counts = switches_.probe_prior_counts;
     const bool counting = switches_.probe_counts;

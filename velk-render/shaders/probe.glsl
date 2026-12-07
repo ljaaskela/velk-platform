@@ -8,7 +8,7 @@
 // that sum holds; its mean from the last frame any probe cast rays, a float; then each probe's:
 // its index (bits 0 to 22), bit 23 when its cell was woken this frame, its cell's samples before
 // (bits 24 to 29: a listed probe's cell holds fewer than VELK_CELL_SETTLED, 64), bit 30 when a
-// change near it this frame woke it, and bit 31 when its rays go into its cell; and the cell.
+// change near it this frame invalidated its history, and bit 31 when its rays go into its cell; and the cell.
 #define VELK_PROBE_LIST_COUNT 0u
 #define VELK_PROBE_LIST_ARGS 1u
 #define VELK_PROBE_LIST_SUM 4u

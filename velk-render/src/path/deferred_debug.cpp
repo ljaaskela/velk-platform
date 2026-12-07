@@ -113,8 +113,7 @@ DeferredSwitches DeferredPath::read_switches()
     // probe and a cell the next width up. Otherwise that code is not built in.
     s.probe_counts = env_on("VELK_PROBE_COUNTS");
     s.probe_prior_counts = env_on("VELK_PROBE_PRIOR_COUNTS");
-    // VELK_NO_PROBE_PRIOR=1: a young cell's probe shows its cell's own rays alone, without the last
-    // frame's probe at its place.
+    // VELK_NO_PROBE_PRIOR=1: omit screen history on a cache miss and when seeding young cells.
     s.no_probe_prior = env_on("VELK_NO_PROBE_PRIOR");
     // VELK_PROBES_OWN_RAYS=1: every probe casts its own rays, none reads or adds to a cell, to tell
     // what the cells show from the rest.
