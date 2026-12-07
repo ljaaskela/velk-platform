@@ -211,24 +211,54 @@ float terrain_noise(vec2 p)
                mix(terrain_hash(i + vec2(0.0, 1.0)), terrain_hash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
+float terrain_fbm(vec2 p)
+{
+    return terrain_noise(p) * 0.55 + terrain_noise(p * 2.13 + vec2(17.3, 9.1)) * 0.30
+         + terrain_noise(p * 4.71 + vec2(5.7, 23.4)) * 0.15;
+}
+
 MaterialEval velk_eval_terrain(EvalContext ctx)
 {
     TerrainData d = VELK_LOAD_MATERIAL(TerrainData, ctx);
     vec3 n = normalize(ctx.normal);
     vec2 p = ctx.hit_pos.xz;
     float patches = terrain_noise(p / 900.0) * 0.6 + terrain_noise(p / 210.0) * 0.3 + terrain_noise(p / 40.0) * 0.1;
-    vec3 ground = mix(d.meadow.rgb, d.woodland.rgb, smoothstep(0.35, 0.65, patches));
+    float micro = terrain_fbm(p / 14.0);
+    float fine = terrain_noise(p / 2.8);
+
+    // Rich meadow vs mossy woodland floor with fine soil/humus variation.
+    vec3 meadow = d.meadow.rgb * (0.82 + 0.34 * micro) * mix(vec3(0.92, 0.96, 0.88), vec3(1.12, 1.06, 0.82), fine);
+    vec3 woodland = d.woodland.rgb * (0.70 + 0.52 * micro);
+    vec3 ground = mix(meadow, woodland, smoothstep(0.32, 0.68, patches));
+
+    // Stratified alpine cliff rock on steep slopes.
+    float strata = 0.5 + 0.5 * sin(ctx.hit_pos.y * 0.085 + patches * 7.5 + micro * 2.2);
+    vec3 rock_lo = d.rock.rgb * 0.62;
+    vec3 rock_hi = d.rock.rgb * vec3(1.18, 1.14, 1.08);
+    vec3 rock = mix(rock_lo, rock_hi, strata * 0.6 + micro * 0.4) * (0.82 + 0.32 * fine);
+
     // Up is -y.
-    float flat_amount = smoothstep(0.86, 0.95, -n.y);
+    float flat_amount = smoothstep(0.84, 0.94, -n.y + (micro - 0.5) * 0.06);
+    vec3 surface = mix(rock, ground, flat_amount);
+
+    // Up is -y, so higher ground has a smaller y. Snow clings to flatter ridges & ledges.
+    float above_line = (d.snow.a - ctx.hit_pos.y + (patches - 0.5) * 500.0 + (micro - 0.5) * 110.0) / 260.0;
+    float snow = clamp(above_line, 0.0, 1.0) * smoothstep(0.55, 0.78, -n.y);
+    vec3 snow_col = d.snow.rgb * (0.94 + 0.08 * fine);
+
+    // Procedural detail normal via finite differences (crisper on exposed cliff rock, softer on snow).
+    float eps = 1.6;
+    float h0 = terrain_fbm(p / 14.0) * 0.7 + terrain_noise(p / 3.2) * 0.3;
+    float hx = terrain_fbm((p + vec2(eps, 0.0)) / 14.0) * 0.7 + terrain_noise((p + vec2(eps, 0.0)) / 3.2) * 0.3;
+    float hz = terrain_fbm((p + vec2(0.0, eps)) / 14.0) * 0.7 + terrain_noise((p + vec2(0.0, eps)) / 3.2) * 0.3;
+    float bump = mix(mix(1.35, 0.55, flat_amount), 0.18, snow);
+    vec3 detail_n = normalize(n + vec3((h0 - hx) * bump, 0.0, (h0 - hz) * bump));
 
     MaterialEval e = velk_default_material_eval();
-    vec3 surface = mix(d.rock.rgb, ground, flat_amount);
-    // Up is -y, so higher ground has a smaller y. Snow does not hold on the steepest faces.
-    float above_line = (d.snow.a - ctx.hit_pos.y + (patches - 0.5) * 500.0) / 300.0;
-    float snow = clamp(above_line, 0.0, 1.0) * smoothstep(0.55, 0.75, -n.y);
-    e.color = vec4(mix(surface, d.snow.rgb, snow), 1.0);
-    e.normal = n;
-    e.roughness = 0.9;
+    e.color = vec4(mix(surface, snow_col, snow), 1.0);
+    e.normal = detail_n;
+    e.roughness = mix(mix(0.76, 0.92, flat_amount), 0.38, snow);
+    e.occlusion = mix(0.78 + 0.22 * micro, 1.0, snow * 0.7);
     e.lighting_mode = VELK_LIGHTING_STANDARD;
     return e;
 }
@@ -594,21 +624,47 @@ velk::vector<uint8_t> build_sky_hdr(const velk::vec3& sun)
     for (int i = 0; i < header_size; ++i) {
         bytes.push_back(static_cast<uint8_t>(header[i]));
     }
+    const auto sky_hash = [](float x, float y) -> float {
+        float h = std::sin(x * 127.1f + y * 311.7f) * 43758.5453f;
+        return h - std::floor(h);
+    };
+    const auto sky_noise = [&](float x, float y) -> float {
+        const float ix = std::floor(x), iy = std::floor(y);
+        const float fx = x - ix, fy = y - iy;
+        const float ux = fx * fx * (3.f - 2.f * fx);
+        const float uy = fy * fy * (3.f - 2.f * fy);
+        const float a = sky_hash(ix, iy);
+        const float b = sky_hash(ix + 1.f, iy);
+        const float c = sky_hash(ix, iy + 1.f);
+        const float d = sky_hash(ix + 1.f, iy + 1.f);
+        return (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy;
+    };
+    const auto cloud_fbm = [&](float x, float y) -> float {
+        float v = 0.f, amp = 0.5f;
+        for (int o = 0; o < 4; ++o) {
+            v += amp * sky_noise(x, y);
+            const float nx = x * 1.95f - y * 0.45f + 13.7f;
+            const float ny = x * 0.45f + y * 1.95f + 7.3f;
+            x = nx; y = ny;
+            amp *= 0.5f;
+        }
+        return v;
+    };
     for (int y = 0; y < kHeight; ++y) {
         const float up = std::cos((static_cast<float>(y) + 0.5f) / static_cast<float>(kHeight) * kPi);
         float rgb[3];
         if (up >= 0.f) {
-            const float t = std::pow(up, 0.45f);
-            const float horizon[3] = {1.05f, 1.10f, 1.15f};
-            const float zenith[3] = {0.22f, 0.42f, 0.95f};
+            const float t = std::pow(up, 0.35f);
+            const float horizon[3] = {0.82f, 1.12f, 1.52f};
+            const float zenith[3] = {0.14f, 0.42f, 1.30f};
             for (int k = 0; k < 3; ++k) {
                 rgb[k] = horizon[k] + (zenith[k] - horizon[k]) * t;
             }
         } else {
             // Haze fading down to dim ground, so the terrain's edge blends into the distance.
             const float t = std::min(-up / 0.5f, 1.f);
-            const float horizon[3] = {1.05f, 1.10f, 1.15f};
-            const float ground[3] = {0.22f, 0.24f, 0.18f};
+            const float horizon[3] = {0.82f, 1.12f, 1.52f};
+            const float ground[3] = {0.20f, 0.24f, 0.18f};
             for (int k = 0; k < 3; ++k) {
                 rgb[k] = horizon[k] + (ground[k] - horizon[k]) * t;
             }
@@ -616,10 +672,33 @@ velk::vector<uint8_t> build_sky_hdr(const velk::vec3& sun)
         const float across = std::sqrt(std::max(1.f - up * up, 0.f));
         for (int x = 0; x < kWidth; ++x) {
             const float turn = ((static_cast<float>(x) + 0.5f) / static_cast<float>(kWidth) - 0.5f) * 2.f * kPi;
-            const float along = std::max(across * std::cos(turn) * sun.x - up * sun.y + across * std::sin(turn) * sun.z, 0.f);
+            const float dx = across * std::cos(turn);
+            const float dz = across * std::sin(turn);
+            const float along = std::max(dx * sun.x - up * sun.y + dz * sun.z, 0.f);
             const float disc = std::clamp((along - kDiscCos) / (kDiscEdgeCos - kDiscCos), 0.f, 1.f);
-            const float light = disc * kDiscRadiance + 0.8f * std::pow(along, 900.f) + 0.12f * std::pow(along, 40.f);
-            const float pixel[3] = {rgb[0] + light, rgb[1] + light * 0.96f, rgb[2] + light * 0.88f};
+            // Warm Mie horizon glow around the sun + sun disc.
+            const float mie = 0.55f * std::pow(along, 6.f) * std::exp(-std::max(up, 0.f) * 3.0f);
+            const float light = disc * kDiscRadiance + 1.1f * std::pow(along, 600.f) + 0.18f * std::pow(along, 32.f);
+            float r = rgb[0] + light + mie * 1.25f;
+            float g = rgb[1] + light * 0.94f + mie * 0.85f;
+            float b = rgb[2] + light * 0.82f + mie * 0.35f;
+            // Soft procedural cumulus clouds projected onto a high cloud plane (up > 0.03).
+            if (up > 0.03f) {
+                const float plane = 1.6f / (up + 0.16f);
+                const float cval = cloud_fbm(dx * plane + 2.1f, dz * plane + 4.7f);
+                const float density = std::clamp((cval - 0.50f) / 0.24f, 0.f, 1.f) * std::clamp((up - 0.03f) / 0.15f, 0.f, 1.f);
+                if (density > 0.001f) {
+                    const float silver = 0.65f + 1.10f * std::pow(along, 4.f);
+                    const float cr = (1.15f + 0.95f * silver) * (1.f - 0.28f * density);
+                    const float cg = (1.20f + 0.88f * silver) * (1.f - 0.24f * density);
+                    const float cb = (1.32f + 0.72f * silver) * (1.f - 0.16f * density);
+                    const float alpha = density * 0.85f;
+                    r = r * (1.f - alpha) + cr * alpha;
+                    g = g * (1.f - alpha) + cg * alpha;
+                    b = b * (1.f - alpha) + cb * alpha;
+                }
+            }
+            const float pixel[3] = {r, g, b};
             int exponent = 0;
             const float largest = std::max({pixel[0], pixel[1], pixel[2]});
             const float scale = std::frexp(largest, &exponent) * 256.f / largest;
@@ -1083,7 +1162,10 @@ int main(int argc, char* argv[])
         auto protocol = velk::instance().resource_store().find_protocol("memory");
         if (auto* memory = interface_cast<velk::IMemoryProtocol>(protocol.get())) {
             memory->add_file("scale_sky.hdr", sky.data(), sky.size());
-            cam.set_environment(velk::ui::load_environment("env:memory://scale_sky.hdr"));
+            auto env = velk::ui::load_environment("env:memory://scale_sky.hdr");
+            env.set_fog_density(0.00008f);
+            env.set_fog_height_falloff(0.0012f);
+            cam.set_environment(env);
         }
     }
 

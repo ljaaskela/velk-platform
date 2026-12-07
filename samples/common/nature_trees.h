@@ -50,14 +50,68 @@ struct TreeData {
 };
 VELK_MATERIAL(TreeData)
 
+float tree_hash(vec2 p)
+{
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float tree_noise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(tree_hash(i), tree_hash(i + vec2(1.0, 0.0)), u.x),
+               mix(tree_hash(i + vec2(0.0, 1.0)), tree_hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
 MaterialEval velk_eval_tree(EvalContext ctx)
 {
     TreeData d = VELK_LOAD_MATERIAL(TreeData, ctx);
     MaterialEval e = velk_default_material_eval();
-    e.color = d.albedo;
-    e.normal = ctx.normal;
-    e.roughness = d.roughness_transmission.x;
-    e.transmission = d.roughness_transmission.y;
+    vec3 n = normalize(ctx.normal);
+    vec3 wp = ctx.hit_pos;
+    float trans = d.roughness_transmission.y;
+    if (trans > 0.0) {
+        // Foliage & grass: root-to-tip AO + sunlit tip tint + macro per-tree/meadow hue variation.
+        float tip = clamp(ctx.uv.x, 0.0, 1.0);
+        float macro = tree_noise(wp.xz / 240.0) * 0.6 + tree_noise(wp.xz / 45.0) * 0.4;
+        float micro = tree_noise(wp.xz / 4.5 + wp.y * 0.25);
+        vec3 base = d.albedo.rgb;
+        // Shift between cool deep green and warm olive/sunlit yellow-green across the landscape.
+        vec3 cool = base * vec3(0.78, 0.96, 1.08);
+        vec3 warm = base * vec3(1.24, 1.08, 0.68);
+        vec3 varied = mix(cool, warm, smoothstep(0.2, 0.8, macro));
+        varied *= 0.82 + 0.36 * micro;
+        vec3 col = mix(varied * 0.62, varied * vec3(1.16, 1.10, 0.78), tip);
+        e.color = vec4(col, d.albedo.a);
+        e.normal = n;
+        e.roughness = mix(d.roughness_transmission.x, max(d.roughness_transmission.x - 0.26, 0.32), tip);
+        e.occlusion = mix(0.45, 1.0, tip);
+        e.transmission = trans * mix(0.6, 1.15, tip);
+    } else {
+        // Bark: vertical fissures, crevice darkening, subtle moss tint, and raking-light normal bump.
+        float angle = atan(n.z, n.x);
+        vec2 buv = vec2(angle * 4.5 + wp.x * 0.08 + wp.z * 0.08, wp.y * 0.22);
+        float b0 = tree_noise(buv * vec2(2.2, 0.6)) * 0.6 + tree_noise(buv * vec2(7.0, 1.8)) * 0.4;
+        float bx = tree_noise((buv + vec2(0.08, 0.0)) * vec2(2.2, 0.6)) * 0.6
+                 + tree_noise((buv + vec2(0.08, 0.0)) * vec2(7.0, 1.8)) * 0.4;
+        float by = tree_noise((buv + vec2(0.0, 0.08)) * vec2(2.2, 0.6)) * 0.6
+                 + tree_noise((buv + vec2(0.0, 0.08)) * vec2(7.0, 1.8)) * 0.4;
+        float ridge = smoothstep(0.25, 0.78, b0);
+        vec3 bark = d.albedo.rgb * (0.58 + 0.62 * ridge);
+        // Subtle moss on upward-facing bark surfaces (up is -y).
+        float moss = smoothstep(0.35, 0.75, -n.y) * smoothstep(0.4, 0.75, tree_noise(wp.xz / 18.0));
+        bark = mix(bark, vec3(0.11, 0.17, 0.06), moss * 0.45);
+        vec3 t_dir = normalize(abs(n.y) < 0.9 ? cross(vec3(0.0, -1.0, 0.0), n) : vec3(1.0, 0.0, 0.0));
+        vec3 b_dir = cross(n, t_dir);
+        e.color = vec4(bark, d.albedo.a);
+        e.normal = normalize(n + (t_dir * (b0 - bx) + b_dir * (b0 - by)) * 1.4);
+        e.roughness = mix(0.94, 0.78, ridge);
+        e.occlusion = 0.68 + 0.32 * ridge;
+        e.transmission = 0.0;
+    }
     e.lighting_mode = VELK_LIGHTING_STANDARD;
     return e;
 }
