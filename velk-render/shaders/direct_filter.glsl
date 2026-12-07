@@ -431,6 +431,11 @@ void velk_direct_filter_pixel(ivec2 coord)
 #endif
     // Whether a sample the diffuse light takes is from a moving block (VELK_DIRECT_MOVING).
     bool moving = false;
+    // Depth-weighted fallback over immediate 3x3 blocks for thin silhouette/foliage pixels
+    // that match no normal/plane-alike block, preventing unshadowed-sun firefly speckles.
+    vec3 fb_diffuse = vec3(0.0);
+    vec3 fb_specular = vec3(0.0);
+    float fb_weight = 0.0;
     for (int dy = -reach; dy <= reach; ++dy) {
         // Only this frame's blocks, every other one along the row: the others hold an older
         // frame's words.
@@ -451,6 +456,13 @@ void velk_direct_filter_pixel(ivec2 coord)
             // On a surface like the pixel's.
             vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
             vec3 pq = velk_gbuffer_pos(pc.worldpos_tex_id, q, width, height);
+            if (abs(dx) <= 1 && abs(dy) <= 1) {
+                float dz = abs(length(pq) - dist);
+                float fw = 1.0 / (dz + 0.05 * dist + 0.1);
+                fb_diffuse += fw * velk_rgb9e5(velk_light.data[word]);
+                fb_specular += fw * velk_rgb9e5(velk_light.data[word + 1u]);
+                fb_weight += fw;
+            }
 #ifdef VELK_DIRECT_TRACE
             bool alike = !(dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist);
             bool alike_specular = alike && dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
@@ -622,6 +634,11 @@ void velk_direct_filter_pixel(ivec2 coord)
         diffuse = mix(before_diffuse, diffuse_sum / diffuse_weight, blend);
         highlight = mix(before_specular, specular_sum / specular_weight, highlight_blend);
         age = min(age + 1u, most);
+        estimate = true;
+    } else if (!before && fb_weight > 0.0) {
+        diffuse = fb_diffuse / fb_weight;
+        highlight = fb_specular / fb_weight;
+        age = 1u;
         estimate = true;
     }
 

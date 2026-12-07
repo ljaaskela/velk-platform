@@ -59,7 +59,7 @@ bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 eval_n, vec3 r, out
     along /= total;
     // How much of what the tent reached matched.
     match = clamp(total / max(spread, 1e-6), 0.0, 1.0);
-    sure = smoothstep(0.0, 1e-2, total);
+    sure = smoothstep(0.0, 0.12, total);
     return true;
 }
 
@@ -283,10 +283,14 @@ void main()
             vec3 back_specular;
             float back_match;
             float back_sure;
-            // The other side's stand-in is the environment.
-            vec3 back_env = env_miss_color_lod(-N, env_max_lod);
+            // The other side's stand-in uses the world-space probe cell (matching the front side),
+            // falling back to the environment only where no cell exists.
+            uint back_cell = pc.spare4 != VELK_LIGHT_NONE ? velk_cell_light_at(pc.spare4, world_pos, -N) : 0xFFFFFFFFu;
+            vec3 back_stand_in = back_cell != 0xFFFFFFFFu
+                               ? velk_probe_eval(velk_probe_read(back_cell + VELK_CELL_LIGHT), velk_cell_normal(back_cell), -N)
+                               : env_miss_color_lod(-N, env_max_lod);
             bool back_probed = velk_probe_indirect(coord, world_pos, -N, -N, reflect(-V, -N), back, back_specular, back_match, back_sure);
-            back = back_probed ? mix(back_env, back, back_sure) : back_env;
+            back = back_probed ? mix(back_stand_in, back, back_sure) : back_stand_in;
             indirect = mix(indirect, back, transmission);
         }
 
