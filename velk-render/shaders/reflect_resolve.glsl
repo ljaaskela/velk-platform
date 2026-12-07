@@ -1,4 +1,5 @@
-#define VELK_REFLECT_CUTOFF 0.3
+#define VELK_REFLECT_CUTOFF 0.6
+#define VELK_REFLECT_BVH_CUTOFF 0.3
 #define VELK_REFLECT_SHARP 0.05
 
 // The last frame's result where the place `at` (relative to the camera, or with `w` 0 a direction)
@@ -34,8 +35,8 @@ void main()
     ivec2 phase = ivec2(int(k & 1u), int(k >> 1u));
     ivec2 own_block = coord / 2;
     bool sharp = roughness < VELK_REFLECT_SHARP;
-    // This frame's samples: the own block's for a mirror, the 3 by 3 blocks' for a glossy surface.
-    int reach = sharp ? 0 : 1;
+    // This frame's samples: own block for a mirror, 3x3 blocks for glossy, 5x5 for mid-roughness.
+    int reach = sharp ? 0 : roughness >= VELK_REFLECT_BVH_CUTOFF ? 2 : 1;
     vec3 sum = vec3(0.0);
     float total = 0.0;
     vec3 lo = vec3(1e30);
@@ -51,7 +52,10 @@ void main()
             vec3 qn = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], q, 0).xyz;
             if (dot(qn, qn) < 1e-6) continue;
             vec3 qp = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], q, 0).xyz;
-            float w = pow(max(dot(normalize(qn), n), 0.0), 8.0) * exp(-abs(dot(n, qp - pos)) / (0.02 * length(pos) + 1e-3));
+            float qr = clamp(texelFetch(velk_textures[nonuniformEXT(pc.more.x)], q, 0).g, 0.04, 1.0);
+            float w = pow(max(dot(normalize(qn), n), 0.0), 8.0)
+                    * exp(-abs(dot(n, qp - pos)) / (0.02 * length(pos) + 1e-3))
+                    * exp(-abs(qr - roughness) * 6.0);
             if (w <= 1e-4) continue;
             sum += w * s.rgb;
             total += w;

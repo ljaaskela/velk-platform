@@ -798,9 +798,11 @@ void velk_probes_trace(uint lane)
 
 
 #ifdef VELK_REFLECT
-// Roughness from which a surface reflects nothing traced (the lighting's own lobe instead), and
-// below which its reflection is a mirror's.
-#define VELK_REFLECT_CUTOFF 0.3
+// Roughness from which a surface reflects nothing traced (the lighting's own lobe instead),
+// roughness above which only screen-space traces run (no BVH fallback, local probe-cell fallback
+// on miss), and roughness below which the reflection is a mirror's.
+#define VELK_REFLECT_CUTOFF 0.6
+#define VELK_REFLECT_BVH_CUTOFF 0.3
 #define VELK_REFLECT_SHARP 0.05
 
 // The depth pyramid, in its arena (velk_pyramid). Its header (instance_cull_layout.h): its level
@@ -996,10 +998,11 @@ uint velk_reflect_trace(uint lane)
     RayHit hit;
     vec3 light = vec3(0.0);
     float t = -1.0;
-    // The screen first, where it shows what the ray hits; else the BVH.
+    // The screen first, where it shows what the ray hits; below VELK_REFLECT_BVH_CUTOFF fall back
+    // to the BVH, while rougher mid-gloss surfaces fall back to the local probe cell (zero BVH cost).
     if (pc.more.y != 0xFFFFFFFFu && velk_reflect_screen(pc.more.y, pc.more.z, rr.origin, dir, width, height, light, t)) {
         did |= 64u;
-    } else if (trace_closest_hit(rr, 1e30, hit)) {
+    } else if (roughness < VELK_REFLECT_BVH_CUTOFF && trace_closest_hit(rr, 1e30, hit)) {
         vec3 at = rr.origin + dir * hit.t;
         vec3 hn = normalize(hit.normal);
         if (dot(hn, dir) > 0.0) hn = -hn;
@@ -1018,6 +1021,11 @@ uint velk_reflect_trace(uint lane)
               + metal * velk_probe_env(reflect(dir, hn), 0.5);
         // Within what half floats hold.
         t = clamp(hit.t, 1e-4, 65000.0);
+    } else if (roughness >= VELK_REFLECT_BVH_CUTOFF) {
+        uint cell = pc.more.w != 0xFFFFFFFFu ? velk_cell_light_at(pc.more.w, pos, n) : 0xFFFFFFFFu;
+        light = cell != 0xFFFFFFFFu
+              ? velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), dir)
+              : velk_probe_env(dir, roughness);
     } else {
         // As the lighting blurs the environment for a lobe; a sampled ray is one of the lobe already.
         light = velk_probe_env(dir, roughness < VELK_REFLECT_SHARP ? roughness : 0.0);

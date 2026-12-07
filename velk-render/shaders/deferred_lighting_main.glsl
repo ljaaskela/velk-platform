@@ -266,7 +266,7 @@ void main()
         // for them, fading into the rough reflection toward the roughness they stop at.
         if (pc.spare0 != VELK_LIGHT_NONE) {
             vec4 traced = texelFetch(velk_textures[nonuniformEXT(pc.spare0)], coord, 0);
-            if (traced.a > 0.0) env_specular = mix(env_specular, traced.rgb, 1.0 - smoothstep(0.21, 0.3, roughness));
+            if (traced.a > 0.0) env_specular = mix(env_specular, traced.rgb, 1.0 - smoothstep(0.45, 0.6, roughness));
         }
         // Analytical GGX split-sum DFG + multi-scattering + specular occlusion; a shading normal
         // turned past grazing fades its reflection out.
