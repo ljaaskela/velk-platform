@@ -244,7 +244,7 @@ void main()
     float variance = 0.25 * (dot(dndx, dndx) + dot(dndy, dndy));
     float roughness = sqrt(clamp(e.roughness * e.roughness + min(2.0 * variance, 0.18), 0.0, 1.0));
 
-    imageStore(gStorageImages[nonuniformEXT(RESOLVE_ALBEDO)], coord, e.color);
+    imageStore(gStorageImages[nonuniformEXT(RESOLVE_ALBEDO)], coord, vec4(e.color.rgb, clamp(e.occlusion, 0.0, 1.0)));
     imageStore(gStorageImagesF16[nonuniformEXT(RESOLVE_NORMAL)], coord, vec4(N, lod_error));
     imageStore(gStorageImagesF32[nonuniformEXT(RESOLVE_POSITION)], coord, vec4(rel, tri_size));
     imageStore(gStorageImages[nonuniformEXT(RESOLVE_MATERIAL)], coord,

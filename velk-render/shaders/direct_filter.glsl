@@ -150,14 +150,12 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
             diffuse_squares += w * d * d;
             moving = moving || (w > 0.0 && (flags & VELK_DIRECT_MOVING) != 0u);
         }
-        if (fallback || (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
-                         && abs(velk_direct_block_f0(flags) - f0) < 0.05)) {
-            vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
-            specular_sum += w * s;
-            specular_weight += w;
-            specular_count += 1.0;
-            specular_squares += w * s * s;
-        }
+        // Demodulated specular visibility is smooth across normal-map bumps (velk_direct_alike).
+        vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
+        specular_sum += w * s;
+        specular_weight += w;
+        specular_count += 1.0;
+        specular_squares += w * s * s;
         ++taken;
     }
     return taken;
@@ -472,14 +470,11 @@ void velk_direct_filter_pixel(ivec2 coord)
             diffuse_count += 1.0;
             diffuse_squares += wd * d * d;
             moving = moving || (w > 0.0 && (flags & VELK_DIRECT_MOVING) != 0u);
-            if (dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
-                && abs(velk_direct_block_f0(flags) - f0) < 0.05) {
-                vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
-                specular_sum += w * s;
-                specular_weight += w;
-                specular_count += 1.0;
-                specular_squares += w * s * s;
-            }
+            vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);
+            specular_sum += w * s;
+            specular_weight += w;
+            specular_count += 1.0;
+            specular_squares += w * s * s;
         }
     }
 #ifdef VELK_DIRECT_SIZED

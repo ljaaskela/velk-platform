@@ -17,7 +17,7 @@ namespace velk {
  */
 enum class GBufferAttachment : uint32_t
 {
-    Albedo         = 0, ///< RGBA8      rgb = surface albedo, a = alpha.
+    Albedo         = 0, ///< RGBA8      rgb = surface albedo, a = material occlusion (glTF occlusionTexture, 1 = unoccluded).
     Normal         = 1, ///< RGBA16F    xyz = world-space normal, w = how far the surface may be from the full mesh, in world units.
     WorldPos       = 2, ///< RGBA32F    xyz = position relative to the camera, w = the longest edge of its
                         ///  triangle as drawn, in world units, which light pieces are chosen by. Full float because

@@ -96,10 +96,12 @@ void main()
             if (cell != 0xFFFFFFFFu) indirect = velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), N);
         }
 #endif
+        indirect *= velk_gtao_multi_bounce(clamp(e.occlusion, 0.0, 1.0), e.color.rgb);
         // A thin sheet passing light through: that share of its diffuse light from its other side.
         if (transmission > 0.0) indirect = mix(indirect, env_miss_color_lod(-N, env_max_lod), transmission);
         // As the deferred lighting's: analytical GGX split-sum DFG + multi-scattering.
-        vec3 F_env = velk_env_brdf(F0, F90, roughness, NdotV) * smoothstep(-0.2, 0.0, dot(N, V));
+        float spec_occ = velk_specular_occlusion(NdotV, clamp(e.occlusion, 0.0, 1.0), roughness);
+        vec3 F_env = velk_env_brdf(F0, F90, roughness, NdotV) * spec_occ * smoothstep(-0.2, 0.0, dot(N, V));
         color = e.color.rgb * (1.0 - metallic) * (direct + indirect + area_irr) + highlights + F_env * env_specular
               + area_spec;
     }

@@ -243,11 +243,15 @@ void main()
             velk_light_slots_at(p, slots);
             float weights[VELK_LIGHT_SLOTS];
             float total = 0.0;
+            vec3 unshadowed_diff = vec3(0.0);
+            vec3 unshadowed_spec = vec3(0.0);
             for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
                 weights[k] = 0.0;
                 if (slots[k] == VELK_LIGHT_NONE) continue;
                 vec3 d = vec3(0.0), s = vec3(0.0), area_d = vec3(0.0), area_s = vec3(0.0);
                 velk_surface_light(slots[k], 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
+                unshadowed_diff += d + area_d;
+                unshadowed_spec += s + area_s;
                 weights[k] = dot(d + s + area_d + area_s, vec3(0.2126, 0.7152, 0.0722));
                 total += weights[k];
             }
@@ -350,6 +354,21 @@ void main()
                     specular_out += (s + area_s) / chances[c];
                 }
             }
+            // Demodulate by unshadowed radiance so direct_filter smooths shadow visibility
+            // rather than blurring per-pixel normal-map NdotL and GGX highlights.
+            vec3 diff_ratio = vec3(0.0);
+            if (any(greaterThan(unshadowed_diff, vec3(1e-6)))) {
+                diff_ratio = mix(vec3(0.0), clamp(diffuse_out / max(unshadowed_diff, vec3(1e-6)), vec3(0.0), vec3(4.0)),
+                                 greaterThan(unshadowed_diff, vec3(1e-6)));
+            }
+            vec3 spec_ratio = diff_ratio;
+            if (dot(unshadowed_spec, vec3(0.2126, 0.7152, 0.0722)) > 1e-4) {
+                spec_ratio = mix(diff_ratio, clamp(specular_out / max(unshadowed_spec, vec3(1e-6)), vec3(0.0), vec3(4.0)),
+                                 greaterThan(unshadowed_spec, vec3(1e-6)));
+            }
+            diffuse_out = diff_ratio;
+            specular_out = spec_ratio;
+
             // A lit surface is a sample: what its lights bring it, nothing when all were blocked or
             // no light reaches it. Only sky and unlit surfaces are not.
             // Its rays met instances a motion function moves (the replay's are not kept).

@@ -168,30 +168,31 @@ void main()
         area_irr = vec3(0.0);
         area_spec = vec3(0.0);
 #else
-        // The pixel's diffuse light and highlight as the filter found them; with no estimate,
-        // its lights unshadowed.
-        bool direct_estimate = false;
+        // Evaluate exact per-pixel unshadowed direct lighting so normal-map NdotL and GGX
+        // highlights stay full-resolution, then modulate by the filtered shadow visibility ratios.
+        uint no_lights[VELK_LIGHT_SLOTS];
+        float no_through[VELK_LIGHT_SLOTS];
+        for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
+            no_lights[k] = VELK_LIGHT_NONE;
+            no_through[k] = 0.0;
+        }
+        velk_surface_lights(false, no_lights, no_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
+                            highlights, area_irr, area_spec);
         if (pc.mode != 0u) {
             uint at = pc.mode - 1u + (uint(coord.y) * pc.width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
-            direct_estimate = velk_direct_estimated(velk_light.data[at + 3u]);
-            direct = velk_rgb9e5(velk_light.data[at]);
-            highlights = velk_rgb9e5(velk_light.data[at + 1u]);
-            area_irr = vec3(0.0);
-            area_spec = vec3(0.0);
-        }
-        if (!direct_estimate) {
-            uint no_lights[VELK_LIGHT_SLOTS];
-            float no_through[VELK_LIGHT_SLOTS];
-            for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
-                no_lights[k] = VELK_LIGHT_NONE;
-                no_through[k] = 0.0;
+            if (velk_direct_estimated(velk_light.data[at + 3u])) {
+                vec3 diff_vis = velk_rgb9e5(velk_light.data[at]);
+                vec3 spec_vis = velk_rgb9e5(velk_light.data[at + 1u]);
+                direct = (direct + area_irr) * diff_vis;
+                highlights *= spec_vis;
+                area_spec *= spec_vis;
+                area_irr = vec3(0.0);
             }
-            velk_surface_lights(false, no_lights, no_through, world_pos, N, V, F0, F90, roughness, stand_in, transmission, direct,
-                                highlights, area_irr, area_spec);
         }
 #endif
 
-        // Short-range GTAO + bent normal (deferred.gtao, pc.spare5; VELK_LIGHT_NONE when off).
+        // Short-range GTAO + bent normal (deferred.gtao, pc.spare5; VELK_LIGHT_NONE when off),
+        // combined with per-material baked occlusion (Albedo.a).
         float gtao_ao = 1.0;
         vec3 bent_n = N;
         if (pc.spare5 != VELK_LIGHT_NONE) {
@@ -200,6 +201,7 @@ void main()
             vec3 bn = gtao.rgb * 2.0 - 1.0;
             if (dot(bn, bn) > 1e-4) bent_n = normalize(bn);
         }
+        float ao = gtao_ao * albedo.a;
 
         // Env lighting: single-sample approximation. Diffuse reads along bent_n with a deep LOD
         // so it reads roughly the irradiance average; specular reads the mirror reflection
@@ -257,7 +259,7 @@ void main()
 #endif
         }
 #endif
-        indirect *= velk_gtao_multi_bounce(gtao_ao, albedo.rgb);
+        indirect *= velk_gtao_multi_bounce(ao, albedo.rgb);
 #ifndef VELK_LIGHTING_SKIP_PROBE_REFLECTIONS
         if (probed) env_specular = mix(env_specular, probe_specular, clamp(match * 4.0, 0.0, 1.0));
 #endif
@@ -270,7 +272,7 @@ void main()
         }
         // Analytical GGX split-sum DFG + multi-scattering + specular occlusion; a shading normal
         // turned past grazing fades its reflection out.
-        float spec_occ = velk_specular_occlusion(NdotV, gtao_ao, roughness);
+        float spec_occ = velk_specular_occlusion(NdotV, ao, roughness);
         vec3 F_env = velk_env_brdf(F0, F90, roughness, NdotV) * spec_occ * smoothstep(-0.2, 0.0, dot(N, V));
 
         // A thin sheet passing light through: that share of its diffuse light from its other side.
@@ -300,7 +302,7 @@ void main()
 #elif defined(VELK_LIGHTING_TERM_REFLECT)
         color = highlights + F_env * env_specular + area_spec;
 #elif defined(VELK_LIGHTING_TERM_AO)
-        color = vec3(gtao_ao);
+        color = vec3(ao);
 #endif
 
 #ifdef VELK_PROBE_READS
@@ -316,5 +318,5 @@ void main()
 #endif
     }
 
-    imageStore(gStorageImagesF16[nonuniformEXT(pc.output_image_id)], coord, vec4(color + emissive, albedo.a));
+    imageStore(gStorageImagesF16[nonuniformEXT(pc.output_image_id)], coord, vec4(color + emissive, 1.0));
 }
