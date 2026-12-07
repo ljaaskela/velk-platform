@@ -172,7 +172,17 @@ vec4 velk_ray_vec4(uint at)
 // the ray's t.
 Ray velk_instance_ray(Ray ray, ElementInstance inst, bool mesh, out float scale)
 {
-    mat3 to_local = inverse(mat3(inst.world_matrix));
+    mat3 m = mat3(inst.world_matrix);
+    vec3 c0 = m[0];
+    vec3 c1 = m[1];
+    vec3 c2 = m[2];
+    float l0 = dot(c0, c0);
+    float l1 = dot(c1, c1);
+    float l2 = dot(c2, c2);
+    float shear = abs(dot(c0, c1)) + abs(dot(c0, c2)) + abs(dot(c1, c2));
+    mat3 to_local = shear <= 1e-4 * (l0 + l1 + l2)
+        ? transpose(mat3(c0 / max(l0, 1e-30), c1 / max(l1, 1e-30), c2 / max(l2, 1e-30)))
+        : inverse(m);
     Ray local;
     local.origin = to_local * (ray.origin + (VELK_GLOBALS.cam_pos.xyz - inst.world_matrix[3].xyz));
     local.dir = to_local * ray.dir;
