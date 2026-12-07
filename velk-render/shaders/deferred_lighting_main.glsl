@@ -17,7 +17,7 @@
 // be trusted over what stands in for it, 0 to 1: one probe that matched far off, which the tent
 // gives little weight, still makes all of `light`, and as it falls out of the tent `light` has to
 // give way to the stand-in smoothly. False where none of them has a surface like it.
-bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 r, out vec3 light, out vec3 along, out float match,
+bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 eval_n, vec3 r, out vec3 light, out vec3 along, out float match,
                          out float sure)
 {
     light = vec3(0.0);
@@ -50,7 +50,7 @@ bool velk_probe_indirect(ivec2 coord, vec3 pos, vec3 n, vec3 r, out vec3 light, 
         float plane = exp(-abs(dot(pn, pos - ppos)) / (0.02 * length(pos) + 1e-3));
         float weight = tent * facing * plane + 1e-6 * tent;
         VelkProbeLight probe = velk_probe_read(w);
-        light += weight * velk_probe_eval(probe, pn, n);
+        light += weight * velk_probe_eval(probe, pn, eval_n);
         along += weight * velk_probe_eval(probe, pn, r);
         total += weight;
     }
@@ -191,7 +191,17 @@ void main()
         }
 #endif
 
-        // Env lighting: single-sample approximation. Diffuse reads along N with a deep LOD
+        // Short-range GTAO + bent normal (deferred.gtao, pc.spare5; VELK_LIGHT_NONE when off).
+        float gtao_ao = 1.0;
+        vec3 bent_n = N;
+        if (pc.spare5 != VELK_LIGHT_NONE) {
+            vec4 gtao = texelFetch(velk_textures[nonuniformEXT(pc.spare5)], coord, 0);
+            gtao_ao = gtao.a;
+            vec3 bn = gtao.rgb * 2.0 - 1.0;
+            if (dot(bn, bn) > 1e-4) bent_n = normalize(bn);
+        }
+
+        // Env lighting: single-sample approximation. Diffuse reads along bent_n with a deep LOD
         // so it reads roughly the irradiance average; specular reads the mirror reflection
         // with LOD scaled by roughness as a cheap GGX-prefilter stand-in.
 #ifdef VELK_LIGHTING_SKIP_ENV
@@ -200,7 +210,7 @@ void main()
         vec3 env_specular = vec3(0.0);
 #else
         float env_max_lod = float(textureQueryLevels(velk_textures[nonuniformEXT(pc.env_texture_id)])) - 1.0;
-        vec3 env_diffuse = env_miss_color_lod(N, env_max_lod);
+        vec3 env_diffuse = env_miss_color_lod(bent_n, env_max_lod);
         vec3 env_specular = env_miss_color_lod(reflect(-V, N), roughness * env_max_lod);
 #endif
 
@@ -209,6 +219,9 @@ void main()
         // environment where there is none. The same probes seen along the reflection stand in for
         // a rough reflection, shadowed as the environment is not, as far as they matched the
         // surface.
+#ifdef VELK_LIGHTING_SKIP_INDIRECT
+        vec3 indirect = vec3(0.0);
+#else
         vec3 indirect;
         vec3 probe_specular;
         float match;
@@ -220,7 +233,7 @@ void main()
         sure = 0.0;
         bool probed = false;
 #else
-        bool probed = velk_probe_indirect(coord, world_pos, N, reflect(-V, N), indirect, probe_specular, match, sure);
+        bool probed = velk_probe_indirect(coord, world_pos, N, bent_n, reflect(-V, N), indirect, probe_specular, match, sure);
 #endif
 #ifdef VELK_NO_INDIRECT_STAND_IN
         if (!probed) indirect = env_diffuse;
@@ -231,7 +244,7 @@ void main()
         if (!probed || sure < 1.0) {
             uint cell = pc.spare4 != VELK_LIGHT_NONE ? velk_cell_light_at(pc.spare4, world_pos, N) : 0xFFFFFFFFu;
             vec3 stand_in_light = cell != 0xFFFFFFFFu
-                                ? velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), N)
+                                ? velk_probe_eval(velk_probe_read(cell + VELK_CELL_LIGHT), velk_cell_normal(cell), bent_n)
                                 : env_diffuse;
             indirect = probed ? mix(stand_in_light, indirect, sure) : stand_in_light;
 #ifdef VELK_DIRECT_RAY_COUNTS
@@ -244,21 +257,24 @@ void main()
 #endif
         }
 #endif
+        indirect *= velk_gtao_multi_bounce(gtao_ao, albedo.rgb);
+#ifndef VELK_LIGHTING_SKIP_PROBE_REFLECTIONS
         if (probed) env_specular = mix(env_specular, probe_specular, clamp(match * 4.0, 0.0, 1.0));
+#endif
+#endif
         // Traced reflections (reflect_resolve_src, pc.spare0) where the surface is smooth enough
         // for them, fading into the rough reflection toward the roughness they stop at.
         if (pc.spare0 != VELK_LIGHT_NONE) {
             vec4 traced = texelFetch(velk_textures[nonuniformEXT(pc.spare0)], coord, 0);
             if (traced.a > 0.0) env_specular = mix(env_specular, traced.rgb, 1.0 - smoothstep(0.21, 0.3, roughness));
         }
-        // A shading normal turned from the camera (a sheet's normal bent off its plane, or a normal
-        // map at a silhouette) shows no reflection: past grazing, the environment's fades out as
-        // it turns further away, rather than staying at its grazing strength. A normal facing the
-        // camera at all keeps all of it.
-        vec3 F_env = fresnel_schlick_roughness(NdotV, F0, F90, roughness) * smoothstep(-0.2, 0.0, dot(N, V));
+        // Analytical GGX split-sum DFG + multi-scattering + specular occlusion; a shading normal
+        // turned past grazing fades its reflection out.
+        float spec_occ = velk_specular_occlusion(NdotV, gtao_ao, roughness);
+        vec3 F_env = velk_env_brdf(F0, F90, roughness, NdotV) * spec_occ * smoothstep(-0.2, 0.0, dot(N, V));
 
         // A thin sheet passing light through: that share of its diffuse light from its other side.
-#ifdef VELK_LIGHTING_SKIP_TRANSMISSION
+#if defined(VELK_LIGHTING_SKIP_TRANSMISSION) || defined(VELK_LIGHTING_SKIP_INDIRECT)
         if (false) {
 #else
         if (transmission > 0.0) {
@@ -269,7 +285,7 @@ void main()
             float back_sure;
             // The other side's stand-in is the environment.
             vec3 back_env = env_miss_color_lod(-N, env_max_lod);
-            bool back_probed = velk_probe_indirect(coord, world_pos, -N, reflect(-V, -N), back, back_specular, back_match, back_sure);
+            bool back_probed = velk_probe_indirect(coord, world_pos, -N, -N, reflect(-V, -N), back, back_specular, back_match, back_sure);
             back = back_probed ? mix(back_env, back, back_sure) : back_env;
             indirect = mix(indirect, back, transmission);
         }
@@ -283,6 +299,8 @@ void main()
         color = albedo.rgb * (1.0 - metallic) * indirect;
 #elif defined(VELK_LIGHTING_TERM_REFLECT)
         color = highlights + F_env * env_specular + area_spec;
+#elif defined(VELK_LIGHTING_TERM_AO)
+        color = vec3(gtao_ao);
 #endif
 
 #ifdef VELK_PROBE_READS

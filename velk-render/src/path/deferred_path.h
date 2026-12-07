@@ -176,6 +176,11 @@ public:
         vec3 reflect_cam{};
         /// The reflections' trace, then their resolve.
         IRenderPass::Ptr reflect_pass;
+        /// Short-range GTAO + bent normals (gtao.glsl -> gtao_blur.glsl): RGBA8 (.xyz bent normal, .w ao).
+        IRenderTarget::Ptr gtao_raw;
+        IRenderTarget::Ptr gtao_out;
+        uvec2 gtao_size{};
+        IRenderPass::Ptr gtao_pass;
         IRenderPass::Ptr visibility_debug_pass;
         IRenderPass::Ptr chooser_frustum_pass;
         IRenderPass::Ptr partition_bounds_pass;
@@ -323,6 +328,8 @@ private:
     /// Traces and resolves reflections of smooth surfaces (light_probes_main_src with
     /// VELK_REFLECT, reflect_resolve_src), after the probes and before the lighting.
     void emit_reflection_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
+    /// Short-range horizon-based GTAO + bent normals and 3x3 bilateral blur, before the lighting.
+    void emit_gtao_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// The direct light (DirectLight), with what it reads of the path's, before the lighting.
     void emit_direct_rays_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph);
     /// Replaces the final image with the visibility buffer as flat colours.

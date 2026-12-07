@@ -50,3 +50,37 @@ vec3 fresnel_schlick_roughness(float cos_theta, vec3 F0, float F90, float roughn
     vec3 grazing = max(vec3((1.0 - roughness) * F90), F0);
     return F0 + (grazing - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
+
+// Analytical GGX split-sum DFG (Lazarov 2013 / Karis 2014) with Fdez-Aguera
+// multi-scattering energy compensation. Replaces bare fresnel_schlick_roughness
+// for IBL specular so rough surfaces don't pick up a milky grazing sheen and
+// rough metals retain their energy.
+vec3 velk_env_brdf(vec3 F0, float F90, float roughness, float NdotV)
+{
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    vec2 dfg = max(vec2(-1.04, 1.04) * a004 + r.zw, vec2(0.0));
+    vec3 fss_ess = F0 * dfg.x + vec3(F90) * dfg.y;
+    float ems = clamp(1.0 - (dfg.x + dfg.y), 0.0, 1.0);
+    vec3 f_avg = F0 + (vec3(F90) - F0) / 21.0;
+    vec3 fms_ems = fss_ess * f_avg * ems / max(vec3(1.0) - f_avg * ems, vec3(1e-4));
+    return fss_ess + fms_ems;
+}
+
+// Jimenez (2016) multi-bounce ambient occlusion fit: keeps tight crevices
+// tinted by surface albedo instead of collapsing to muddy black.
+vec3 velk_gtao_multi_bounce(float ao, vec3 albedo)
+{
+    vec3 a = 2.0404 * albedo - 0.3324;
+    vec3 b = -4.7951 * albedo + 0.6417;
+    vec3 c = 2.7552 * albedo + 0.6903;
+    return max(vec3(ao), ((ao * a + b) * ao + c) * ao);
+}
+
+// Lagarde (2014) specular occlusion from ambient occlusion, view angle, and roughness.
+float velk_specular_occlusion(float NdotV, float ao, float roughness)
+{
+    return clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+}

@@ -352,12 +352,15 @@ IGpuPipeline::Ptr DeferredPath::ensure_pipeline(FrameContext& ctx, bool with_are
     if (term_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_TERM_DIRECT\n"));
     if (term_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_TERM_INDIRECT\n"));
     if (term_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_TERM_REFLECT\n"));
+    if (term_tag == 4ull) head.append(string_view("#define VELK_LIGHTING_TERM_AO\n"));
     // VELK_LIGHTING_SKIP: that part of the lighting left out, to tell what it costs.
     const uint64_t skip_tag = switches_.lighting_skip;
     if (skip_tag == 1ull) head.append(string_view("#define VELK_LIGHTING_SKIP_PROBES\n"));
     if (skip_tag == 2ull) head.append(string_view("#define VELK_LIGHTING_SKIP_TRANSMISSION\n"));
     if (skip_tag == 3ull) head.append(string_view("#define VELK_LIGHTING_SKIP_DIRECT\n"));
+    if (skip_tag == 4ull) head.append(string_view("#define VELK_LIGHTING_SKIP_INDIRECT\n"));
     if (skip_tag == 5ull) head.append(string_view("#define VELK_LIGHTING_SKIP_ENV\n"));
+    if (skip_tag == 6ull) head.append(string_view("#define VELK_LIGHTING_SKIP_PROBE_REFLECTIONS\n"));
     if (head.empty()) return compose_deferred_compute_pipeline(ctx, deferred_lighting_main_src, 0ull, with_area_lights, 5u);
     const uint64_t tag = (reads ? 0x4c52'4541'4400'0001ULL : 0ull) ^ (no_stand_in ? 0x4e53'5449'4e00'0001ULL : 0ull)
                        ^ (term_tag << 40) ^ (skip_tag << 44) ^ (counts ? 0x4452'4159'0000'0001ULL : 0ull);
@@ -989,6 +992,7 @@ void DeferredPath::build_passes(IViewEntry& entry,
         emit_light_probes_pass(vs, render_view, ctx, graph);
         emit_reflection_pass(vs, render_view, ctx, graph);
         emit_direct_rays_pass(vs, render_view, ctx, graph);
+        emit_gtao_pass(vs, render_view, ctx, graph);
         emit_lighting_pass(entry, vs, render_view, color_target, ctx,
                            static_cast<int>(vs.gbuffer_size.x),
                            static_cast<int>(vs.gbuffer_size.y), graph);
@@ -1338,11 +1342,12 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
     const bool reads = vs.probe_reads.valid();
     // VELK_NO_PROBE_PRIOR=1: omit screen history on a cache miss and when seeding young cells.
     const bool no_prior = switches_.no_probe_prior;
+    const bool single_update = switches_.probe_single_update;
     const bool prior_counts = switches_.probe_prior_counts;
     const bool counting = switches_.probe_counts;
     uint64_t key = 0xcbf29ce484222325ULL ^ 0x4c50'524f'4245'0003ULL ^ (reads ? 0x5052'5244'0000'0001ULL : 0ull)
                  ^ (no_prior ? 0x4e50'5249'0000'0001ULL : 0ull) ^ (prior_counts ? 0x5043'4e54'0000'0001ULL : 0ull)
-                 ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull);
+                 ^ (counting ? 0x5043'4f55'4e54'0001ULL : 0ull) ^ (single_update ? 0x5053'494e'474c'4501ULL : 0ull);
     for (auto id : ctx.snippets->frame_intersects()) key = (key ^ static_cast<uint64_t>(id)) * kFnvPrime;
     key |= 0x2000000000000000ULL;
     auto pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{key, PixelFormat::RGBA8, DepthFormat::None, 0});
@@ -1350,6 +1355,7 @@ void DeferredPath::emit_light_probes_pass(ViewState& vs, const RenderView& rende
         string main_src;
         if (reads) main_src += "#define VELK_PROBE_READS\n";
         if (no_prior) main_src += "#define VELK_NO_PROBE_PRIOR\n";
+        if (single_update) main_src += "#define VELK_PROBE_SINGLE_UPDATE\n";
         if (prior_counts) main_src += "#define VELK_PROBE_PRIOR_COUNTS\n";
         if (counting) main_src += "#define VELK_PROBE_COUNTING\n";
         main_src += light_probes_main_src;
@@ -1622,6 +1628,96 @@ void DeferredPath::emit_reflection_pass(ViewState& vs, const RenderView& render_
     });
 }
 
+void DeferredPath::emit_gtao_pass(ViewState& vs, const RenderView& render_view, FrameContext& ctx, IRenderGraph& graph)
+{
+    if (switches_.no_gtao || !vs.gbuffer || vs.gbuffer_size.x == 0 || vs.gbuffer_size.y == 0) return;
+    const uint32_t width = vs.gbuffer_size.x;
+    const uint32_t height = vs.gbuffer_size.y;
+    if (!vs.gtao_raw || !vs.gtao_out || vs.gtao_size != vs.gbuffer_size) {
+        TextureDesc td{};
+        td.width = static_cast<int>(width);
+        td.height = static_cast<int>(height);
+        td.format = PixelFormat::RGBA8;
+        td.usage = TextureUsage::Storage;
+        td.sampler.wrap_s = SamplerAddressMode::ClampToEdge;
+        td.sampler.wrap_t = SamplerAddressMode::ClampToEdge;
+        td.sampler.mag_filter = SamplerFilter::Nearest;
+        td.sampler.min_filter = SamplerFilter::Nearest;
+        td.sampler.mipmap_mode = SamplerMipmapMode::Nearest;
+        vs.gtao_raw = graph.resources().create_render_texture(td);
+        vs.gtao_out = graph.resources().create_render_texture(td);
+        vs.gtao_size = vs.gbuffer_size;
+    }
+    if (!vs.gtao_raw || !vs.gtao_out) return;
+
+    constexpr uint64_t kGtaoKey = 0x4754'414f'5452'0001ULL;
+    auto gtao_pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{kGtaoKey, PixelFormat::RGBA8, DepthFormat::None, 0});
+    if (!gtao_pipeline) {
+        string src;
+        src += rt_compute_prelude_src;
+        src += gtao_src;
+        gtao_pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(src), kGtaoKey);
+    }
+    if (!gtao_pipeline) return;
+
+    constexpr uint64_t kGtaoBlurKey = 0x4754'414f'424c'0001ULL;
+    auto blur_pipeline = ctx.render_ctx->pipelines().find(PipelineCacheKey{kGtaoBlurKey, PixelFormat::RGBA8, DepthFormat::None, 0});
+    if (!blur_pipeline) {
+        string src;
+        src += rt_compute_prelude_src;
+        src += gtao_blur_src;
+        blur_pipeline = ctx.render_ctx->pipelines().compile_compute(string_view(src), kGtaoBlurKey);
+    }
+    if (!blur_pipeline) return;
+
+    const auto handle = [](const IRenderTarget::Ptr& t) { return static_cast<uint32_t>(t->get_gpu_handle(GpuResourceKey::Default)); };
+    RtPushC pc{};
+    pc.globals_base = render_view.view_globals_base;
+    pc.extras[0] = handle(vs.gtao_raw);
+    pc.extras[1] = width | (height << 16u);
+    pc.extras[2] = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::WorldPos));
+    pc.extras[3] = vs.gbuffer->attachment(static_cast<uint32_t>(GBufferAttachment::Normal));
+    pc.more[0] = handle(vs.gtao_out);
+
+    bool dirty = true;
+    emit_cached_view_pass(vs.gtao_pass, dirty,
+                          view_pass_name(vs.instance_cull.chosen_by_other, "deferred.gtao", "other:deferred.gtao"),
+                          graph, [&](CachedPassRecording& rec) {
+        auto cmd = ctx.backend->create_command_buffer();
+        if (!cmd) return;
+        DispatchCall trace_dc{};
+        trace_dc.pipeline = gtao_pipeline.get();
+        trace_dc.groups_x = (width + 7u) / 8u;
+        trace_dc.groups_y = (height + 7u) / 8u;
+        trace_dc.groups_z = 1;
+        trace_dc.root_constants_size = sizeof(pc);
+        std::memcpy(trace_dc.root_constants, &pc, sizeof(pc));
+
+        DispatchCall blur_dc{};
+        blur_dc.pipeline = blur_pipeline.get();
+        blur_dc.groups_x = (width + 7u) / 8u;
+        blur_dc.groups_y = (height + 7u) / 8u;
+        blur_dc.groups_z = 1;
+        blur_dc.root_constants_size = sizeof(pc);
+        std::memcpy(blur_dc.root_constants, &pc, sizeof(pc));
+
+        cmd->begin_recording();
+        cmd->push_label("DeferredPath: gtao");
+        cmd->record_dispatch(trace_dc);
+        cmd->record_barrier(GpuWork::Compute, GpuWork::Compute);
+        cmd->record_dispatch(blur_dc);
+        cmd->pop_label();
+        cmd->end_recording();
+        rec.cmd = std::move(cmd);
+        rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
+        rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.gtao_raw));
+        rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.gtao_out));
+        rec.held.push_back(gtao_pipeline);
+        rec.held.push_back(blur_pipeline);
+        rec.declare(GpuWork::Compute, {{GpuWork::Compute | GpuWork::Graphics, GpuWork::Compute}});
+    });
+}
+
 void DeferredPath::ensure_deferred_output(ViewState& vs, int w, int h, IRenderGraph& graph)
 {
     // Persistent: the same Ptr across frames, so that bindless ids recorded in cached passes
@@ -1745,6 +1841,8 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
     pc.spare3 = vs.probe_reads.valid() ? probe_counts_word(vs) : kLightNone;
     pc.spare4 = vs.probe_cells.valid() ? static_cast<uint32_t>(vs.probe_cells.offset() / sizeof(uint32_t)) : kLightNone;
     pc.spare2 = vs.direct.ray_counts_word(ctx.present_counter);
+    IRenderTarget::Ptr gtao = (!switches_.no_gtao && vs.gtao_out && vs.gtao_size == vs.gbuffer_size) ? vs.gtao_out : IRenderTarget::Ptr{};
+    pc.spare5 = gtao ? static_cast<uint32_t>(gtao->get_gpu_handle(GpuResourceKey::Default)) : kLightNone;
     // What it reads swaps each frame (above), so it is recorded every frame.
     vs.lighting_dirty = true;
 
@@ -1780,6 +1878,7 @@ void DeferredPath::emit_lighting_pass(IViewEntry& /*entry*/, ViewState& vs,
                         {{GpuWork::Compute | GpuWork::Graphics | GpuWork::Transfer, GpuWork::Compute | GpuWork::Transfer}});
             rec.reads.push_back(interface_pointer_cast<IGpuResource>(vs.gbuffer));
             if (reflections) rec.reads.push_back(interface_pointer_cast<IGpuResource>(reflections));
+            if (gtao) rec.reads.push_back(interface_pointer_cast<IGpuResource>(gtao));
             rec.writes.push_back(interface_pointer_cast<IGpuResource>(vs.deferred_output));
             if (color_target) {
                 rec.writes.push_back(interface_pointer_cast<IGpuResource>(color_target));

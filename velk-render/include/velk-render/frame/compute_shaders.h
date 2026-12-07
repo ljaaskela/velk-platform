@@ -48,6 +48,13 @@ namespace velk {
 #include <velk-render/glsl/visibility_resolve_main.inc>
 inline constexpr string_view visibility_resolve_main_src = VELK_VISIBILITY_RESOLVE_MAIN_GLSL;
 
+/// Short-range horizon-based GTAO + bent normals (complements 16x16 screen probes) and its 3x3
+/// bilateral filter. Both run on rt_compute_prelude_src with RtPushC.
+#include <velk-render/glsl/gtao.inc>
+inline constexpr string_view gtao_src = VELK_GTAO_GLSL;
+#include <velk-render/glsl/gtao_blur.inc>
+inline constexpr string_view gtao_blur_src = VELK_GTAO_BLUR_GLSL;
+
 /// Draws the edges of the view of the camera that chooses what a view draws (ICamera::choose_as)
 /// over that view's image: its four sides out to `reach` world units, and the rectangle
 /// there. A thread per point along an edge, kChooserEdgeSteps of them per edge, 8 edges.

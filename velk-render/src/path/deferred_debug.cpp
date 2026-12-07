@@ -91,27 +91,31 @@ DeferredSwitches DeferredPath::read_switches()
     // VELK_MESH_TRACE=1: each frame the visibility pass is recorded again, its draws traced as they
     // are (draw_call_emit.h), and meshes whose ray data came are logged.
     s.mesh_trace = env_on("VELK_MESH_TRACE");
-    // VELK_LIGHTING_TERM=direct, indirect or reflect: that term of the lighting alone.
+    // VELK_LIGHTING_TERM=direct, indirect, reflect or ao: that term of the lighting alone.
     if (const char* term = std::getenv("VELK_LIGHTING_TERM")) {
-        s.lighting_term = term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : 0ull;
+        s.lighting_term = term[0] == 'd' ? 1ull : term[0] == 'i' ? 2ull : term[0] == 'r' ? 3ull : term[0] == 'a' ? 4ull : 0ull;
     }
-    // VELK_LIGHTING_SKIP=probes, transmission, direct or env: that part of the lighting left out,
-    // to tell what it costs.
+    // VELK_LIGHTING_SKIP omits a contribution from opaque shading for diagnosis.
     if (const char* skip = std::getenv("VELK_LIGHTING_SKIP")) {
         const string_view name(skip, std::strlen(skip));
         s.lighting_skip = name == string_view("probes")         ? 1ull
                         : name == string_view("transmission") ? 2ull
                         : name == string_view("direct")       ? 3ull
+                        : name == string_view("indirect")     ? 4ull
                         : name == string_view("env")          ? 5ull
+                        : name == string_view("probe_reflections") ? 6ull
                                                               : 0ull;
     }
     // VELK_NO_INDIRECT_STAND_IN=1: no probe cell stands in for indirect light where the probes are
     // not sure, in the lighting and on transparent surfaces.
     s.no_indirect_stand_in = env_on("VELK_NO_INDIRECT_STAND_IN");
+    // VELK_NO_GTAO=1: skip short-range GTAO and bent normals (zero cost when set).
+    s.no_gtao = env_on("VELK_NO_GTAO");
     // VELK_PROBE_COUNTS=1: the probes and reflections count what they did for the log
     // (VELK_PROBE_COUNTING); VELK_PROBE_PRIOR_COUNTS=1: how often the probes found the last frame's
     // probe and a cell the next width up. Otherwise that code is not built in.
     s.probe_counts = env_on("VELK_PROBE_COUNTS");
+    s.probe_single_update = env_on("VELK_PROBE_SINGLE_UPDATE");
     s.probe_prior_counts = env_on("VELK_PROBE_PRIOR_COUNTS");
     // VELK_NO_PROBE_PRIOR=1: omit screen history on a cache miss and when seeding young cells.
     s.no_probe_prior = env_on("VELK_NO_PROBE_PRIOR");
@@ -158,6 +162,8 @@ DeferredSwitches DeferredPath::read_switches()
     // VELK_DIRECT_CLOSEST=1 (design-notes/direct_occlusion_reuse_trial.md): the direct rays ask for
     // the nearest blocker instead of the first the walk meets, to measure what that costs.
     s.direct_closest = env_on("VELK_DIRECT_CLOSEST");
+    s.direct_receiver_cycle = env_on("VELK_DIRECT_RECEIVER_CYCLE");
+    s.direct_hold_from = env_uint("VELK_DIRECT_HOLD_FROM", 1, 0x7fffffff);
     // VELK_DIRECT_ALL_MOVING=1: the filter takes every pixel as moving, its history as before the
     // static history (design-notes/direct_static_history.md).
     s.direct_all_moving = env_on("VELK_DIRECT_ALL_MOVING");

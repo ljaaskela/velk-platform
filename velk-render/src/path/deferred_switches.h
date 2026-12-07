@@ -23,10 +23,12 @@ struct DeferredSwitches
     bool test_flicker_albedo = false;    ///< VELK_TEST_FLICKER_SOURCE=albedo
     bool test_tiles_up = false;          ///< VELK_TEST_TILES_UP
     bool mesh_trace = false;             ///< VELK_MESH_TRACE
-    uint64_t lighting_term = 0;          ///< VELK_LIGHTING_TERM: 1 direct, 2 indirect, 3 reflect
-    uint64_t lighting_skip = 0;          ///< VELK_LIGHTING_SKIP: 1 probes, 2 transmission, 3 direct, 5 env
+    uint64_t lighting_term = 0;          ///< VELK_LIGHTING_TERM: 1 direct, 2 indirect, 3 reflect, 4 ao
+    uint64_t lighting_skip = 0;          ///< VELK_LIGHTING_SKIP: 1 probes, 2 transmission, 3 direct, 4 indirect, 5 env, 6 probe reflections
     bool no_indirect_stand_in = false;   ///< VELK_NO_INDIRECT_STAND_IN
+    bool no_gtao = false;                ///< VELK_NO_GTAO
     bool probe_counts = false;           ///< VELK_PROBE_COUNTS
+    bool probe_single_update = false;    ///< VELK_PROBE_SINGLE_UPDATE
     bool probe_prior_counts = false;     ///< VELK_PROBE_PRIOR_COUNTS
     bool no_probe_prior = false;         ///< VELK_NO_PROBE_PRIOR
     bool probes_own_rays = false;        ///< VELK_PROBES_OWN_RAYS
@@ -37,6 +39,8 @@ struct DeferredSwitches
     uint64_t light_log_every = 0;        ///< VELK_LIGHT_LOG_EVERY: 0 for no periodic light log
     bool direct_ray_counts = false;      ///< VELK_DIRECT_RAY_COUNTS
     bool direct_closest = false;         ///< VELK_DIRECT_CLOSEST
+    bool direct_receiver_cycle = false;  ///< VELK_DIRECT_RECEIVER_CYCLE
+    uint32_t direct_hold_from = 0;       ///< VELK_DIRECT_HOLD_FROM
     bool direct_all_moving = false;      ///< VELK_DIRECT_ALL_MOVING
     bool direct_trace = false;           ///< VELK_DIRECT_TRACE names a pixel
     uint32_t direct_trace_pixels[kDirectTracePixels] = {0xFFFFFFFFu, 0xFFFFFFFFu};

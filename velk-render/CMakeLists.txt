@@ -218,6 +218,8 @@ set(VELK_RENDER_GLSL_SOURCES
     shaders/direct_rays.glsl
     shaders/direct_sample.glsl
     shaders/gpu_check.glsl
+    shaders/gtao.glsl
+    shaders/gtao_blur.glsl
     shaders/instance_cluster_fill.glsl
     shaders/instance_cluster_runs.glsl
     shaders/instance_cull_compute.glsl
