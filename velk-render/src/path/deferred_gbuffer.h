@@ -18,15 +18,10 @@ namespace velk {
 enum class GBufferAttachment : uint32_t
 {
     Albedo         = 0, ///< RGBA8      rgb = surface albedo, a = material occlusion (glTF occlusionTexture, 1 = unoccluded).
-    Normal         = 1, ///< RGBA16F    xyz = world-space normal, w = how far the surface may be from the full mesh, in world units.
-    WorldPos       = 2, ///< RGBA32F    xyz = position relative to the camera, w = the longest edge of its
-                        ///  triangle as drawn, in world units, which light pieces are chosen by. Full float because
-                        ///  RGBA16F's ~3 decimal digits of precision quantizes a typical
-                        ///  100 m scene to ~0.1 m steps, which collapses entire raster
-                        ///  triangles into a single shader-visible position and breaks
-                        ///  any per-pixel computation that needs world-space coords
-                        ///  (notably RT shadows: triangle-granularity hit/miss).
-    MaterialParams = 3, ///< RGBA8      r = metallic, g = roughness, b = lighting mode, a = unused.
+    Normal         = 1, ///< RGBA8      16-bit octahedral world-space normal (rg = X in [1..65535], ba = Y in [0..65535]; 0 = sky).
+    WorldPos       = 2, ///< R32F       ray distance t along the pixel's view ray from near-plane origin (0 = sky);
+                        ///  reconstructed as origin + dir * t using inverse_view_projection (bit-identical to visibility_resolve).
+    MaterialParams = 3, ///< RGBA8      r = metallic, g = roughness, b = lighting mode, a = stand-in flatness.
     Emissive       = 4, ///< RGBA16F    rgb = HDR emissive radiance, a = the share of diffuse light a thin
                         ///  sheet passes through. Half float so KHR_materials_emissive_strength
                         ///  values above 1 survive for bloom; the lighting pass adds this to the
@@ -36,11 +31,11 @@ enum class GBufferAttachment : uint32_t
     Count          = 6
 };
 
-/** @brief G-buffer attachment formats in declaration order. */
+/** @brief G-buffer attachment formats in declaration order (28 B/px total). */
 inline constexpr PixelFormat kGBufferFormats[static_cast<uint32_t>(GBufferAttachment::Count)] = {
     PixelFormat::RGBA8,    // Albedo
-    PixelFormat::RGBA16F,  // Normal
-    PixelFormat::RGBA32F,  // WorldPos (precision-critical; see comment above)
+    PixelFormat::RGBA8,    // Normal (16-bit octahedral)
+    PixelFormat::R32F,     // WorldPos (ray distance t)
     PixelFormat::RGBA8,    // MaterialParams
     PixelFormat::RGBA16F,  // Emissive (HDR; see comment above)
     PixelFormat::RGBA8,    // Specular

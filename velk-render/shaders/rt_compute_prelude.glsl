@@ -19,6 +19,7 @@ layout(set = 0, binding = 1, rgba8) uniform writeonly image2D gStorageImages[];
 layout(set = 0, binding = 3, rgba16f) uniform image2D gStorageImagesF16[];
 // Float storage, for targets carrying HDR rather than display values.
 layout(set = 0, binding = 2, rgba32f) uniform writeonly image2D gStorageImagesF32[];
+layout(set = 0, binding = 4, r32f)    uniform writeonly image2D gStorageImagesR32F[];
 
 // The per-view frame state (inv-VP, cam, the view's top tree for rays, present_counter)
 // comes from the bound FrameGlobals record, indexed by pc.globals_base. See VELK_GLOBALS
@@ -199,4 +200,45 @@ vec3 env_miss_color(vec3 rd) {
     float s = sin(pc.env_params.y);
     vec3 dir = vec3(c * rd.x + s * rd.z, rd.y, -s * rd.x + c * rd.z);
     return velk_texture(pc.env.y, velk_equirect_uv(dir)).rgb * pc.env_params.x;
+}
+
+// Slim G-buffer pack/decode helpers (Normal = RGBA8 16-bit octahedral, WorldPos = R32F ray distance t).
+vec4 velk_gbuffer_pack_normal(vec3 n)
+{
+    float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 oct = l1 > 1e-8 ? n.xy / l1 : vec2(0.0);
+    if (n.z < 0.0) {
+        oct = (1.0 - abs(oct.yx)) * vec2(oct.x >= 0.0 ? 1.0 : -1.0, oct.y >= 0.0 ? 1.0 : -1.0);
+    }
+    uint qx = 1u + uint(clamp(round((oct.x * 0.5 + 0.5) * 65534.0), 0.0, 65534.0));
+    uint qy = uint(clamp(round((oct.y * 0.5 + 0.5) * 65535.0), 0.0, 65535.0));
+    return vec4(float(qx >> 8u), float(qx & 255u), float(qy >> 8u), float(qy & 255u)) * (1.0 / 255.0);
+}
+
+vec3 velk_gbuffer_normal(uint tex_id, ivec2 coord)
+{
+    vec4 raw = texelFetch(velk_textures[nonuniformEXT(tex_id)], coord, 0);
+    uvec4 b = uvec4(round(raw * 255.0));
+    uint qx = (b.r << 8u) | b.g;
+    if (qx == 0u) return vec3(0.0);
+    uint qy = (b.b << 8u) | b.a;
+    vec2 oct = vec2(float(qx - 1u) * (2.0 / 65534.0) - 1.0, float(qy) * (2.0 / 65535.0) - 1.0);
+    vec3 n = vec3(oct.x, oct.y, 1.0 - abs(oct.x) - abs(oct.y));
+    float t = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+vec3 velk_gbuffer_pos(uint tex_id, ivec2 coord, uint width, uint height)
+{
+    float t = texelFetch(velk_textures[nonuniformEXT(tex_id)], coord, 0).r;
+    if (t <= 0.0) return vec3(0.0);
+    vec2 ndc = (vec2(coord) + 0.5) / vec2(float(width), float(height)) * 2.0 - 1.0;
+    mat4 inv_vp = VELK_GLOBALS.inverse_view_projection;
+    vec4 near_point = inv_vp * vec4(ndc, 1.0, 1.0);
+    vec4 far_point = inv_vp * vec4(ndc, 1e-4, 1.0);
+    vec3 origin = near_point.xyz / near_point.w;
+    vec3 dir = normalize(far_point.xyz / far_point.w - origin);
+    return origin + dir * t;
 }

@@ -78,8 +78,8 @@ float velk_direct_penumbra_at(ivec2 b, uvec2 blocks, ivec2 coord, vec3 p, vec3 N
     if (!(r >= 0.0)) return -1.0;
     ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), pc.width, pc.height);
     if (length(vec2(q - coord)) > r + float(VELK_DIRECT_BLOCK_PIXELS)) return -1.0;
-    vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
-    vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+    vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
+    vec3 pq = velk_gbuffer_pos(pc.worldpos_tex_id, q, pc.width, pc.height);
     return velk_direct_alike(nq, pq, N, p, dist) ? r : -1.0;
 }
 
@@ -126,8 +126,8 @@ uint velk_direct_wide(ivec2 coord, ivec2 own, int reach, uvec2 blocks, vec3 p, v
             continue;
         }
         ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), pc.width, pc.height);
-        vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
-        vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+        vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
+        vec3 pq = velk_gbuffer_pos(pc.worldpos_tex_id, q, pc.width, pc.height);
         if (!velk_direct_alike(nq, pq, N, p, dist)) {
             VELK_WIDE_WHY(18u);
             continue;
@@ -242,7 +242,7 @@ void velk_direct_filter_pixel(ivec2 coord)
     if (coord.x >= int(width) || coord.y >= int(height)) return;
     uint out_word = pc.history_out +(uint(coord.y) * width + uint(coord.x)) * VELK_DIRECT_PIXEL_WORDS;
 
-    vec3 n3 = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], coord, 0).xyz;
+    vec3 n3 = velk_gbuffer_normal(pc.normal_tex_id, coord);
     vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.material_tex_id)], coord, 0);
     uint lighting_mode = uint(mat.b * 255.0 + 0.5);
     // Sky, or a surface that takes no light: no history.
@@ -253,7 +253,7 @@ void velk_direct_filter_pixel(ivec2 coord)
         velk_light.data[out_word + 3u] = 0u;
         return;
     }
-    vec3 p = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], coord, 0).xyz;
+    vec3 p = velk_gbuffer_pos(pc.worldpos_tex_id, coord, width, height);
     vec3 N = normalize(n3);
     float dist = length(p);
     float metallic = clamp(mat.r, 0.0, 1.0);
@@ -449,8 +449,8 @@ void velk_direct_filter_pixel(ivec2 coord)
             if ((flags & VELK_DIRECT_SAMPLED) == 0u) continue;
             ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
             // On a surface like the pixel's.
-            vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
-            vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+            vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
+            vec3 pq = velk_gbuffer_pos(pc.worldpos_tex_id, q, width, height);
 #ifdef VELK_DIRECT_TRACE
             bool alike = !(dot(nq, N) < 0.7 || abs(dot(N, pq - p)) >= 0.05 * length(pq - p) + 0.002 * dist);
             bool alike_specular = alike && dot(nq, N) > 0.985 && abs(velk_direct_block_roughness(flags) - roughness) < 0.1
@@ -541,8 +541,8 @@ void velk_direct_filter_pixel(ivec2 coord)
                 uint word = pc.blocks_word + (uint(b.y) * blocks.x + uint(b.x)) * VELK_DIRECT_BLOCK_WORDS;
                 if ((velk_light.data[word + 2u] & VELK_DIRECT_SAMPLED) == 0u) continue;
                 ivec2 q = velk_direct_receiver(uvec2(b), velk_direct_block_hash(uvec2(b), blocks.x), width, height);
-                vec3 nq = normalize(texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz);
-                vec3 pq = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz;
+                vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
+                vec3 pq = velk_gbuffer_pos(pc.worldpos_tex_id, q, width, height);
                 if (!velk_direct_alike(nq, pq, N, p, dist)) continue;
                 float w = velk_direct_near(q, coord, before, sigma);
                 vec3 s = velk_rgb9e5(velk_light.data[word + 1u]);

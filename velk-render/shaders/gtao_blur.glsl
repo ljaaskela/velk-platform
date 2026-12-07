@@ -14,14 +14,14 @@ void main()
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= int(width) || coord.y >= int(height)) return;
 
-    vec3 n_raw = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], coord, 0).xyz;
+    vec3 n_raw = velk_gbuffer_normal(pc.extras.w, coord);
     if (dot(n_raw, n_raw) < 1e-6) {
         imageStore(gStorageImages[nonuniformEXT(pc.more.x)], coord, vec4(0.5, 0.5, 1.0, 1.0));
         return;
     }
 
     vec3 N = normalize(n_raw);
-    vec3 P = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], coord, 0).xyz;
+    vec3 P = velk_gbuffer_pos(pc.extras.z, coord, width, height);
     float plane_scale = 1.0 / (0.02 * length(P) + 1e-3);
     ivec2 max_coord = ivec2(int(width) - 1, int(height) - 1);
 
@@ -32,10 +32,10 @@ void main()
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             ivec2 q = clamp(coord + ivec2(dx, dy), ivec2(0), max_coord);
-            vec3 qn_raw = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], q, 0).xyz;
+            vec3 qn_raw = velk_gbuffer_normal(pc.extras.w, q);
             if (dot(qn_raw, qn_raw) < 1e-6) continue;
             vec3 qn = normalize(qn_raw);
-            vec3 qp = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], q, 0).xyz;
+            vec3 qp = velk_gbuffer_pos(pc.extras.z, q, width, height);
 
             float spatial = (dx == 0 && dy == 0) ? 1.0 : (dx == 0 || dy == 0) ? 0.5 : 0.25;
             float facing = pow(max(dot(qn, N), 0.0), 8.0);

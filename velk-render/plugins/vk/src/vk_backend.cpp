@@ -1024,7 +1024,7 @@ bool VkBackend::create_bindless_descriptor()
     // (see below). Bindings 0..3 are flagged UPDATE_AFTER_BIND, which the
     // transient-pool path requires because bindless descriptors are written
     // mid-command-buffer.
-    VkDescriptorSetLayoutBinding bindings[4]{};
+    VkDescriptorSetLayoutBinding bindings[5]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = kMaxBindlessTextures;
@@ -1045,24 +1045,29 @@ bool VkBackend::create_bindless_descriptor()
     bindings[3].descriptorCount = kMaxBindlessTextures;
     bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+    bindings[4].binding = 4;
+    bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    bindings[4].descriptorCount = kMaxBindlessTextures;
+    bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
     constexpr VkDescriptorBindingFlags kBindlessFlags =
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
         VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
         VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
-    VkDescriptorBindingFlags binding_flags[4] = {
-        kBindlessFlags, kBindlessFlags, kBindlessFlags, kBindlessFlags,
+    VkDescriptorBindingFlags binding_flags[5] = {
+        kBindlessFlags, kBindlessFlags, kBindlessFlags, kBindlessFlags, kBindlessFlags,
     };
 
     VkDescriptorSetLayoutBindingFlagsCreateInfo flags_ci{};
     flags_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
-    flags_ci.bindingCount = 4;
+    flags_ci.bindingCount = 5;
     flags_ci.pBindingFlags = binding_flags;
 
     VkDescriptorSetLayoutCreateInfo layout_ci{};
     layout_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layout_ci.pNext = &flags_ci;
     layout_ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    layout_ci.bindingCount = 4;
+    layout_ci.bindingCount = 5;
     layout_ci.pBindings = bindings;
 
     if (vkCreateDescriptorSetLayout(device_, &layout_ci, nullptr, &descriptor_layout_) != VK_SUCCESS) {
@@ -1070,7 +1075,7 @@ bool VkBackend::create_bindless_descriptor()
     }
 
     // Pool
-    VkDescriptorPoolSize pool_sizes[4]{};
+    VkDescriptorPoolSize pool_sizes[5]{};
     pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     pool_sizes[0].descriptorCount = kMaxBindlessTextures;
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -1079,12 +1084,14 @@ bool VkBackend::create_bindless_descriptor()
     pool_sizes[2].descriptorCount = kMaxBindlessTextures;
     pool_sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     pool_sizes[3].descriptorCount = kMaxBindlessTextures;
+    pool_sizes[4].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    pool_sizes[4].descriptorCount = kMaxBindlessTextures;
 
     VkDescriptorPoolCreateInfo pool_ci{};
     pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool_ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     pool_ci.maxSets = 1;
-    pool_ci.poolSizeCount = 4;
+    pool_ci.poolSizeCount = 5;
     pool_ci.pPoolSizes = pool_sizes;
 
     if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &descriptor_pool_) != VK_SUCCESS) {
@@ -1885,6 +1892,7 @@ IGpuTexture::Ptr VkBackend::create_texture(const TextureDesc& desc)
         uint32_t storage_binding = 1;
         if (desc.format == PixelFormat::RGBA32F) storage_binding = 2;
         else if (desc.format == PixelFormat::RGBA16F) storage_binding = 3;
+        else if (desc.format == PixelFormat::R32F) storage_binding = 4;
 
         VkDescriptorImageInfo storage_info{};
         storage_info.imageView = view;

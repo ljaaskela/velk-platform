@@ -413,8 +413,8 @@ bool velk_probe_place(uvec2 square, uint width, uint height, out vec3 pos, out v
 {
     ivec2 pixel = ivec2(int(min(square.x * VELK_PROBE_PIXELS + VELK_PROBE_PIXELS / 2u, width - 1u)),
                         int(min(square.y * VELK_PROBE_PIXELS + VELK_PROBE_PIXELS / 2u, height - 1u)));
-    pos = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], pixel, 0).xyz;
-    vec3 n4 = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], pixel, 0).xyz;
+    pos = velk_gbuffer_pos(pc.extras.z, pixel, width, height);
+    vec3 n4 = velk_gbuffer_normal(pc.extras.w, pixel);
     n = dot(n4, n4) > 1e-6 ? normalize(n4) : vec3(0.0, 1.0, 0.0);
     return dot(n4, n4) > 1e-6;
 }
@@ -907,8 +907,8 @@ bool velk_reflect_screen(uint base, uint lit, vec3 o, vec3 dir, uint width, uint
             vec2 q = p0 + dp * g_f;
             float g_out = min(max(velk_screen_leave(p0, dp, q, 1.0), g_f + 0.05 / n), f_out);
             ivec2 px = clamp(ivec2(floor(q)), ivec2(0), limit);
-            vec3 s = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], px, 0).xyz;
-            vec3 sn = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], px, 0).xyz;
+            vec3 s = velk_gbuffer_pos(pc.extras.z, px, width, height);
+            vec3 sn = velk_gbuffer_normal(pc.extras.w, px);
             if (dot(sn, sn) >= 1e-6) {
                 float t_in = reach * g_f * iw1 / ((1.0 - g_f) * iw0 + g_f * iw1);
                 float t_out = reach * g_out * iw1 / ((1.0 - g_out) * iw0 + g_out * iw1);
@@ -976,7 +976,7 @@ uint velk_reflect_trace(uint lane)
     vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.more.x)], pixel, 0);
     float roughness = clamp(mat.g, 0.04, 1.0);
     uint mode = uint(mat.b * 255.0 + 0.5);
-    vec3 n4 = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], pixel, 0).xyz;
+    vec3 n4 = velk_gbuffer_normal(pc.extras.w, pixel);
     uint f = g.present_counter;
     // Rougher glossy blocks are gathered over a 5x5 block window in reflect_resolve and accumulated
     // temporally: trace 1/2 (checkerboard) in 0.2..0.3 and 1/4 in 0.3..0.6.
@@ -988,7 +988,7 @@ uint velk_reflect_trace(uint lane)
         imageStore(gStorageImagesF16[nonuniformEXT(pc.extras.x)], ivec2(block), vec4(0.0));
         return 1u;
     }
-    vec3 pos = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], pixel, 0).xyz;
+    vec3 pos = velk_gbuffer_pos(pc.extras.z, pixel, width, height);
     float away = length(pos);
     uint did = 3u | (roughness < VELK_REFLECT_SHARP ? 4u : roughness < 0.15 ? 8u : 0u)
              | (away > 20.0 ? 32u : away > 5.0 ? 16u : 0u);

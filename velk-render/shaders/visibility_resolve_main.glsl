@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform usampler2D velk_textures_uint[];
 // ray rather than dividing by each corner's w, which fails for corners behind the camera. It
 // starts on the near plane so that it also suits orthographic views. Leaves the results
 // alone for a ray along the plane.
-void resolve_hit(GlobalData g, vec2 pixel, vec3 p0, vec3 e1, vec3 e2, inout vec3 weights, inout vec3 point)
+float resolve_hit(GlobalData g, vec2 pixel, vec3 p0, vec3 e1, vec3 e2, inout vec3 weights, inout vec3 point)
 {
     vec2 ndc = pixel / vec2(float(RESOLVE_WIDTH), float(RESOLVE_HEIGHT)) * 2.0 - 1.0;
     vec4 near_point = g.inverse_view_projection * vec4(ndc, 1.0, 1.0);
@@ -40,8 +40,11 @@ void resolve_hit(GlobalData g, vec2 pixel, vec3 p0, vec3 e1, vec3 e2, inout vec3
         weights = vec3(1.0 - b1 - b2, b1, b2);
         // Along the ray, so that imprecision in a large triangle's weights only moves
         // the point towards or away from the camera.
-        point = origin + dir * (dot(e2, q) / det);
+        float t = dot(e2, q) / det;
+        point = origin + dir * t;
+        return max(t, 1e-6);
     }
+    return max(dot(point - origin, dir), 1e-6);
 }
 
 vec3 resolve_shading_normal(MaterialEval e, EvalContext ctx)
@@ -110,8 +113,7 @@ void main()
     vec3 N = vec3(0.0);
     vec3 smooth_normal = vec3(0.0);
     vec3 rel = vec3(0.0);
-    float lod_error = 0.0;
-    float tri_size = 0.0;
+    float ray_t = 0.0;
     // A stand-in's flatness (velk_stand_in_flatness): a quad of a view's quads, or a quad standing
     // for small pieces; below 0 for a surface as drawn.
     float stand_in = -1.0;
@@ -160,16 +162,14 @@ void main()
         vec2 pixel = vec2(coord) + 0.5;
         vec3 weights = vec3(1.0 / 3.0);
         rel = (v0.rel + v1.rel + v2.rel) / 3.0;
-        resolve_hit(g, pixel, v0.rel, e1, e2, weights, rel);
+        ray_t = resolve_hit(g, pixel, v0.rel, e1, e2, weights, rel);
 
         // For the passes after, which read the pixel's light: where it is in its triangle
-        // (velk_pixel_weights), and the triangle's longest edge.
+        // (velk_pixel_weights).
         vec3 b = clamp(weights, 0.0, 1.0);
         b /= max(b.x + b.y + b.z, 1e-6);
         velk_pixels.data[ids_at + 2u] = floatBitsToUint(b.y);
         velk_pixels.data[ids_at + 3u] = floatBitsToUint(b.z);
-        vec3 e3 = v2.rel - v1.rel;
-        tri_size = sqrt(max(max(dot(e1, e1), dot(e2, e2)), dot(e3, e3)));
 
         // Texture coordinates' steps to the next pixels along, on this triangle's plane even
         // where another covers them.
@@ -209,9 +209,6 @@ void main()
         } else if (cluster != VELK_NO_CLUSTER) {
             stand_in = velk_stand_in_flatness(dot(b, vec3(v0.normal_length, v1.normal_length, v2.normal_length)));
         }
-
-        mat3 world_axes = mat3(inst.world_matrix);
-        lod_error = velk_cluster_error(cluster, max(max(length(world_axes[0]), length(world_axes[1])), length(world_axes[2])));
     }
 
     // Widens roughness where the shading normal changes quickly between pixels, so that a
@@ -227,8 +224,8 @@ void main()
     if (!drawn) {
         if (inside) {
             imageStore(gStorageImages[nonuniformEXT(RESOLVE_ALBEDO)], coord, vec4(0.0));
-            imageStore(gStorageImagesF16[nonuniformEXT(RESOLVE_NORMAL)], coord, vec4(0.0));
-            imageStore(gStorageImagesF32[nonuniformEXT(RESOLVE_POSITION)], coord, vec4(0.0));
+            imageStore(gStorageImages[nonuniformEXT(RESOLVE_NORMAL)], coord, vec4(0.0));
+            imageStore(gStorageImagesR32F[nonuniformEXT(RESOLVE_POSITION)], coord, vec4(0.0));
             imageStore(gStorageImages[nonuniformEXT(RESOLVE_MATERIAL)], coord, vec4(0.0));
             imageStore(gStorageImagesF16[nonuniformEXT(RESOLVE_EMISSIVE)], coord, vec4(0.0));
             imageStore(gStorageImages[nonuniformEXT(RESOLVE_SPECULAR)], coord, vec4(0.0));
@@ -245,8 +242,8 @@ void main()
     float roughness = sqrt(clamp(e.roughness * e.roughness + min(2.0 * variance, 0.18), 0.0, 1.0));
 
     imageStore(gStorageImages[nonuniformEXT(RESOLVE_ALBEDO)], coord, vec4(e.color.rgb, clamp(e.occlusion, 0.0, 1.0)));
-    imageStore(gStorageImagesF16[nonuniformEXT(RESOLVE_NORMAL)], coord, vec4(N, lod_error));
-    imageStore(gStorageImagesF32[nonuniformEXT(RESOLVE_POSITION)], coord, vec4(rel, tri_size));
+    imageStore(gStorageImages[nonuniformEXT(RESOLVE_NORMAL)], coord, velk_gbuffer_pack_normal(N));
+    imageStore(gStorageImagesR32F[nonuniformEXT(RESOLVE_POSITION)], coord, vec4(ray_t, 0.0, 0.0, 0.0));
     imageStore(gStorageImages[nonuniformEXT(RESOLVE_MATERIAL)], coord,
                vec4(e.metallic, roughness, float(e.lighting_mode) / 255.0, velk_stand_in_pack(stand_in)));
     imageStore(gStorageImagesF16[nonuniformEXT(RESOLVE_EMISSIVE)], coord, vec4(e.emissive, two_sided ? clamp(e.transmission, 0.0, 1.0) : 0.0));

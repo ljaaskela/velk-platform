@@ -163,8 +163,8 @@ void velk_gradient_replay(bool inside, uvec2 block, uvec2 blocks, uint width, ui
                 vec2 at = (clip.xy / clip.w * 0.5 + 0.5) * vec2(float(width), float(height));
                 if (all(greaterThanEqual(at, vec2(0.0))) && at.x < float(width) && at.y < float(height)) {
                     ivec2 q = ivec2(at);
-                    vec3 nq = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz;
-                    float dq = length(texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz);
+                    vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
+                    float dq = length(velk_gbuffer_pos(pc.worldpos_tex_id, q, pc.width, pc.height));
                     float dr = length(rp);
                     if (dot(nq, nq) >= 1e-6 && abs(dq - dr) < 0.05 * dr && dot(normalize(nq), rn) > 0.9) {
                         Light light = velk_light_at(pc.lights_base + light_index);
@@ -569,7 +569,7 @@ void velk_reuse_trial(bool inside, uvec2 block, uvec2 blocks, uint width, uint h
         Light light = velk_light_at(pc.lights_base + sun);
         uint h = velk_direct_block_hash(block, blocks.x);
         ivec2 coord = velk_direct_receiver(block, h, width, height);
-        vec3 n3 = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], coord, 0).xyz;
+        vec3 n3 = velk_gbuffer_normal(pc.normal_tex_id, coord);
         vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.material_tex_id)], coord, 0);
         uint lighting_mode = uint(mat.b * 255.0 + 0.5);
         if (velk_reuse_counted(uvec2(coord)) && dot(n3, n3) >= 1e-6 && lighting_mode != 0u) {
@@ -578,7 +578,7 @@ void velk_reuse_trial(bool inside, uvec2 block, uvec2 blocks, uint width, uint h
                 velk_reuse_add(VELK_REUSE_EXCLUDED, 1u);
             } else {
                 judged = true;
-                vec3 p = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], coord, 0).xyz;
+                vec3 p = velk_gbuffer_pos(pc.worldpos_tex_id, coord, width, height);
                 facing = normalize(n3);
                 origin = p + facing * velk_point_lift(p);
                 uint place = block.y * blocks.x + block.x;

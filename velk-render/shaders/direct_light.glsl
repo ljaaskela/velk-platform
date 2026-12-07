@@ -64,6 +64,17 @@ uint velk_direct_active_column(uint t, uint y)
 ivec2 velk_direct_receiver(uvec2 block, uint h, uint width, uint height)
 {
     const uint s = VELK_DIRECT_BLOCK_PIXELS;
+#ifdef VELK_DIRECT_RECEIVER_CYCLE
+    // Alternate checkerboard halves trace a frame apart. Each block gets four turns
+    // per eight frames. An odd step modulo four visits each pixel exactly once.
+    if (s == 2u) {
+        uint turn = VELK_GLOBALS.present_counter >> 1u;
+        uint index = block.y * ((width + 1u) / 2u) + block.x;
+        uint order = velk_direct_hash(index ^ velk_direct_hash(turn >> 2u));
+        uint step = 1u + 2u * ((order >> 2u) & 1u);
+        h = (order + step * turn) & 3u;
+    }
+#endif
     return ivec2(min(block * s + uvec2(h % s, (h / s) % s), uvec2(width - 1u, height - 1u)));
 }
 
@@ -88,10 +99,10 @@ bool velk_direct_contact(vec3 p, vec3 n, vec3 way, float reach, float lift, floa
         vec2 at = (clip.xy / clip.w * 0.5 + 0.5) * size;
         if (any(lessThan(at, vec2(0.0))) || at.x >= size.x || at.y >= size.y) return false;
         ivec2 q = ivec2(at);
-        vec3 nq = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], q, 0).xyz;
+        vec3 nq = velk_gbuffer_normal(pc.normal_tex_id, q);
         if (dot(nq, nq) < 1e-6) continue;
         float ds = length(s);
-        float dq = length(texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], q, 0).xyz);
+        float dq = length(velk_gbuffer_pos(pc.worldpos_tex_id, q, pc.width, pc.height));
         float thickness = max(max(step_length, ds / max(pixels_per_unit, 1e-6)), lift);
         if (dq < ds && ds - dq < thickness) return true;
     }

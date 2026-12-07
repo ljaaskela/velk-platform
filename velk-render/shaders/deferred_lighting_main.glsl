@@ -115,10 +115,8 @@ void main()
 
     vec2 uv = (vec2(coord) + 0.5) / vec2(float(pc.width), float(pc.height));
     vec4 albedo = velk_texture(pc.albedo_tex_id, uv);
-    vec4 normal_and_error = velk_texture(pc.normal_tex_id, uv);
-    vec3 world_n = normal_and_error.xyz;
-    vec4 position = velk_texture(pc.worldpos_tex_id, uv);
-    vec3 world_pos = position.xyz;
+    vec3 world_n = velk_gbuffer_normal(pc.normal_tex_id, coord);
+    vec3 world_pos = velk_gbuffer_pos(pc.worldpos_tex_id, coord, pc.width, pc.height);
     vec4 mat = velk_texture(pc.material_tex_id, uv);
 
     // No surface: the environment along the view ray.

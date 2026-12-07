@@ -41,17 +41,30 @@ void main()
     if (p.x >= int(pc.width) || p.y >= int(pc.height)) return;
     if (pc.view_id != 0u) imageStore(gStorageImagesF16[nonuniformEXT(pc.view_id)], p, vec4(0.0, 0.0, 0.0, 1.0));
 
-    vec3 normal = texelFetch(velk_textures[nonuniformEXT(pc.normal_id)], p, 0).xyz;
-    if (dot(normal, normal) < 1e-6) {
+    vec4 n_raw = texelFetch(velk_textures[nonuniformEXT(pc.normal_id)], p, 0);
+    uvec4 nb = uvec4(round(n_raw * 255.0));
+    uint qx = (nb.r << 8u) | nb.g;
+    if (qx == 0u) {
         imageStore(gStorageImagesF32[nonuniformEXT(pc.output_id)], p, vec4(0.0));
         return;
     }
-    vec3 N = normalize(normal);
-    vec3 rel = texelFetch(velk_textures[nonuniformEXT(pc.pos_id)], p, 0).xyz;
+    uint qy = (nb.b << 8u) | nb.a;
+    vec2 oct = vec2(float(qx - 1u) * (2.0 / 65534.0) - 1.0, float(qy) * (2.0 / 65535.0) - 1.0);
+    vec3 oct_n = vec3(oct.x, oct.y, 1.0 - abs(oct.x) - abs(oct.y));
+    float oct_t = max(-oct_n.z, 0.0);
+    oct_n.x += oct_n.x >= 0.0 ? -oct_t : oct_t;
+    oct_n.y += oct_n.y >= 0.0 ? -oct_t : oct_t;
+    vec3 N = normalize(oct_n);
+    GlobalData g = velk_globals.data[pc.globals_base];
+    float ray_t = texelFetch(velk_textures[nonuniformEXT(pc.pos_id)], p, 0).r;
+    vec2 ndc = (vec2(p) + 0.5) / vec2(float(pc.width), float(pc.height)) * 2.0 - 1.0;
+    vec4 near_p = g.inverse_view_projection * vec4(ndc, 1.0, 1.0);
+    vec4 far_p = g.inverse_view_projection * vec4(ndc, 1e-4, 1.0);
+    vec3 origin = near_p.xyz / near_p.w;
+    vec3 rel = ray_t > 0.0 ? origin + normalize(far_p.xyz / far_p.w - origin) * ray_t : vec3(0.0);
     vec3 albedo = texelFetch(velk_textures[nonuniformEXT(pc.albedo_id)], p, 0).rgb;
     vec3 color = texelFetch(velk_textures[nonuniformEXT(pc.color_id)], p, 0).rgb;
     float light = max(dot(color, kLuma) / max(dot(albedo, kLuma), 0.04), 1e-4);
-    GlobalData g = velk_globals.data[pc.globals_base];
     if (pc.mode == 5u) {
         light = max(dot(albedo, kLuma), 1e-4);
     }

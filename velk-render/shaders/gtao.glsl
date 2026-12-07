@@ -37,14 +37,14 @@ void main()
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= int(width) || coord.y >= int(height)) return;
 
-    vec3 n_raw = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], coord, 0).xyz;
+    vec3 n_raw = velk_gbuffer_normal(pc.extras.w, coord);
     if (dot(n_raw, n_raw) < 1e-6) {
         imageStore(gStorageImages[nonuniformEXT(pc.extras.x)], coord, vec4(0.5, 0.5, 1.0, 1.0));
         return;
     }
 
     vec3 N = normalize(n_raw);
-    vec3 P = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], coord, 0).xyz;
+    vec3 P = velk_gbuffer_pos(pc.extras.z, coord, width, height);
     float dist = length(P);
     if (dist < 1e-4) {
         imageStore(gStorageImages[nonuniformEXT(pc.extras.x)], coord, vec4(N * 0.5 + 0.5, 1.0));
@@ -111,10 +111,10 @@ void main()
                 ivec2 sc = clamp(ivec2(round(vec2(coord) + step_dir * r_px)), ivec2(0), max_coord);
                 if (sc == coord) continue;
 
-                vec3 qn = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], sc, 0).xyz;
+                vec3 qn = velk_gbuffer_normal(pc.extras.w, sc);
                 if (dot(qn, qn) < 1e-6) continue;
 
-                vec3 Q = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], sc, 0).xyz;
+                vec3 Q = velk_gbuffer_pos(pc.extras.z, sc, width, height);
                 vec3 diff = Q - P;
                 float len = length(diff);
                 if (len < 1e-4) continue;

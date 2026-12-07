@@ -217,12 +217,12 @@ void main()
     if (inside && pc.light_count != 0u) {
         uint h = velk_direct_block_hash(block, blocks.x);
         ivec2 coord = velk_direct_receiver(block, h, width, height);
-        vec3 n3 = texelFetch(velk_textures[nonuniformEXT(pc.normal_tex_id)], coord, 0).xyz;
+        vec3 n3 = velk_gbuffer_normal(pc.normal_tex_id, coord);
         vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.material_tex_id)], coord, 0);
         uint lighting_mode = uint(mat.b * 255.0 + 0.5);
         // Sky, or a surface that takes no light, casts nothing.
         if (dot(n3, n3) >= 1e-6 && lighting_mode != 0u) {
-            vec3 p = texelFetch(velk_textures[nonuniformEXT(pc.worldpos_tex_id)], coord, 0).xyz;
+            vec3 p = velk_gbuffer_pos(pc.worldpos_tex_id, coord, width, height);
             vec4 albedo = texelFetch(velk_textures[nonuniformEXT(pc.albedo_tex_id)], coord, 0);
             vec4 specular = texelFetch(velk_textures[nonuniformEXT(pc.specular_tex_id)], coord, 0);
             float transmission = texelFetch(velk_textures[nonuniformEXT(pc.emissive_tex_id)], coord, 0).a;

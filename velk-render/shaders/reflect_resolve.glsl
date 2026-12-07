@@ -39,13 +39,13 @@ void main()
     if (coord.x >= int(width) || coord.y >= int(height)) return;
     vec4 mat = texelFetch(velk_textures[nonuniformEXT(pc.more.x)], coord, 0);
     float roughness = clamp(mat.g, 0.04, 1.0);
-    vec3 n4 = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], coord, 0).xyz;
+    vec3 n4 = velk_gbuffer_normal(pc.extras.w, coord);
     if (uint(mat.b * 255.0 + 0.5) == 0u || dot(n4, n4) < 1e-6 || roughness >= VELK_REFLECT_CUTOFF) {
         imageStore(gStorageImagesF16[nonuniformEXT(pc.more.z)], coord, vec4(0.0));
         return;
     }
     vec3 n = normalize(n4);
-    vec3 pos = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], coord, 0).xyz;
+    vec3 pos = velk_gbuffer_pos(pc.extras.z, coord, width, height);
     ivec2 last = ivec2(int(width) - 1, int(height) - 1);
     ivec2 blocks_last = ivec2(int((width + 1u) / 2u) - 1, int((height + 1u) / 2u) - 1);
     uint k = VELK_GLOBALS.present_counter & 3u;
@@ -66,9 +66,9 @@ void main()
             vec4 s = texelFetch(velk_textures[nonuniformEXT(pc.extras.x)], b, 0);
             if (s.a == 0.0) continue;
             ivec2 q = min(b * 2 + phase, last);
-            vec3 qn = texelFetch(velk_textures[nonuniformEXT(pc.extras.w)], q, 0).xyz;
+            vec3 qn = velk_gbuffer_normal(pc.extras.w, q);
             if (dot(qn, qn) < 1e-6) continue;
-            vec3 qp = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], q, 0).xyz;
+            vec3 qp = velk_gbuffer_pos(pc.extras.z, q, width, height);
             float qr = clamp(texelFetch(velk_textures[nonuniformEXT(pc.more.x)], q, 0).g, 0.04, 1.0);
             float w = exp(-float(dx * dx + dy * dy) * spatial_inv)
                     * pow(max(dot(normalize(qn), n), 0.0), 8.0)
