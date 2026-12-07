@@ -1,6 +1,23 @@
 #define VELK_REFLECT_CUTOFF 0.6
 #define VELK_REFLECT_BVH_CUTOFF 0.3
+#define VELK_REFLECT_WIDE 0.2
 #define VELK_REFLECT_SHARP 0.05
+
+// Reversible Reinhard/Karis luminance compression so isolated bright hits (windows, bulbs)
+// don't overpower the spatial/temporal average or cause firefly flicker.
+vec3 velk_reflect_compress(vec3 c)
+{
+    c = max(c, vec3(0.0));
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return c / (1.0 + l);
+}
+
+vec3 velk_reflect_expand(vec3 c)
+{
+    c = max(c, vec3(0.0));
+    float l = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0, 0.999);
+    return c / max(1.0 - l, 1e-3);
+}
 
 // The last frame's result where the place `at` (relative to the camera, or with `w` 0 a direction)
 // was on screen; no frames off screen.
@@ -35,12 +52,12 @@ void main()
     ivec2 phase = ivec2(int(k & 1u), int(k >> 1u));
     ivec2 own_block = coord / 2;
     bool sharp = roughness < VELK_REFLECT_SHARP;
-    // This frame's samples: own block for a mirror, 3x3 blocks for glossy, 5x5 for mid-roughness.
-    int reach = sharp ? 0 : roughness >= VELK_REFLECT_BVH_CUTOFF ? 2 : 1;
-    vec3 sum = vec3(0.0);
+    // This frame's samples: own block for a mirror, 3x3 blocks for sharp gloss, 5x5 for rougher gloss.
+    int reach = sharp ? 0 : roughness >= VELK_REFLECT_WIDE ? 2 : 1;
+    float spatial_inv = reach > 1 ? 0.25 : 0.5;
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
     float total = 0.0;
-    vec3 lo = vec3(1e30);
-    vec3 hi = vec3(-1e30);
     vec4 own = vec4(0.0);
     float t_any = 0.0;
     for (int dy = -reach; dy <= reach; ++dy) {
@@ -53,14 +70,15 @@ void main()
             if (dot(qn, qn) < 1e-6) continue;
             vec3 qp = texelFetch(velk_textures[nonuniformEXT(pc.extras.z)], q, 0).xyz;
             float qr = clamp(texelFetch(velk_textures[nonuniformEXT(pc.more.x)], q, 0).g, 0.04, 1.0);
-            float w = pow(max(dot(normalize(qn), n), 0.0), 8.0)
+            float w = exp(-float(dx * dx + dy * dy) * spatial_inv)
+                    * pow(max(dot(normalize(qn), n), 0.0), 8.0)
                     * exp(-abs(dot(n, qp - pos)) / (0.02 * length(pos) + 1e-3))
                     * exp(-abs(qr - roughness) * 6.0);
             if (w <= 1e-4) continue;
-            sum += w * s.rgb;
+            vec3 c = sharp ? s.rgb : velk_reflect_compress(s.rgb);
+            m1 += w * c;
+            m2 += w * c * c;
             total += w;
-            lo = min(lo, s.rgb);
-            hi = max(hi, s.rgb);
             if (dx == 0 && dy == 0) own = s;
             if (t_any == 0.0) t_any = s.a;
         }
@@ -79,7 +97,7 @@ void main()
         float frames = 1.0;
         if (traced && own.a != 0.0) result = own.rgb;
         else if (was.a > 0.0) result = was.rgb;
-        else if (total > 0.0) result = sum / total;
+        else if (total > 0.0) result = m1 / total;
         else frames = 0.0;
         imageStore(gStorageImagesF16[nonuniformEXT(pc.more.z)], coord, vec4(result, frames));
         return;
@@ -88,14 +106,17 @@ void main()
         imageStore(gStorageImagesF16[nonuniformEXT(pc.more.z)], coord, was.a > 0.0 ? was : vec4(0.0));
         return;
     }
-    vec3 now = sum / total;
-    vec3 history = now;
+    vec3 mean = m1 / total;
+    vec3 sigma = sqrt(max(m2 / total - mean * mean, vec3(0.0)));
+    vec3 history = mean;
     float frames = 0.0;
     if (was.a > 0.0) {
-        vec3 spread = (hi - lo) * 0.25 + vec3(0.02);
-        history = clamp(was.rgb, lo - spread, hi + spread);
+        vec3 was_c = velk_reflect_compress(was.rgb);
+        vec3 pad = sigma * 1.5 + vec3(0.015);
+        history = clamp(was_c, mean - pad, mean + pad);
         frames = was.a;
     }
     frames = min(frames + 1.0, float(pc.env.w));
-    imageStore(gStorageImagesF16[nonuniformEXT(pc.more.z)], coord, vec4(mix(history, now, 1.0 / frames), frames));
+    vec3 blended = velk_reflect_expand(mix(history, mean, 1.0 / frames));
+    imageStore(gStorageImagesF16[nonuniformEXT(pc.more.z)], coord, vec4(min(blended, vec3(65000.0)), frames));
 }
