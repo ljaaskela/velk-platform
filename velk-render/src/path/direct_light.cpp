@@ -225,6 +225,15 @@ void DirectLight::ensure_words(FrameContext& ctx, uvec2 size, const DeferredSwit
             }
         }
     }
+    if (!vis_table_.valid()) {
+        if (auto arena = light_arena(ctx)) {
+            vis_table_ = arena->alloc(uint64_t(kDirectVisBuckets) * sizeof(uint32_t));
+            if (vis_table_.valid()) {
+                vector<uint32_t> zero(kDirectVisBuckets, 0u);
+                arena->write_at(vis_table_.offset(), zero.data(), zero.size() * sizeof(uint32_t));
+            }
+        }
+    }
     // The blocks' words and two histories (VELK_DIRECT_LIGHT_GLSL), made again for a new size,
     // with no history.
     if (!words_.valid() || size_ != size) {
@@ -476,6 +485,7 @@ void DirectLight::emit(const Inputs& in, const RenderView& render_view, FrameCon
     ++frames_;
     history_word_ = history_word;
     pc.blocks_word = blocks_word;
+    pc.vis_table = vis_table_.valid() ? static_cast<uint32_t>(vis_table_.offset() / sizeof(uint32_t)) : kLightNone;
     // The change lists (LightChangeList) of this frame and the last, kLightNone for one the view
     // did not make: every block then counts as moving.
     const uint64_t now = ctx.present_counter;

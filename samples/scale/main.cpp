@@ -1144,7 +1144,7 @@ int main(int argc, char* argv[])
 
     // Sun.
     {
-        auto light = velk::trait::render::create_directional_light(velk::color{1.f, 0.96f, 0.88f, 1.f}, 2.5f);
+        auto light = velk::trait::render::create_directional_light(velk::color{1.f, 0.96f, 0.88f, 1.f}, 7.5f);
         if (!no_shadow) {
             light.add_technique(velk::technique::create_rt_shadow());
         }

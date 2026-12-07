@@ -47,6 +47,7 @@ VELK_GPU_STRUCT DirectRaysPushC {
     uint32_t counts_word;       ///< Debug arena: this frame's slot of the ray counts.
     uint32_t trial_word;        ///< Debug arena: this frame's slot of the gradient's or reuse trial's counts.
     uint32_t trial_rect[2];     ///< The trial's rectangle: its two corners, x | y << 16.
+    uint32_t vis_table;         ///< Light arena: world-space cell-light visibility hash table (kDirectVisBuckets words).
 };
 static_assert(offsetof(DirectRaysPushC, globals_base) == 0 && offsetof(DirectRaysPushC, width) == 4
                   && offsetof(DirectRaysPushC, height) == 8 && offsetof(DirectRaysPushC, light_count) == 12
@@ -59,7 +60,7 @@ static_assert(offsetof(DirectRaysPushC, globals_base) == 0 && offsetof(DirectRay
                   && offsetof(DirectRaysPushC, blocks_word) == 68 && offsetof(DirectRaysPushC, changes_now) == 72
                   && offsetof(DirectRaysPushC, changes_last) == 76 && offsetof(DirectRaysPushC, fast_table) == 80
                   && offsetof(DirectRaysPushC, counts_word) == 84 && offsetof(DirectRaysPushC, trial_word) == 88
-                  && offsetof(DirectRaysPushC, trial_rect) == 92,
+                  && offsetof(DirectRaysPushC, trial_rect) == 92 && offsetof(DirectRaysPushC, vis_table) == 100,
               "DirectRaysPushC does not match direct_push_constants.glsl");
 // The scalar block puts the vec2 at its offset as it is; kept on an 8 byte boundary all the same.
 static_assert(offsetof(DirectRaysPushC, env_params) % 8 == 0, "DirectRaysPushC env_params misaligned");
@@ -153,6 +154,8 @@ private:
     /// a G-buffer of `size_`; the history this frame writes, and how many frames have written one
     /// since they were made (the last frame's is read from the second).
     ArenaRegion words_;
+    /// World-space cell-light visibility feedback table (kDirectVisBuckets uint32s in the light arena).
+    ArenaRegion vis_table_;
     uvec2 size_{};
     uint32_t parity_ = 0;
     uint32_t frames_ = 0;

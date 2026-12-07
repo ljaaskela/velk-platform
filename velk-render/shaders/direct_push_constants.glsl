@@ -33,6 +33,7 @@ layout(push_constant, scalar) uniform PC {
     uint counts_word;          // 84  debug arena: this frame's slot of the ray counts
     uint trial_word;           // 88  debug arena: this frame's slot of the gradient's or reuse trial's counts
     uint trial_rect[2];        // 92  the trial's rectangle: its two corners, x | y << 16
+    uint vis_table;            // 100 light arena: cell-light visibility hash table (VELK_DIRECT_VIS_BUCKETS)
 } pc;
 #elif defined(VELK_DIRECT_FILTER_PC)
 layout(push_constant, scalar) uniform PC {

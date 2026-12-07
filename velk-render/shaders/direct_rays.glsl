@@ -176,6 +176,29 @@ uint velk_direct_moved(Light light, uint light_index, vec3 o, vec3 way)
 // The flags of velk_direct_moved that make a block moving.
 #define VELK_DIRECT_LIST_MOVES (VELK_DIRECT_LIST_CONE | VELK_DIRECT_LIST_LIGHT | VELK_DIRECT_LIST_ALL | VELK_DIRECT_LIST_UNKNOWN)
 
+// World-space cell + 6-face normal + light index hash into pc.vis_table (VELK_DIRECT_VIS_BUCKETS).
+// Tracks running visibility (low 16 bits lit, high 16 bits total) to guide 1-ray RIS away from
+// occluded lights (e.g. a sun blocked by a roof) while remaining unbiased (min prior = 0.04).
+uint velk_direct_vis_face(vec3 n)
+{
+    vec3 a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) return n.x >= 0.0 ? 0u : 1u;
+    if (a.y >= a.z) return n.y >= 0.0 ? 2u : 3u;
+    return n.z >= 0.0 ? 4u : 5u;
+}
+
+uint velk_direct_vis_slot(vec3 world_pos, vec3 n, uint light_index)
+{
+    ivec3 cell = ivec3(floor(world_pos));
+    uint face = velk_direct_vis_face(n);
+    uint h = (uint(cell.x) * 0x8da6b343u) ^ (uint(cell.y) * 0xd8163841u) ^ (uint(cell.z) * 0xcb1ab31fu)
+           ^ (face * 0x9e3779b9u) ^ (light_index * 0x7feb352du);
+    h ^= h >> 16u; h *= 0x7feb352du;
+    h ^= h >> 15u; h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return h & (VELK_DIRECT_VIS_BUCKETS - 1u);
+}
+
 #velk_include VELK_DIRECT_TRIALS_GLSL
 
 void main()
@@ -262,11 +285,26 @@ void main()
                 uint sample_index = VELK_GLOBALS.present_counter >> 1u;
                 uint place = block.y * blocks.x + block.x;
 #ifndef VELK_DIRECT_MULTI_RAY
-                // 1-ray RIS: pick 1 light per active block in proportion to its unshadowed
-                // contribution (spatially & temporally decorrelated so direct_filter averages
-                // multi-colored lights without blotches), then trace exactly 1 shadow ray.
+                // 1-ray RIS guided by world-space cell-light visibility feedback: picks 1 light per
+                // active block (spatially & temporally decorrelated so direct_filter averages
+                // overlapping lights without blotches), then traces exactly 1 shadow ray.
+                vec3 world_p = p + VELK_GLOBALS.cam_pos.xyz;
+                float sample_weights[VELK_LIGHT_SLOTS];
+                float sample_total = 0.0;
+                for (uint k = 0u; k < VELK_LIGHT_SLOTS; ++k) {
+                    float w = weights[k];
+                    if (w > 0.0 && pc.vis_table != VELK_LIGHT_NONE) {
+                        uint v = velk_light.data[pc.vis_table + velk_direct_vis_slot(world_p, N, slots[k])];
+                        uint lit = v & 0xFFFFu;
+                        uint tot = v >> 16u;
+                        float prior = (tot >= 4u) ? clamp((float(lit) + 0.5) / (float(tot) + 1.0), 0.04, 1.0) : 1.0;
+                        w *= prior;
+                    }
+                    sample_weights[k] = w;
+                    sample_total += w;
+                }
                 float init_chance;
-                uint init_slot = velk_direct_pick(weights, total, h, init_chance);
+                uint init_slot = velk_direct_pick(sample_weights, sample_total, h, init_chance);
                 uint r_light = slots[init_slot];
                 float r_phat = weights[init_slot];
                 float r_W = (init_chance > 0.0) ? min(1.0 / init_chance, 1e6) : 0.0;
@@ -317,6 +355,18 @@ void main()
                     velk_surface_light(r_light, 1.0, p, N, V, F0, F90, roughness, stand_in, transmission, d, s, area_d, area_s);
                     diffuse_out = (d + area_d) * r_W;
                     specular_out = (s + area_s) * r_W;
+                }
+                if (pc.vis_table != VELK_LIGHT_NONE) {
+                    uint vs = pc.vis_table + velk_direct_vis_slot(world_p, N, r_light);
+                    uint cur = velk_light.data[vs];
+                    if ((cur >> 16u) < 16u || (h & 3u) == 0u) {
+                        uint prev = atomicAdd(velk_light.data[vs], hit ? 0x10000u : 0x10001u);
+                        uint prev_tot = prev >> 16u;
+                        if (prev_tot >= (moving ? 64u : 256u)) {
+                            uint prev_lit = prev & 0xFFFFu;
+                            velk_light.data[vs] = (prev_lit >> 1u) | ((prev_tot >> 1u) << 16u);
+                        }
+                    }
                 }
 #else
                 // Legacy path (VELK_NO_DIRECT_RIS=1): trace up to kDirectTraced + 1 lights.

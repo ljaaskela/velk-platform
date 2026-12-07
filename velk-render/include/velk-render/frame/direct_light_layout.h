@@ -10,7 +10,8 @@ namespace velk {
     X(BlockPixels, BLOCK_PIXELS, 2) \
     X(BlockWords, BLOCK_WORDS, 4) \
     X(PixelWords, PIXEL_WORDS, 4) \
-    X(RecordWords, RECORD_WORDS, 7)
+    X(RecordWords, RECORD_WORDS, 7) \
+    X(VisBuckets, VIS_BUCKETS, 16384)
 
 // Debug arena offsets from the frame stamp, except FilterSampled and FilterMoving,
 // which are relative to RayFilter. The split counters occupy the gap between filter counters.
